@@ -15,12 +15,13 @@ The categories are **Training**, **Datasets**, **Models**, **Images**, **Video**
 Each card shows a screenshot, a one-line description, the version and the status: installed, update available, or running.
 An app that a launcher update added to the catalog shows **New** until you open its page or install it.
 
-- **Start here:** until you install your first app, a panel under the banner shows three ways into the suite:
-  **Train a LoRA** (collect images, clean them up, caption them, then train), **Chat with a local model** (run a
-  model on your own PC, then let it build apps for you) and **Work with ComfyUI** (start your ComfyUI servers, then
-  merge and compare models). Each one is a row of apps in the order you would use them; click an app to open its
-  page. The panel shows on the **All** filter while the search box is empty, and it is gone once an app is
-  installed.
+- **Start here:** until you install your first app, a panel under the banner shows three ways into the suite: **Train a
+  LoRA** (collect images, clean them up, caption them, then train), **Chat with a local model** (run a model on your own
+  PC, then let it build apps for you) and **Work with ComfyUI** (start your ComfyUI servers, then merge and compare
+  models).
+
+  Each one is a row of apps in the order you would use them; click an app to open its page. The panel shows on the
+  **All** filter while the search box is empty, and it is gone once an app is installed.
 - **Filter** with the buttons above the list: **All**, one category, **Installed**, or **Updates** (shown while an
   installed app has a newer release). Each button shows how many apps it lists. The row stays on one line: in a
   narrow window the categories that do not fit are in the **More** button's menu, and while one of them is picked
@@ -28,13 +29,14 @@ An app that a launcher update added to the catalog shows **New** until you open 
 - **Cards, tiles or list:** the three buttons at the right end of that row switch between cards, small tiles and a
   compact list with one row per app. The launcher remembers the choice.
 - **Tiles** show only the app's icon and name, so many more apps fit on one screen: 16 installed apps fit without
-  scrolling at the launcher's standard window size. A status appears under the name only when there is something to
-  say: **Working**, **Running**, **Update**, **Files missing**, **Setup incomplete**, **Closed early**, **Not installed**, **New**, or the progress
-  of an install or update. One click on a tile starts an installed app; for an app that is not installed or not
-  ready to start, it opens the app's page. Point at a tile (or move to it with Tab) for its **...** button. Its menu
-  has **Open page** and, depending on the app's state, **Open in browser** and **Stop…** (while it runs), **Update**,
-  **Finish setup**, **Locate…**, **Open install folder**, **Uninstall…** (or **Remove from launcher…**), **Install** or
-  **Cancel**.
+  scrolling at the launcher's standard window size. A status appears under the name only when there is something to say:
+  **Working**, **Running**, **Update**, **Files missing**, **Setup incomplete**, **Closed early**, **Not installed**,
+  **New**, or the progress of an install or update.
+
+  One click on a tile starts an installed app; for an app that is not installed or not ready to start, it opens the
+  app's page. Point at a tile (or move to it with Tab) for its **...** button. Its menu has **Open page** and, depending
+  on the app's state, **Open in browser** and **Stop…** (while it runs), **Update**, **Finish setup**, **Locate…**,
+  **Open install folder**, **Uninstall…** (or **Remove from launcher…**), **Install** or **Cancel**.
 - **Search** by just typing: on the home page the first letter or digit you type lands in the search box in the top
   bar (Ctrl+K, Ctrl+F or `/` put the cursor in it too). Every word you type has to appear in the app's name,
   description, category, highlights or search words (short names and other words for what the app does, such as
@@ -81,12 +83,13 @@ requirements and shortcuts.
   its **Launch**, **Update** or **Install** button. Click the name to jump back to the top.
 - **On this page**, in the right column, lists the README's sections and marks the one you are reading. Click a
   section to jump to it, or **Top** to go back up.
-- **Works with**, in the right column, lists the other apps this one is used together with. Each row has one line
-  on what that app does here and shows its state: **Installed**, **Not installed**, **Files missing** or **Setup
-  incomplete**. Click a row to open that app's page. An app this one cannot work without comes first and is marked
-  **Needed**: RulZ Coding Agent needs RulZ LLM Suite, which runs the model server it talks to. The mark is amber
-  until that app is installed and ready to start. An app that is not used together with another one (RulZ Image
-  Grid, for example) has no such box.
+- **Works with**, in the right column, lists the other apps this one is used together with. Each row has one line on
+  what that app does here and shows its state: **Installed**, **Not installed**, **Files missing** or **Setup
+  incomplete**. Click a row to open that app's page.
+
+  An app this one cannot work without comes first and is marked **Needed**: RulZ Coding Agent needs RulZ LLM Suite,
+  which runs the model server it talks to. The mark is amber until that app is installed and ready to start. An app that
+  is not used together with another one (RulZ Image Grid, for example) has no such box.
 - **Phone app:** the pages of RulZ LLM Suite, RulZ Coding Agent, RulZ Render and RulZ ComfyUI Launcher have a box with
   the QR code of their Android app.
 - Coming back to the home page puts you where you left it: same filter, same place in the list.
@@ -107,12 +110,14 @@ installs anything it needs first, and shows the progress on the page.
 
 **Install** asks:
 
-- **Where to put the app.** The default is `%LOCALAPPDATA%\Programs\RulZ AI Tools\<app>` (change the parent folder
-  in [Settings](Settings-and-Launcher-Updates)). A folder you pick has to be empty, or not exist yet; a file or a
-  whole drive (such as `D:\`) isn't accepted. A path pasted from Explorer's *Copy as path*, with quotes or a trailing
-  `\`, is fine. It also can't overlap another app's folder (the same folder, one inside it, or one around it): one
-  app's update or uninstall would take the other with it. A path with a `%name%` pair in it, or a folder ending in
-  `.rulz-new` or `.rulz-old` (the launcher's own working folders), isn't accepted either.
+- **Where to put the app.** The default is `%LOCALAPPDATA%\Programs\RulZ AI Tools\<app>` (change the parent folder in
+  [Settings](Settings-and-Launcher-Updates)). A folder you pick has to be empty, or not exist yet; a file or a whole
+  drive (such as `D:\`) isn't accepted. A path pasted from Explorer's *Copy as path*, with quotes or a trailing `\`, is
+  fine.
+
+  It also can't overlap another app's folder (the same folder, one inside it, or one around it): one app's update or
+  uninstall would take the other with it. A path with a `%name%` pair in it, or a folder ending in `.rulz-new` or
+  `.rulz-old` (the launcher's own working folders), isn't accepted either.
 - **Free space.** A box under the folder says when a drive **may** or **will probably** run out of space. It looks at the
   drive you picked and at the one with Windows' temp folder, where downloads go first. For apps installed from source it
   warns under 20 GB, and more strongly under 5 GB. For the others it goes by the size of the download. You can install
@@ -252,10 +257,11 @@ one, except those you [hold](#other-versions-and-hold).
 
 To see what an update brings before you take it, pick the **Updates** chip on the home page. Each app with an update
 gets a row: the version you have and the new one, when it came out and how big the download is, and one line from the
-notes of each release in between (newest first, up to five, then *and N more releases*). **Full notes** opens the
-newest release on GitHub. Apps installed from source have **New commits** instead, which opens GitHub's list of the
-changes since your copy. Their row has no lines from the notes when the only news is changes made after the newest
-release, or when the launcher can't tell which release your copy came from.
+notes of each release in between (newest first, up to five, then *and N more releases*).
+
+**Full notes** opens the newest release on GitHub. Apps installed from source have **New commits** instead, which opens
+GitHub's list of the changes since your copy. Their row has no lines from the notes when the only news is changes made
+after the newest release, or when the launcher can't tell which release your copy came from.
 
 <details>
 <summary>More details</summary>

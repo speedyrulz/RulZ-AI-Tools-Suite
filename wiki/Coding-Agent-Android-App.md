@@ -23,7 +23,9 @@ Press **Coding Agent for Android** on the launcher's home page and scan the QR c
 
 The code always points at the newest release. **Copy link** copies the same download link, and **Release notes** opens the release. The APKs are also on the suite's [Releases](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/releases) page as `RulZ-Agent-<version>.apk`, in releases tagged `coding-agent-android-v<version>` (versions before 0.5.0 are in the archived [old repository](https://github.com/speedyrulz/rulz-coding-agent-android/releases)).
 
-The app doesn't update itself. Since 0.25.0 it tells you when a newer version is out: at most once a day, when you open it, it asks GitHub, and a card on the Projects and Computers pages offers **Open download page** (your browser) or **Not now**, which hides it for that version. **Settings → This phone** keeps showing it and turns it off with **Tell me about new versions**. It sends nothing about your computers or projects. To update, download and install the newest APK the same way. If the phone's app and the computer's app are too far apart to work together, the phone says which one needs updating.
+The app doesn't update itself. Since 0.25.0 it tells you when a newer version is out: at most once a day, when you open it, it asks GitHub, and a card on the Projects and Computers pages offers **Open download page** (your browser) or **Not now**, which hides it for that version.
+
+**Settings → This phone** keeps showing it and turns it off with **Tell me about new versions**. It sends nothing about your computers or projects. To update, download and install the newest APK the same way. If the phone's app and the computer's app are too far apart to work together, the phone says which one needs updating.
 
 </details>
 
@@ -102,7 +104,9 @@ The project's name is at the top, with the model in use underneath it. The line 
 
 **Get help from another model** (0.19.0, needs RulZ Coding Agent 0.29.0): when the agent is stuck, the card also offers the other models. Choose one and it carries on that task for the rest of that task. A model on a rented computer or at OpenRouter shows its warning and needs your yes. The notification keeps only **Keep going** and **Stop**. See [Get help from another model](Coding-Agent-Projects-and-Tasks#get-help-from-another-model).
 
-**Queue** (0.19.0, needs RulZ Coding Agent 0.29.0): the list button beside the message box adds what you typed to the computer's task queue instead of sending it. The **Queue** bar above the box opens the list. For each request it shows the state, and requests that have not started can be moved up or down and removed. The buttons are **Start queue** (or **Start again** when it is paused), **Pause** (after the running task), **Stop queue** and **Clear finished**, and it says why the queue paused. A model on a rented computer or at OpenRouter shows its warning and needs your yes before the queue starts. Each request runs as an ordinary task that waits for you on approvals and questions. See [The queue](Coding-Agent-Projects-and-Tasks#the-queue).
+**Queue** (0.19.0, needs RulZ Coding Agent 0.29.0): the list button beside the message box adds what you typed to the computer's task queue instead of sending it. The **Queue** bar above the box opens the list. For each request it shows the state, and requests that have not started can be moved up or down and removed.
+
+The buttons are **Start queue** (or **Start again** when it is paused), **Pause** (after the running task), **Stop queue** and **Clear finished**, and it says why the queue paused. A model on a rented computer or at OpenRouter shows its warning and needs your yes before the queue starts. Each request runs as an ordinary task that waits for you on approvals and questions. See [The queue](Coding-Agent-Projects-and-Tasks#the-queue).
 
 **Pictures** (0.26.0): the paperclip also takes PNG, JPEG and WebP pictures, up to 4 per message and 30 MB each. The model in use must be able to see images; if it can't, the message is not sent and the app says so.
 
@@ -119,7 +123,9 @@ The project's name is at the top, with the model in use underneath it. The line 
 
 **Notes while a task runs** (0.15.0, needs RulZ Coding Agent 0.11.0): while the agent works, the box becomes **Note for the agent**. **Add note** gives the agent your note before its next step; **Send now** also cuts its current reply short so the note applies at once (commands already running go on). Notes still waiting show above the box, each with **Send now** and an X to take it back. The red square still stops the task. With an older RulZ Coding Agent the box stays as it was.
 
-**Message actions** (0.15.0): the ⋮ button beside a message, or pressing and holding it, opens a sheet. **Copy** puts its text on the phone's clipboard. **Delete** asks first; deleting a request also deletes your notes and the replies to it, and a request that changed files must be undone first. On your latest request, when no task runs, **Run again** and **Edit and run again** first undo that task's file changes, then run it again. Since 0.28.4 the back button keeps a request you were editing and goes to the menu. Delete, Run again and Edit need RulZ Coding Agent 0.12.0; Copy works with any version. See [Working with messages](Coding-Agent-Projects-and-Tasks#working-with-messages).
+**Message actions** (0.15.0): the ⋮ button beside a message, or pressing and holding it, opens a sheet. **Copy** puts its text on the phone's clipboard. **Delete** asks first; deleting a request also deletes your notes and the replies to it, and a request that changed files must be undone first.
+
+On your latest request, when no task runs, **Run again** and **Edit and run again** first undo that task's file changes, then run it again. Since 0.28.4 the back button keeps a request you were editing and goes to the menu. Delete, Run again and Edit need RulZ Coding Agent 0.12.0; Copy works with any version. See [Working with messages](Coding-Agent-Projects-and-Tasks#working-with-messages).
 
 **Quick prompts** (0.15.0): a row of chips above the message box. **Save** keeps what you typed; tap a chip to put its text in the box (on a new line when the box already has text; nothing is sent). Press and hold a chip, or turn on the pencil, to edit or delete it (**Undo** brings a deleted one back). One list of up to 30, kept on the phone for every project and computer.
 
@@ -149,7 +155,9 @@ Run or share your app, undo the last task, reverse engineering and more.
 - **Share my app**: package the project into one file on the computer ([Run and Share](Coding-Agent-Run-and-Share#share-my-app))
 - **Check my app** (since phone app 0.17.0): the computer tries your app out and lists what is broken, without changing any file ([Check my app](Coding-Agent-Run-and-Share#check-my-app)). When it finds problems, **Fix these** starts a task that fixes them.
 - **Undo last task**
-- **Reverse engineering** (also on a card on a new project's first screen): the same **Start**, **Practice** and **Done** tabs as [on the computer](Coding-Agent-Extra-Tools-MCP#reverse-engineering-tasks). Type the target's path on the computer, or browse its folders. **Record for training in RulZ LLM Suite** is on by default. Since phone app 0.9.0, **Practice** also has the kit folder, family tiles, **Start next task**, [batch runs](Coding-Agent-Extra-Tools-MCP#practice-tasks-and-batch-runs) with live progress and Stop, and the scoreboard. A batch run keeps going on the computer when the phone disconnects. Since 0.13.0 practice tasks and batch runs have a **Skills** switch, off by default (see [Skills](Coding-Agent-Extra-Tools-MCP#skills)).
+- **Reverse engineering** (also on a card on a new project's first screen): the same **Start**, **Practice** and **Done** tabs as [on the computer](Coding-Agent-Extra-Tools-MCP#reverse-engineering-tasks). Type the target's path on the computer, or browse its folders. **Record for training in RulZ LLM Suite** is on by default.
+
+  Since phone app 0.9.0, **Practice** also has the kit folder, family tiles, **Start next task**, [batch runs](Coding-Agent-Extra-Tools-MCP#practice-tasks-and-batch-runs) with live progress and Stop, and the scoreboard. A batch run keeps going on the computer when the phone disconnects. Since 0.13.0 practice tasks and batch runs have a **Skills** switch, off by default (see [Skills](Coding-Agent-Extra-Tools-MCP#skills)).
 - **Coding practice** (since phone app 0.22.0): the computer's [Coding practice](Coding-Agent-Coding-Practice#on-the-phone) scoreboard and runs, read only. Runs are started and stopped on the computer.
 - **History**: the project's latest 60 tasks, with **Go back to before this**
 - **Notes**: [Things to always remember](Coding-Agent-Notes-and-Instructions) for this project. Since 0.28.4 the back button asks before it drops notes you did not save
@@ -164,7 +172,9 @@ Run or share your app, undo the last task, reverse engineering and more.
 <details>
 <summary>More details</summary>
 
-RulZ Agent is in Android's share menu for text, links, a text file (since 0.24.1, the first 100,000 characters), PDFs and pictures (since 0.26.0). Shared text goes on a new line in the open project's message box and is not sent until you press the arrow. Shared PDFs and pictures are attached like ones from the paperclip, with the same limits, once no task is running. For several files at once, Android also offers the app for other kinds; those are left out, and the app says which. If no computer is added or connected, or no project is open, a strip says what the shared item is waiting for, with an X to drop it.
+RulZ Agent is in Android's share menu for text, links, a text file (since 0.24.1, the first 100,000 characters), PDFs and pictures (since 0.26.0). Shared text goes on a new line in the open project's message box and is not sent until you press the arrow.
+
+Shared PDFs and pictures are attached like ones from the paperclip, with the same limits, once no task is running. For several files at once, Android also offers the app for other kinds; those are left out, and the app says which. If no computer is added or connected, or no project is open, a strip says what the shared item is waiting for, with an X to drop it.
 
 </details>
 
@@ -185,11 +195,17 @@ Under **Settings → Notifications**:
 
 Tap a notification to go to the project. Notifications only come while the app isn't on screen.
 
-To get them while you use other apps, turn on **Stay connected in the background**. Android then shows a small ongoing notification that says what the agent is doing (working, waiting for your OK, a question, paused), and while a task runs the phone stays awake so messages arrive right away. If notifications stop after the phone has been locked a while, use **Battery settings** to let the app run without battery limits. Settings also says when Android has turned notifications off for the app (**Open notification settings**), has **Send a test notification**, and shows the last notification sent.
+To get them while you use other apps, turn on **Stay connected in the background**. Android then shows a small ongoing notification that says what the agent is doing (working, waiting for your OK, a question, paused), and while a task runs the phone stays awake so messages arrive right away.
+
+If notifications stop after the phone has been locked a while, use **Battery settings** to let the app run without battery limits. Settings also says when Android has turned notifications off for the app (**Open notification settings**), has **Send a test notification**, and shows the last notification sent.
 
 **Answer from the notification** (0.18.0): while **Stay connected in the background** is on, the waiting notification has buttons, so you can answer without opening the app. Without it, tapping the notification opens the app as before.
 
-- **Permission request**: shows what the agent wants to do and the first line of the command or file (up to 200 characters). **Allow** gives permission for this one action only; allowing the whole task stays in the app. On Android 12 and later, Allow asks you to unlock first when the phone is locked, and a tap within one second of the notification appearing (or sounding again) is ignored, so a stray tap can't allow by accident. Allow opens the app on the request instead when the phone runs Android 7 to 11, when the request has a risk warning, or when the command is not one short line of plain characters (English letters, digits, punctuation and single spaces), so Allow only acts on a command you can see in full.
+- **Permission request**: shows what the agent wants to do and the first line of the command or file (up to 200 characters). **Allow** gives permission for this one action only; allowing the whole task stays in the app.
+
+  On Android 12 and later, Allow asks you to unlock first when the phone is locked, and a tap within one second of the notification appearing (or sounding again) is ignored, so a stray tap can't allow by accident.
+
+  Allow opens the app on the request instead when the phone runs Android 7 to 11, when the request has a risk warning, or when the command is not one short line of plain characters (English letters, digits, punctuation and single spaces), so Allow only acts on a command you can see in full.
 - **Question**: **Reply** opens a text box in the notification; an empty reply sends nothing.
 - **Pause**: **Keep going** or **Stop**. Since 0.27.0, a tap on **Keep going** within one second of the notification appearing (or sounding again) is ignored too.
 - **Reply** and **Keep going** also ask you to unlock first (Android 12 and later; on Android 7 to 11 they open the app). **Don't allow** and **Stop** are one tap on every version.
@@ -220,7 +236,9 @@ To get them while you use other apps, turn on **Stay connected in the background
 <details>
 <summary>More details</summary>
 
-Add the RulZ Agent widget to the home screen, or the RulZ Agent tile to the pull-down panel (edit the tiles with the pencil). Both show what the agent is doing (working, waiting for you, paused, idle, not connected) and the project; tap to open the app. They stay current only while **Stay connected in the background** is on; otherwise they say "Open the app to connect". When Android closed the app by itself that can take up to about half an hour (since 0.24.1; before, they stayed as they were). On Android 7 to 9 the tile shows the state only, without the project.
+Add the RulZ Agent widget to the home screen, or the RulZ Agent tile to the pull-down panel (edit the tiles with the pencil). Both show what the agent is doing (working, waiting for you, paused, idle, not connected) and the project; tap to open the app.
+
+They stay current only while **Stay connected in the background** is on; otherwise they say "Open the app to connect". When Android closed the app by itself that can take up to about half an hour (since 0.24.1; before, they stayed as they were). On Android 7 to 9 the tile shows the state only, without the project.
 
 </details>
 

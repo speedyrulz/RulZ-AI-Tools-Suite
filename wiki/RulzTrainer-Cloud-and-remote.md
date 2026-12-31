@@ -284,10 +284,11 @@ The **Spend** card on the Rent GPUs tab shows what your rentals cost today, in t
 
 Set a **Daily budget** and a **low credit** number of hours, and the notifications (Monitor, Queue, *Notifications*)
 tell you once when today's spend passes the budget or the credit will last less than that. A channel with **Send
-pictures** or **Link to the run** ticked also gets them when a vast.ai run finishes or fails. The picture is from the
-files downloaded so far, so it can be a few minutes old, or missing when probe and sample downloads are off. The link
-opens the run on your PC over Tailscale. On Previous Runs a vast.ai
-run shows its cost. Nothing on the card can rent, stop or pay for anything.
+pictures** or **Link to the run** ticked also gets them when a vast.ai run finishes or fails.
+
+The picture is from the files downloaded so far, so it can be a few minutes old, or missing when probe and sample
+downloads are off. The link opens the run on your PC over Tailscale. On Previous Runs a vast.ai run shows its cost.
+Nothing on the card can rent, stop or pay for anything.
 
 </details>
 
@@ -861,8 +862,10 @@ Files an instance names are checked before anything is written, and instances of
 - **Plain Windows file names only (4.15.1).** A file name an instance sends (download lists and archives, remote-render
   pictures, LoRA test images) must be a plain Windows file name: no `:` (which would write a hidden stream into a file
   such as `status.json`), no device names such as `CON`, `NUL` or `COM1` (with any extension), no trailing dot or space,
-  no control characters. A download unpacks only the files the instance listed, with no symlinks. A list that breaks
-  these rules is refused before anything is written, and a destroy after a send then stops the instance instead.
+  no control characters.
+
+  A download unpacks only the files the instance listed, with no symlinks. A list that breaks these rules is refused
+  before anything is written, and a destroy after a send then stops the instance instead.
 - **Instances of RulZ Music Trainer (4.12.2).** Finding running instances and picking one for a command skip instances
   that RulZ Music Trainer set up (a `rulz-music-` label or `RULZMUSIC_` settings), so the two apps can share one vast.ai
   account without taking each other's instances.

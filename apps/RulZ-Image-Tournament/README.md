@@ -142,9 +142,20 @@ A pick needs a fresh key press or click. Holding a key down doesn't decide one m
   - *Leave in place*, if you only want to find a favorite.
 - **If the loser can't be handled** (it is open in another program, or its drive isn't connected), the app tells you and the pick isn't recorded.
 - **Undo** works for *Move* and *Leave in place*, and moves the file back (its folder is made again if you deleted it). Images you added after the pick stay in the tournament. A pick that recycled or deleted its loser can't be undone, and neither can any pick before it. If you deleted the image from the Losers folder yourself, the app asks whether to undo the pick without it. The undo history ends when you close the app.
+- **Decide later**, **Keep both** and **Quick cull** touch no files.
+- **Standings** shows how far every image got. More options hide names, keep the zoom, show generation settings
+  or switch the look.
+
+<details>
+<summary>Decide later, Quick cull, Standings and the other options</summary>
+
 - **Decide later** puts the pair at the end of the round, and **Keep both** sends both images to the next round. They touch no files, don't count as decided matches, and can be undone. Decide later is off for the round's last match, Keep both in the final. Both take effect only once the changed tournament is saved, so a crash can't lose track of later picks; if it can't be saved, the app says so and nothing changes.
-- **Quick cull** (under **More**; between the pick buttons in the new look) shows all images at once before the first pick. Click the ones that are clearly out, or press Space on them; Shift+click marks a range. At least two must stay. They only leave the tournament: their files stay where they are, whatever the **Loser** setting says, and one **Undo** brings them all back. It needs three or more images, and goes once you pick, put off or keep a pair. Images handed to the app meanwhile are added when the window closes. Add an image again to bring back only that one.
-- **Standings** (on the champion's screen; under **More** in the old look) shows how far every image got: the champion, the runner-up, then the *Last 4*, *Last 8* and so on. Images that went out in the same round are tied, since a knockout doesn't rank them. Copy the best ones to a folder, under names such as `01 champion - sunset.png`, or save the list as CSV. Recycled and deleted images are listed but can't be copied. Images taken out with Quick cull have no place; the window tells how many there were. The standings go when you close the app or start a new tournament.
+- **Quick cull** (under **More**; between the pick buttons in the new look) shows all images at once before the first pick. Click the ones that are clearly out, or press Space on them; Shift+click marks a range. At least two must stay. They only leave the tournament: their files stay where they are, whatever the **Loser** setting says, and one **Undo** brings them all back.
+
+  It needs three or more images, and goes once you pick, put off or keep a pair. Images handed to the app meanwhile are added when the window closes. Add an image again to bring back only that one.
+- **Standings** (on the champion's screen; under **More** in the old look) shows how far every image got: the champion, the runner-up, then the *Last 4*, *Last 8* and so on. Images that went out in the same round are tied, since a knockout doesn't rank them.
+
+  Copy the best ones to a folder, under names such as `01 champion - sunset.png`, or save the list as CSV. Recycled and deleted images are listed but can't be copied. Images taken out with Quick cull have no place; the window tells how many there were. The standings go when you close the app or start a new tournament.
 - **Wins by group** (the second tab of the standings) shows how often images of each folder, LoRA, model or sampler won, such as *Won 7 of 12, 58%*. See [Wins by group](#wins-by-group).
 - If the same file meets itself under two names (a mapped drive and its network path, or a hard link), the loser is only taken out of the tournament. The file isn't touched. On network drives that can't tell files apart this way, two images with the same name, size and date count as the same file, so such a loser is left in place too.
 - **Subfolders** scans folders recursively. It skips the Losers folder and hidden folders (such as `$RECYCLE.BIN` on a drive's root), and it scans each folder only once even when a link or junction leads back to it.
@@ -153,6 +164,8 @@ A pick needs a fresh key press or click. Holding a key down doesn't decide one m
 - **Hide names until there is a champion** (under **More**) hides the file names and sizes during a match, so they can't sway you. Images you add are then shuffled. Turned on before the first pick, it also shuffles the images already there. The right-click menu is off while names are hidden.
 - **Show generation settings** (under **More**, or in the new look's Settings; key `I`) shows a box at the bottom of each image with what it was made with: model, LoRAs, seed, steps, CFG, sampler, scheduler and prompt. See [Generation settings](#generation-settings).
 - **Light mode** (at the right end of the toolbar) switches between the dark look and a light one with a white background. It switches immediately and is remembered.
+
+</details>
 
 The first time the app starts, it asks you to choose a look, Dark or Light. Closing that window without choosing keeps Dark. You can change it any time with **Light mode**.
 

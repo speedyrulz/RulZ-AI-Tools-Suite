@@ -218,11 +218,14 @@ settings table gets a line such as "Your runs on this model: 3 runs; best (Good,
 
 **Use this run's recipe** lists every change first (current value -> the run's value). The optimizer, learning rate,
 scheduler, rank, alpha, EMA, gradient clipping and the other optimizer and adapter settings travel together; one the run
-did not record takes the trainer's default (marked **default**). RulZ AI Trainer then checks the resulting config, as
-**Validate** does: if it refuses it, the reason shows and nothing changes; without a trainer, or when the check cannot
-run, the recipe is used and marked **Not checked**. Steps, save and probe intervals, batch size and datasets stay as
-recommended. Copied rows show a **Your run** chip, the exported YAML names the run in its first lines, and **Undo**
-brings back the recommendation.
+did not record takes the trainer's default (marked **default**).
+
+RulZ AI Trainer then checks the resulting config, as **Validate** does: if it refuses it, the reason shows and nothing
+changes; without a trainer, or when the check cannot run, the recipe is used and marked **Not checked**. Steps, save and
+probe intervals, batch size and datasets stay as recommended.
+
+Copied rows show a **Your run** chip, the exported YAML names the run in its first lines, and **Undo** brings back the
+recommendation.
 
 </details>
 
@@ -291,11 +294,14 @@ vast.ai instances the trainer's fleet knows about (number, label, GPU, state).
 **Time and cost estimate (0.28.0).** Under **Queue locally** a line says about how long the run will train; under
 **Queue on vast.ai** it adds a cost range from the hourly prices of the fleet's instances. It is the median seconds per
 step of your earlier runs of the same model (runs with the same resolution and batch size first, and the same place,
-this PC or vast.ai, when there are any) times the step count. A second line says what it leaves out: model download and
-loading are not counted, and a rented GPU may be faster or slower than your own. With no earlier run of the model it
-says there is no estimate yet; it never makes one up. Not counted: runs from RulZ AI Trainer older than 4.10.0 (they
-have no training clock) and race runs. Runs started with the model family on **Auto** count only when RulZ AI Trainer's
-run history is available, because their saved config does not name the model.
+this PC or vast.ai, when there are any) times the step count.
+
+A second line says what it leaves out: model download and loading are not counted, and a rented GPU may be faster or
+slower than your own. With no earlier run of the model it says there is no estimate yet; it never makes one up.
+
+Not counted: runs from RulZ AI Trainer older than 4.10.0 (they have no training clock) and race runs. Runs started with
+the model family on **Auto** count only when RulZ AI Trainer's run history is available, because their saved config does
+not name the model.
 
 </details>
 

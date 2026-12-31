@@ -270,19 +270,21 @@ moved or changed.
    type needs its full path. **Trainer datasets** switches back to it, **Browse…** picks any other
    folder. The Captioner finds RulZ Trainer next to itself in the suite; if it can't, **Find RulZ Trainer…** lets
    you point to it once.
-2. **All listed images** or **Only the selected images**. Images without a caption are always left out. Tick
-   **Leave out flagged images** to also leave out the ones the [caption check](#needs-review-caption-check) flags.
-   **Leave out images not checked** (since 2.11.0) keeps only captions you marked as checked.
+2. **All listed images** or **Only the selected images**. Images without a caption are always left out. Tick **Leave out
+   flagged images** to also leave out the ones the [caption check](#needs-review-caption-check) flags. **Leave out
+   images not checked** (since 2.11.0) keeps only captions you marked as checked.
+
    **Leave the trigger word out** (since 2.10.0, off by default): RulZ Trainer puts the trigger word in front of every
    caption itself, so a caption that already starts with "ohwx," would have it twice. Ticked, the exported copies leave
    it out; your own captions stay as they are. It needs one trigger word for all exported images. Leave it off for
    trainers that don't add the word.
-3. **Repeats** per folder: each source folder keeps its name in the dataset; a count above 1 exports it as
-   `N_name` (for example `10_anna`). RulZ Trainer reads these names only when its **Folder repeats** setting is
-   on (off by default); Kohya and OneTrainer read the same names. A subfolder set to 1 inside a repeated folder
-   is exported as `1_name`, so it is not repeated too. A folder whose own name starts with a number
-   (`5_anna`) counts as that many repeats, and the window says so. A year or a date is part of the name: `2024_trip`
-   is exported as `1_2024_trip` when another folder has a repeat count (since 2.8.4).
+3. **Repeats** per folder: each source folder keeps its name in the dataset; a count above 1 exports it as `N_name` (for
+   example `10_anna`). RulZ Trainer reads these names only when its **Folder repeats** setting is on (off by default);
+   Kohya and OneTrainer read the same names.
+
+   A subfolder set to 1 inside a repeated folder is exported as `1_name`, so it is not repeated too. A folder whose own
+   name starts with a number (`5_anna`) counts as that many repeats, and the window says so. A year or a date is part of
+   the name: `2024_trip` is exported as `1_2024_trip` when another folder has a repeat count (since 2.8.4).
 4. **Also write metadata.jsonl** (off by default) adds one line per image (`file_name`, `text`) for trainers that
    use that format. RulZ Trainer doesn't need it: it reads the `.txt` next to each image.
 5. **Export**. The copy goes into a temporary `<name>.rulz-partial` folder that is renamed when everything is

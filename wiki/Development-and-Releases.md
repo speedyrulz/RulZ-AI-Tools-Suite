@@ -135,12 +135,14 @@ The branches are `app/rulz-trainer`, `app/music-trainer`, `app/llm-trainer`, `ap
 each release a source tag (such as `rulz-trainer-src-v4.123.2`), which **Other versions** in the launcher installs from;
 `auto-tag.yml` starts it after tagging a release of one of these apps.
 
-The older apps were imported from their own repositories with their full history (those repositories are archived),
-so the branch continues the old repository commit for commit and copies cloned from there update with a
-fast-forward. The launcher switches such copies over to the branch on their next update. Apps that started in the
-suite have branches that start at their first commit here. RulZ Model Quantization Optimizer was imported as one
-squashed commit (`git subtree add --squash`), so its branch starts at that commit. The squash names a commit of the
-repository it came from, which the suite does not have, so `app-branches.yml` splits that app with `--ignore-joins`.
+The older apps were imported from their own repositories with their full history (those repositories are archived), so
+the branch continues the old repository commit for commit and copies cloned from there update with a fast-forward. The
+launcher switches such copies over to the branch on their next update.
+
+Apps that started in the suite have branches that start at their first commit here. RulZ Model Quantization Optimizer
+was imported as one squashed commit (`git subtree add --squash`), so its branch starts at that commit. The squash names
+a commit of the repository it came from, which the suite does not have, so `app-branches.yml` splits that app with
+`--ignore-joins`.
 
 Without Git, the launcher downloads the latest source as a zip instead.
 

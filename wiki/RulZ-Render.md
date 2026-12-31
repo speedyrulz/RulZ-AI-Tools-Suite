@@ -18,12 +18,20 @@ your servers, shows live previews and files every result in a gallery that remem
 - **0.23.4**: speed fixes from an audit. With a long queue the window gets only the jobs that changed, not the whole list
   several times a second. The Queue page opens about twice as fast with many batches in the list. The app starts a
   little faster when you made many LoRA tests.
+
+<details>
+<summary>Versions 0.1.0 to 0.23.3</summary>
+
 - **0.23.3**: speed fixes from an audit. A long queue costs far less: with 400 waiting and 5,000 finished jobs the
   longest pause of the app fell from 547 to 31 ms, and the queue file is written less often (measured on a Linux
-  server's processor). The open Gallery stays smooth when a new picture arrives, because only new and changed pictures
-  are drawn again. The Grids filter and sorting by rating are much faster in large libraries: 0.4 and 2 ms instead of 49
-  and 58 ms with 20,000 pictures. The first start after the update takes a moment longer, once. Saving settings is tried
-  again when a virus scanner holds the file for a moment.
+  server's processor).
+
+  The open Gallery stays smooth when a new picture arrives, because only new and changed pictures are drawn again. The
+  Grids filter and sorting by rating are much faster in large libraries: 0.4 and 2 ms instead of 49 and 58 ms with
+  20,000 pictures.
+
+  The first start after the update takes a moment longer, once. Saving settings is tried again when a virus scanner
+  holds the file for a moment.
 - **0.23.2**: fixes from an audit of the screens. In the Gallery you choose a tag and then press **Remove tag**; before,
   the arrow keys in that list removed tags at once. Wildcard lists, Looks, People and prompt sets ask before they drop
   changes you did not save. Settings says that changing the library folder leaves your pictures in the old one. Choices
@@ -68,10 +76,12 @@ your servers, shows live previews and files every result in a gallery that remem
   (`RulZ-Render-Setup-0.16.1.exe`).
 - **0.16.0**: ComfyUI on Windows. A server's ComfyUI folder can now be a Windows folder: RulZ Render takes it from a
   RulZ ComfyUI Launcher configuration that runs on Windows, or from **ComfyUI folder on this PC** in Settings (for any
-  server on this PC; it wins over the launcher). LoRA sizes and trigger words, the local LoRA list and workflow forms
-  then work as they did for WSL. A PC without WSL no longer starts `wsl.exe`. A new **Models** section in Settings shows,
-  per server, which recipes are ready and which model files are missing, with each file's size, its Hugging Face page
-  and whether it needs a licence click there. RulZ Render does not download models itself (`RulZ-Render-Setup-0.16.0.exe`).
+  server on this PC; it wins over the launcher).
+
+  LoRA sizes and trigger words, the local LoRA list and workflow forms then work as they did for WSL. A PC without WSL
+  no longer starts `wsl.exe`. A new **Models** section in Settings shows, per server, which recipes are ready and which
+  model files are missing, with each file's size, its Hugging Face page and whether it needs a licence click there. RulZ
+  Render does not download models itself (`RulZ-Render-Setup-0.16.0.exe`).
 - **0.15.0**: the app is now called **RulZ Render** (it was RulZ Studio). It updates from the launcher like before, and
   your settings, job list, tests and pictures stay where they are: the settings folder (`%APPDATA%\RulZ Studio`), an
   existing library folder, ComfyUI's output folder `RulZ Studio` and the program file `RulZ Studio.exe` keep their old
@@ -111,26 +121,31 @@ your servers, shows live previews and files every result in a gallery that remem
   Tailscale, after pairing with a QR code. While it is on, closing the window hides RulZ Render in the tray (**Quit** there
   ends it). A picture that claims a size over 8192 px is refused before it is opened (`RulZ-Studio-Setup-0.7.0.exe`).
 - **0.6.0**: safer job list and fewer double actions. When the job list file is locked or damaged, RulZ Render tries
-  again, then says so and does not start, instead of starting with an empty list that would overwrite it; a damaged
-  file is kept aside under its own `.bad` name. A picture is filed only after its finish time is saved, so a crash or
-  quit never files it twice. Pictures filed before a later failure show up in the Gallery. A download the server
-  refuses (403, 404) fails the job at once. Tags added quickly are all kept, **Grids only** and **Videos only**
-  exclude each other, and Previous/Next stop at the ends. Double clicks on **Same with a new seed**, **Add server**
-  and **Save** do the job once. A seed typed in random mode switches to fixed. Escape closes the Add LoRA panel
-  (`RulZ-Studio-Setup-0.6.0.exe`).
-- **0.5.2**: less memory and fewer redraws. Painting large masks uses far less memory (undo history at most 256 MiB;
-  the mask picture is made without a full-size colour copy). Test grids are drawn one at a time, and their row labels
-  no longer overlap on tall grids. Gallery video tiles let go of their clip when scrolled away. The prompt helper's
-  Cancel, answers and Undo survive switching pages, separately for the image and the video prompt. **Start** on the
-  Edit page says so when the picture or mask changed while sending. Thumbnails of pictures deleted outside RulZ Render are
-  removed after a rebuild (`RulZ-Studio-Setup-0.5.2.exe`).
-- **0.5.1**: bug fixes. Selecting a picture in the **Gallery** (Ctrl- or Shift-click) no longer turns the window
-  black. Model and LoRA lists fill in once a server comes online, also when RulZ Render started first. The gallery keeps
-  loading more pictures while renders finish. Holding Ctrl+Enter queues one batch, not many. The missing-model lines
-  always belong to the model chosen now. Finished jobs in the Queue show their picture, not the last preview. A
-  picture whose download is interrupted is fetched again (up to 5 tries) instead of failing the job, and a job is
-  not sent when the queue file cannot be saved. A damaged trigger words file is kept aside instead of overwritten
-  (`RulZ-Studio-Setup-0.5.1.exe`).
+  again, then says so and does not start, instead of starting with an empty list that would overwrite it; a damaged file
+  is kept aside under its own `.bad` name.
+
+  A picture is filed only after its finish time is saved, so a crash or quit never files it twice. Pictures filed before
+  a later failure show up in the Gallery. A download the server refuses (403, 404) fails the job at once. Tags added
+  quickly are all kept, **Grids only** and **Videos only** exclude each other, and Previous/Next stop at the ends.
+
+  Double clicks on **Same with a new seed**, **Add server** and **Save** do the job once. A seed typed in random mode
+  switches to fixed. Escape closes the Add LoRA panel (`RulZ-Studio-Setup-0.6.0.exe`).
+- **0.5.2**: less memory and fewer redraws. Painting large masks uses far less memory (undo history at most 256 MiB; the
+  mask picture is made without a full-size colour copy). Test grids are drawn one at a time, and their row labels no
+  longer overlap on tall grids.
+
+  Gallery video tiles let go of their clip when scrolled away. The prompt helper's Cancel, answers and Undo survive
+  switching pages, separately for the image and the video prompt. **Start** on the Edit page says so when the picture or
+  mask changed while sending. Thumbnails of pictures deleted outside RulZ Render are removed after a rebuild
+  (`RulZ-Studio-Setup-0.5.2.exe`).
+- **0.5.1**: bug fixes. Selecting a picture in the **Gallery** (Ctrl- or Shift-click) no longer turns the window black.
+  Model and LoRA lists fill in once a server comes online, also when RulZ Render started first. The gallery keeps
+  loading more pictures while renders finish.
+
+  Holding Ctrl+Enter queues one batch, not many. The missing-model lines always belong to the model chosen now. Finished
+  jobs in the Queue show their picture, not the last preview. A picture whose download is interrupted is fetched again
+  (up to 5 tries) instead of failing the job, and a job is not sent when the queue file cannot be saved. A damaged
+  trigger words file is kept aside instead of overwritten (`RulZ-Studio-Setup-0.5.1.exe`).
 - **0.5.0**: in the launcher (category **ComfyUI**, launcher 1.34.0). New recipes **Ideogram 4.6** (good with text in
   pictures, 12 steps) and **MOSS Image** (SFT and Base, 25 steps, negative prompt), text to image. A **prompt helper**
   next to the prompt on the Create and Video pages: **Expand**, **Rewrite for this model** and **Variations** (tick
@@ -138,9 +153,11 @@ your servers, shows live previews and files every result in a gallery that remem
   longer reads far too low at the start (`RulZ-Studio-Setup-0.5.0.exe`).
 - **0.4.0**: video. A new **Video** page makes MiniMax H3 clips with sound, from a prompt or from a prompt plus one
   **Reference picture**. 5 seconds (124 frames) by default, up to 15 seconds, 6 steps with the Pika H3 Flex adapter,
-  video LoRAs. Video runs on an RTX 50 card only and needs about 52 GiB of free WSL RAM; a 5 second clip took about
-  4.5 minutes on an RTX 5060 Ti. Clips play in the gallery (**Videos only** filter) and keep their settings. Also
-  marks the MiniMax H3 Image edits and the base Qwen-Image 2.1 prompt edit as tested (`RulZ-Studio-Setup-0.4.0.exe`).
+  video LoRAs. Video runs on an RTX 50 card only and needs about 52 GiB of free WSL RAM; a 5 second clip took about 4.5
+  minutes on an RTX 5060 Ti.
+
+  Clips play in the gallery (**Videos only** filter) and keep their settings. Also marks the MiniMax H3 Image edits and
+  the base Qwen-Image 2.1 prompt edit as tested (`RulZ-Studio-Setup-0.4.0.exe`).
 - **0.3.0**: image edits. A new **Edit** page (open it from a gallery picture or a file) with **Image to image**,
   **Inpaint** (paint a mask; only the painted part changes), **Upscale** (4x-UltraSharpV2 to 2x plus a short model
   pass, or the model alone) and **Edit with a prompt** (Qwen-Image 2.1 only) (`RulZ-Studio-Setup-0.3.0.exe`).
@@ -153,6 +170,8 @@ your servers, shows live previews and files every result in a gallery that remem
   LoRA stack with trigger words; jobs shared over several servers under a RAM safety rule; gallery with filters,
   ratings, tags, **Use these settings**, Recycle Bin and handoff to RulZ Image Tournament and RulZ Image Grid. Not in
   the launcher yet: install it from the GitHub release (`RulZ-Studio-Setup-0.1.0.exe`).
+
+</details>
 
 ## What it needs
 
@@ -189,6 +208,10 @@ your servers, shows live previews and files every result in a gallery that remem
    setting; **Use these settings** puts them back on the Create page (same seed, same card gives the same picture),
    **Same with a new seed** does the same with a new seed. Rate, tag, move to the Recycle Bin, send to Image
    Tournament or Image Grid, or **Open in ComfyUI**.
+
+   <details>
+   <summary>Keys, upscaling, export for training and comparing</summary>
+
    - **Keys in the detail view:** Left and Right move, 1 to 5 rate, 0 clears the rating, M marks (adds to the selection),
      Delete moves to the Recycle Bin and opens the next picture. It asks first, unless you switch that off for as long as
      the window is open.
@@ -203,7 +226,14 @@ your servers, shows live previews and files every result in a gallery that remem
      drag, fitted or at 100%.
    - **Image Tournament gets copies**, kept in the `Tournament` folder of your library folder, because it can move losing
      pictures away. RulZ Render never deletes them; Settings shows their size and opens the folder.
+
+   </details>
+
 4. **Test:** try a LoRA in a grid.
+
+   <details>
+   <summary>Kinds of test, the grid picture, and what you can do afterwards</summary>
+
    - **Strength sweep:** one LoRA at several strengths (0 to 1.25 by default), same seeds in every column.
    - **Checkpoint compare:** the files one training run saved, found by the step number at the end of their names,
      as columns. Each file uses its own trigger words.
@@ -219,10 +249,18 @@ your servers, shows live previews and files every result in a gallery that remem
 
    RulZ Render shows the picture count first, asks above 64 and refuses above 400. A test runs on one card (the RTX 50
    card by default). When it ends, the app draws one grid picture labelled with the columns, rows, test name, recipe,
-   LoRAs and seeds, and files it in the gallery next to every cell picture. If a picture cannot be loaded, no grid is
-   saved and the test shows **Draw grid again**; trash a grid to get a new one. **Score likeness** adds face and body
-   scores: see [Likeness scores](#likeness-scores).
+   LoRAs and seeds, and files it in the gallery next to every cell picture.
+
+   If a picture cannot be loaded, no grid is saved and the test shows **Draw grid again**; trash a grid to get a new
+   one. **Score likeness** adds face and body scores: see [Likeness scores](#likeness-scores).
+
+   </details>
+
 5. **Edit:** change a picture from the gallery (**Edit** in its detail view) or from a file.
+
+   <details>
+   <summary>The four edits, and where results go</summary>
+
    - **Image to image:** redraw the whole picture from a prompt; **Denoise** sets how much changes.
    - **Inpaint:** paint where the picture should change (brush, eraser, Undo, Invert, Clear). RulZ Render crops around
      the mask, renders that part and pastes it back with a soft edge. **Grow the mask** (8 px) and **Soft edge**
@@ -232,21 +270,31 @@ your servers, shows live previews and files every result in a gallery that remem
    - **Edit with a prompt:** describe the change and Qwen-Image 2.1 makes it.
 
    Results go to the gallery tagged `edit`, linked to the picture they came from.
-6. **Video:** choose **Text** or **Reference picture** (a gallery picture or a file that the clip's person or scene
-   is based on), write the prompt (describe sounds too: the clip has sound), set the length in seconds and the size.
-   The length is rounded up to the nearest length the model takes (5 s becomes 124 frames, 5.2 s). Add video LoRAs,
-   then **Generate**. The page shows a live preview frame and the time left; the finished clip plays on the page and
-   goes to the gallery tagged `video`, where **Use these settings** brings it back to the Video page. Clips cannot be
-   sent to Image Tournament or Image Grid, or used as an edit input.
+
+   </details>
+
+6. **Video:** choose **Text** or **Reference picture** (a gallery picture or a file that the clip's person or scene is
+   based on), write the prompt (describe sounds too: the clip has sound), set the length in seconds and the size. The
+   length is rounded up to the nearest length the model takes (5 s becomes 124 frames, 5.2 s).
+
+   Add video LoRAs, then **Generate**. The page shows a live preview frame and the time left; the finished clip plays on
+   the page and goes to the gallery tagged `video`, where **Use these settings** brings it back to the Video page. Clips
+   cannot be sent to Image Tournament or Image Grid, or used as an edit input.
+
+   <details>
+   <summary>Several takes, and extending a clip</summary>
 
    **Takes:** set **Clips** (1 to 8) to get several clips of the same settings with different seeds. They stand side by
    side while the rest still renders; when all have ended, **Keep only this one** moves the others to the Recycle Bin.
 
    **Extend a clip:** open a clip in the Gallery and choose **Extend**. Describe what happens next, sounds included
    (without them the new part tends to get quieter), and choose how much to add: 0.7 to 13.5 seconds. The model sees the
-   last 1.6 seconds of the clip again and goes on from there, in the size of the clip. You get a new clip with both
-   parts, and it can be extended again, up to 60 seconds in all. It works for clips RulZ Render made with MiniMax H3,
-   at least 2.3 seconds long and under 99 MiB.
+   last 1.6 seconds of the clip again and goes on from there, in the size of the clip.
+
+   You get a new clip with both parts, and it can be extended again, up to 60 seconds in all. It works for clips RulZ
+   Render made with MiniMax H3, at least 2.3 seconds long and under 99 MiB.
+
+   </details>
 
 ## Workflows
 
@@ -389,11 +437,13 @@ your own cards. Imported ComfyUI workflows do not run on a rental.
 - **RAM rule:** ComfyUI servers on one PC share its memory (inside WSL, the WSL VM's), and two big model loads at once can
   run it out. Before a job makes a server load models, RulZ Render checks that the free RAM ComfyUI reports covers what the recipe needs plus a safety
   margin (12 GiB by default, set in Settings). Otherwise the job waits and the Queue page says why.
-- **Free ComfyUI's memory:** ComfyUI keeps the models of earlier jobs in RAM, so a big job (a video after Krea 2, say) can
-  wait for memory that nothing else releases. While that ComfyUI is idle, the waiting job has this button, on the Queue
-  page and under the live preview. It has ComfyUI unload its models, and the job starts by itself once enough RAM is free.
-  RulZ Render never unloads anything on your own servers without that click. If it was not enough, the job says so: close
-  other programs, or lower the RAM margin in Settings.
+- **Free ComfyUI's memory:** ComfyUI keeps the models of earlier jobs in RAM, so a big job (a video after Krea 2, say)
+  can wait for memory that nothing else releases. While that ComfyUI is idle, the waiting job has this button, on the
+  Queue page and under the live preview.
+
+  It has ComfyUI unload its models, and the job starts by itself once enough RAM is free. RulZ Render never unloads
+  anything on your own servers without that click. If it was not enough, the job says so: close other programs, or lower
+  the RAM margin in Settings.
 - A server that already has the job's models loaded gets it first. nvfp4 recipes (Krea 2 Turbo, MiniMax H3 Image)
   prefer an RTX 50 card. Video runs only on an RTX 50 card; with **Both** chosen it waits for that card.
 - Free VRAM never makes a job wait: ComfyUI keeps the last models on the card and frees them when the next job asks.

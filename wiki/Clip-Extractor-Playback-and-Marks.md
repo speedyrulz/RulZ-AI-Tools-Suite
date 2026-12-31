@@ -21,7 +21,9 @@ The readout shows the time, the frame number, and a red **● keyframe** tag whe
 
 The status bar shows the video's size, frame rate, codec, keyframe count and audio codec.
 
-A video shows as soon as it opens. Its keyframes are found in the background, which takes about a second per 400 MB; until then the status bar says **finding keyframes…**, the keyframe buttons are greyed out, and keyframe stepping and Lossless export wait for it. Since 1.19.4 the result is kept, so there is no wait when you open the same video again. Recordings joined into one file, H.264 or HEVC in AVI, and files that don't say where their picture ends (a recording that was cut off, for example) are scanned every time.
+A video shows as soon as it opens. Its keyframes are found in the background, which takes about a second per 400 MB; until then the status bar says **finding keyframes…**, the keyframe buttons are greyed out, and keyframe stepping and Lossless export wait for it.
+
+Since 1.19.4 the result is kept, so there is no wait when you open the same video again. Recordings joined into one file, H.264 or HEVC in AVI, and files that don't say where their picture ends (a recording that was cut off, for example) are scanned every time.
 
 Stepping is frame-accurate, including in camcorder `.ts` files and HEVC video. Stepping backwards re-decodes from the previous keyframe, which is fast for normal videos but can take a moment on footage with very long gaps between keyframes.
 

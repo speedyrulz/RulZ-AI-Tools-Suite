@@ -116,12 +116,13 @@ name. It never replaces a different file without asking. Needs RulZ AI Trainer 4
 <details>
 <summary>The name, the folder and files that are already there</summary>
 
-The copy is named `<job>_step<step>_<face|body|combined>.safetensors`, in a sub-folder named for the model, so it shows up in ComfyUI's
-LoRA list under that name. The folder is the one set in RulZ AI Trainer, else the first one the RulZ ComfyUI
-Launcher knows. If the same file is already there, nothing is copied. If a different file has that name, the app asks:
-**Keep both** (the copy gets `_2`, `_3` ...), **Replace**, or **Cancel**. It never replaces a file without that
-choice, even one that appears while the copy runs. The copy runs the trainer's own code, so with a
-RulZ AI Trainer older than 4.14.0 the app says it cannot.
+The copy is named `<job>_step<step>_<face|body|combined>.safetensors`, in a sub-folder named for the model, so it shows
+up in ComfyUI's LoRA list under that name. The folder is the one set in RulZ AI Trainer, else the first one the RulZ
+ComfyUI Launcher knows. If the same file is already there, nothing is copied.
+
+If a different file has that name, the app asks: **Keep both** (the copy gets `_2`, `_3` ...), **Replace**, or
+**Cancel**. It never replaces a file without that choice, even one that appears while the copy runs. The copy runs the
+trainer's own code, so with a RulZ AI Trainer older than 4.14.0 the app says it cannot.
 
 </details>
 
@@ -196,11 +197,15 @@ references), raw score scale (the run has only raw scores, so the thresholds abo
 
 `alpha_lr` appears for a plain LoRA run whose alpha differs from its rank. A LoRA's update is scaled by alpha divided by
 rank, so the line shows the learning rate the run acts like at alpha = rank, which is how RulZ AI Trainer sets its
-rates. If the run had **Scale LR to alpha = rank** on, the line says the entered rate was scaled and what it trained at.
-It is left out for full fine-tunes, LoKr and OFT, and for optimizers that set their own rate (Automagic, Keel, Hull),
-except under isolation: there Automagic and Keel runs train with AdamW, so the line appears and says so. When there is a
-recommended rate for the model, a converted rate more than 3 times from it becomes the warning `alpha_lr_off` above, and
-one within 3 times is noted on the line; without a recommendation the line makes no comparison.
+rates.
+
+If the run had **Scale LR to alpha = rank** on, the line says the entered rate was scaled and what it trained at. It is
+left out for full fine-tunes, LoKr and OFT, and for optimizers that set their own rate (Automagic, Keel, Hull), except
+under isolation: there Automagic and Keel runs train with AdamW, so the line appears and says so.
+
+When there is a recommended rate for the model, a converted rate more than 3 times from it becomes the warning
+`alpha_lr_off` above, and one within 3 times is noted on the line; without a recommendation the line makes no
+comparison.
 
 **Photos behind this** (0.44.0) sits under `memorized`. It names the training photos the copying probes came closest to, with
 the steps, and shows them when it can find them. It only looks in folders you scanned, saved or gave, and never matches a

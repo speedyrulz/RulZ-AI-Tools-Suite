@@ -36,6 +36,12 @@
 | 1.14.5 | **Fixes from an audit of the screens.** The Menu key or Shift+F10 opens an image's menu, so **Show in Explorer** and the copy commands no longer need a mouse. In the new look, Tab stays in the **Settings** or **Help** panel while it is open, and the Help panel and long messages scroll with the keyboard. One match is called *1 match*, and screen readers say the name of the **Losers folder** box. |
 | 1.14.4 | Internal clean-up from an audit: unused code removed. Nothing looks or works differently. |
 | 1.14.3 | **Fixes from an audit of the screens.** In the old look, the question about your previous tournament says that **No** deletes the saved tournament, and **Delete permanently** is the last choice in the Loser list, so the Down key no longer stops at its question on the way to **Leave in place**. The first question about dark or light says that the arrow keys choose, and the image area shows when it has the keyboard. |
+
+<details>
+<summary>Versions 1.8.5 to 1.14.2</summary>
+
+| Version | What changed |
+| --- | --- |
 | 1.14.2 | **Fixes from an audit.** If the app or PC stops right after an **Undo**, no image is missing from the resumed tournament any more. Undo also works when you deleted the folder the image came from: it makes the folder again. In very large tournaments **Decide later** and **Keep both** use less memory. `uninstall.bat` also removes the saved results when you ask it to delete your data. |
 | 1.14.1 | The license notices of the Lucide icons in the new look are complete and have the right years, in the README and the source code. The app itself is unchanged. |
 | 1.14.0 | **Wins by group:** a second tab in the standings shows how often images of each folder, LoRA, model or sampler won, with a CSV file to save ([how](Image-Tournament-How-the-Tournament-Works#wins-by-group)). |
@@ -48,6 +54,8 @@
 | 1.8.7 | Fixes from an audit. In the new look, closing the *Resume your previous tournament?* question with Esc or its X no longer deletes the saved tournament. A pick made while the images' drive is unplugged is no longer counted: the app tells you instead. Clearer messages for HEIC and AVIF photos without the Windows extension, and for a champion that was moved. `install.bat` works for user names with letters from another alphabet. |
 | 1.8.6 | Uses less memory; every picture looks exactly the same. |
 | 1.8.5 | Speed-ups for zooming, picks, saving and start; settled pictures and saved data are exactly the same. |
+
+</details>
 
 <details>
 <summary>Older versions, and 1.8.6 and 1.8.5 in full</summary>

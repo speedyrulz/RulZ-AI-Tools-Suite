@@ -73,11 +73,12 @@ Close the app and start it again: your pictures are still in the list, with thei
 ## Thumbnails only show color noise and painted areas
 
 The cards on the main screen show **Color noise removal**, any [painted shadow areas](Image-Preparer-Shadow-Areas) and
-what the [Remove brush](Image-Preparer-Remove-Brush) filled, nothing else. JPEG squares and fine detail are far too small to
-see at thumbnail size, so the app doesn't spend time on them there. Open a picture to judge those two. Each card
-lists the values it will be saved with, for example *Noise 50  JPEG 30*, *Shadows* if you painted shadow areas,
-*Remove* if you used the Remove brush, or *No changes*. **Filling…** or **Not filled** on a card means its thumbnail
-still shows what you painted over.
+what the [Remove brush](Image-Preparer-Remove-Brush) filled, nothing else. JPEG squares and fine detail are far too
+small to see at thumbnail size, so the app doesn't spend time on them there.
+
+Open a picture to judge those two. Each card lists the values it will be saved with, for example *Noise 50  JPEG 30*,
+*Shadows* if you painted shadow areas, *Remove* if you used the Remove brush, or *No changes*. **Filling…** or **Not
+filled** on a card means its thumbnail still shows what you painted over.
 
 ## The before-and-after view
 
@@ -195,11 +196,12 @@ black-and-white, and HEIC, HEIF and AVIF. Photos the camera marked as turned sid
 **File types** (beside **Save all…**, and on the Auto crop screen; one setting, remembered) has two choices:
 
 - **Training-ready** (the default): TIFF (`.tif`, `.tiff`) is saved as PNG, because RulZ Trainer doesn't read TIFF.
-  `.jpe` and `.jfif` become `.jpg`, because RulZ Training Captioner and some other programs don't take them. Every
-  other type stays as it is. A converted picture stays upright, keeps 16-bit, transparency and the color profile, and
-  keeps the camera details without the GPS location. Only the **first page** of a multi-page TIFF is kept. A mask
-  saved as an extra channel, as Photoshop can do, is left out, and so is the hidden color under fully transparent
-  areas.
+  `.jpe` and `.jfif` become `.jpg`, because RulZ Training Captioner and some other programs don't take them. Every other
+  type stays as it is. A converted picture stays upright, keeps 16-bit, transparency and the color profile, and keeps
+  the camera details without the GPS location.
+
+  Only the **first page** of a multi-page TIFF is kept. A mask saved as an extra channel, as Photoshop can do, is left
+  out, and so is the hidden color under fully transparent areas.
 - **Keep each picture's type:** every picture keeps its own type.
 
 With either choice, HEIC and AVIF pictures are saved as JPG, or as PNG when they have transparency. A PNG, WebP or TIFF with

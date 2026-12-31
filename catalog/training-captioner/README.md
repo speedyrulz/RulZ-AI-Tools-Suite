@@ -580,8 +580,9 @@ itself.
 
 If `settings.json` or `prompts.json` is broken (not valid JSON, a value of the wrong type or a number far too large, an
 entry that isn't a prompt), it is moved or copied aside as `settings.bad-<time>.json` / `prompts.bad-<time>.json` (so a
-hand edit gone wrong can be repaired) and the defaults, or the parts that were fine, are used. A file that
-can't be opened at all (another program has it locked) is left alone: the app doesn't save over it while it
+hand edit gone wrong can be repaired) and the defaults, or the parts that were fine, are used.
+
+A file that can't be opened at all (another program has it locked) is left alone: the app doesn't save over it while it
 runs, and says so when you press OK in Settings or save a prompt.
 
 </details>
@@ -596,15 +597,19 @@ go on to RulZ AI Trainer. The launcher always asks you first, and nothing is mov
 
 - **Receiving:** a folder sent by the Image Preparer is added to the list with its subfolders, like **Add folder (with
   subfolders)**. The window comes forward and the status bar says what arrived and from whom, also when the folder held
-  no images or all of them were in the list already. What is in the list, and any caption you are typing, stays. While
-  a dialog or a menu is open the folder waits and is added when it is closed; captioning running does not hold it up,
-  just as **Add folder** works then too. A hand-over that cannot be used gives a message instead.
+  no images or all of them were in the list already.
+
+  What is in the list, and any caption you are typing, stays. While a dialog or a menu is open the folder waits and is
+  added when it is closed; captioning running does not hold it up, just as **Add folder** works then too. A hand-over
+  that cannot be used gives a message instead.
 - **Sending:** after **Export dataset** the dialog has a **Send to RulZ AI Trainer** button beside **Show in Explorer**
-  that sends the exported folder; it says so when captioning was still running or images failed, because the dataset
-  may then be incomplete. **File > Send folder to RulZ AI Trainer...** sends the folder all listed images lie in (or
-  under), saving open captions first. It is off, with the reason in its tooltip, while captioning runs, when the list
-  is empty, or when the images are not in one folder (use **Export dataset** then). RulZ AI Trainer reads the whole
-  folder, so you are asked first when it holds images that are not in the list or listed images have no caption.
+  that sends the exported folder; it says so when captioning was still running or images failed, because the dataset may
+  then be incomplete. **File > Send folder to RulZ AI Trainer...** sends the folder all listed images lie in (or under),
+  saving open captions first.
+
+  It is off, with the reason in its tooltip, while captioning runs, when the list is empty, or when the images are not
+  in one folder (use **Export dataset** then). RulZ AI Trainer reads the whole folder, so you are asked first when it
+  holds images that are not in the list or listed images have no caption.
 - Sending needs the launcher's shortcut in `%APPDATA%\RulZ AI Tools Suite\send`, which the launcher makes itself;
   without it the button and menu entry are not shown. `RULZ_SEND_DIR` names another folder, or blank turns Send to off.
 - `rulz-receive.json` next to `main.py` tells the launcher this app can receive folders.
@@ -613,12 +618,13 @@ go on to RulZ AI Trainer. The launcher always asks you first, and nothing is mov
 
 ## Settings folder
 
-Settings, the theme choice, saved prompts, checked marks, restore points and the records of vast.ai runs are stored in `%APPDATA%\RulzCaptioner`.
-So are the captions from a vast.ai machine that a launcher workflow rented (`workflow_rentals`), until the workflow has them. Leave
-that folder alone while a workflow is unfinished: without it the app cannot tell that a machine may be deleted.
+Settings, the theme choice, saved prompts, checked marks, restore points and the records of vast.ai runs are stored in
+`%APPDATA%\RulzCaptioner`. So are the captions from a vast.ai machine that a launcher workflow rented
+(`workflow_rentals`), until the workflow has them. Leave that folder alone while a workflow is unfinished: without it
+the app cannot tell that a machine may be deleted.
+
 **`settings.json` also holds any API keys and tokens you saved: do not share it.** Set the environment variable
-`RULZ_CAPTIONER_DIR` to use another folder instead (for a portable setup or for testing with a fresh
-profile).
+`RULZ_CAPTIONER_DIR` to use another folder instead (for a portable setup or for testing with a fresh profile).
 
 ## License
 

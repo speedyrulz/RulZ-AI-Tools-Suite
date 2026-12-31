@@ -80,6 +80,12 @@ Version 1.14.0 brings a preview of the new RulZ look. Click **Try the new UI** a
 | **1.26.5** | **Fixes from an audit of the screens.** The file preview asks before it throws away text you typed, and removing the saved token asks first. The vast.ai button stays in the header of a narrow window, and long repo names wrap. After you answer a question the keyboard focus is back on the button that asked it. Text on green and amber buttons is easier to read, and progress bars and the confirmation box have names for screen readers. |
 | **1.26.4** | **Speed fix from an audit.** Watching a [transfer to vast.ai](HF-Manager-Sending-to-vast.ai) uses about 30 MB of upload an hour instead of 77 (calculated). |
 | **1.26.3** | **Speed fixes from an audit.** Ticking a file in the file picker is faster in folders with thousands of files. |
+
+<details>
+<summary>Versions 1.15.4 to 1.26.2</summary>
+
+| Version | Highlights |
+| --- | --- |
 | **1.26.2** | **Fixes from an audit of the screens.** Files and folders open with the keyboard in the file browser and the pickers, and buttons, tick boxes and switches show when they have it. Icon buttons and the tick boxes of rows have names for screen readers. |
 | **1.26.1** | **Fixes from an audit.** A zip made with **Through the browser** no longer gets lost when you leave the page or the connection drops: press **Save** on its card in Activity. In **Send to vast.ai**, looking at the Hugging Face cache layout and going back no longer leaves your files going into the cache folder. Downloads with very long folder and file names no longer end in red on Windows. Sending a repo plus one of its folders downloads the shared files once. |
 | **1.26.0** | **Delete old files for good.** In the storage report, tick large files that no branch, tag or pull request uses any more, and delete them from the Hub to free the space. The app checks everything again right before, stops when anything has changed, and shows afterwards what is gone. Commit IDs, branches and tags stay as they are. This cannot be undone. See [My Hub](HF-Manager-My-Hub#delete-old-files-for-good). |
@@ -96,6 +102,8 @@ Version 1.14.0 brings a preview of the new RulZ look. Click **Try the new UI** a
 | **1.15.6** | **Fixes from an audit.**<br>• **Copy to…** asks before it overwrites files at the destination.<br>• A bucket **Sync** with delete stops when a local folder cannot be read; before, that folder's files were deleted from the bucket.<br>• A README you preview can no longer cover the app or show a form in it.<br>• On the vast.ai page, Test, Attach, Retry and the Cancel question no longer get lost when the page updates, a dropped connection no longer starts a transfer twice, and a very long output line no longer freezes the command prompt.<br>• Settings that cannot be saved say so, and the download folder must be a full path.<br>• The start scripts repair a Python environment that no longer works, start without internet, and show `--version`, `--help` and a wrong port in the console.<br>• Clearer messages when you are offline or the network address is wrong.<br>• Needs Python 3.11 (its NiceGUI already did) and NiceGUI 4.2 or newer. |
 | **1.15.5** | **Closed tabs give their memory back.** Closing a tab with a repo or bucket now frees its file list, and a preview you left open in it, at once. Before, the lists of closed tabs could stay in memory for a long time while the app sat idle. |
 | **1.15.4** | **Less memory.** The list of a very big repo or bucket takes about a third of the memory it took: 42 MB instead of 123 MB for 100,000 files. A Mirror push lets go of that list before it uploads. Small files you download go straight to disk instead of through memory. A text file or picture you previewed leaves the memory as soon as you close it. READMEs you looked at are no longer kept by the hundred, and opening one no longer makes the page wait while it is converted. The vast.ai command prompt keeps only the lines it can show, however much a command prints. On the instance, following a transfer of very many files no longer reads the whole file list again every time. |
+
+</details>
 
 <details>
 <summary>Older versions</summary>

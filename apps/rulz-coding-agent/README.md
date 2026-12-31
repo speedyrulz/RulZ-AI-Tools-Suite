@@ -81,29 +81,51 @@ The light look is one click away: use the sun/moon button in the top bar (or **S
 
   </details>
 
+- **Point and change**: press **Point**, click a part of your page and type what to change.
+- **Preview window**: your web pages open in a window of the app. **Fix this** hands the page's errors to the agent.
+
+<details>
+<summary>More about pointing and the preview</summary>
+
 - **Point and change**: press **Point** in the panel, click a part of your page in the preview, and type what to change
-  ("make this bigger"). Up to 4 parts go with one message, an answer or a request in the queue. The model gets each part's
-  text, HTML and place in the page, marked as data and not instructions, and a small picture when it can see pictures. What
-  is in the page's fields isn't sent: no picture is taken with a filled-in field in or right next to the part. The page
-  itself doesn't get the click (on a touch screen a double tap may still press it). Not on the phone.
+  ("make this bigger"). Up to 4 parts go with one message, an answer or a request in the queue. The model gets each
+  part's text, HTML and place in the page, marked as data and not instructions, and a small picture when it can see
+  pictures.
+
+  What is in the page's fields isn't sent: no picture is taken with a filled-in field in or right next to the part. The
+  page itself doesn't get the click (on a touch screen a double tap may still press it). Not on the phone.
 - **Preview window**: your web pages open in a window of the app, with **Open in browser** one click away. The panel
-  lists the page's errors and missing files, and **Fix this** hands them to the agent. After a task that changed files, a
-  page of your project is loaded again. The page can't read files outside the project folder, or files that may hold keys
-  or passwords, and links to other sites open in your browser. A page that reads its own `.json`, `.csv` or `.txt` file
-  is refused there, because that also fails when you double-click the page; the panel says so. A phone's
-  **Run my app** opens a page in the computer's browser instead.
+  lists the page's errors and missing files, and **Fix this** hands them to the agent. After a task that changed files,
+  a page of your project is loaded again.
+
+  The page can't read files outside the project folder, or files that may hold keys or passwords, and links to other
+  sites open in your browser. A page that reads its own `.json`, `.csv` or `.txt` file is refused there, because that
+  also fails when you double-click the page; the panel says so. A phone's **Run my app** opens a page in the computer's
+  browser instead.
+
+</details>
+
 - **Undo last task** puts the project back exactly as it was before the last task (press again to go further back).
   A task that changed nothing, such as **Check my app**, is passed over (this needs Git for Windows; the phone's Undo
   still takes the very last task).
   Without [Git for Windows](https://git-scm.com), what the agent's commands change can't be undone.
+- **Bring it back** returns what the newest Undo removed, and **History** can go back to before any of the latest 60 tasks.
+
+<details>
+<summary>Bring it back and History</summary>
+
 - **Bring it back**, on the newest Undo notice, returns what that Undo removed: the files, the saved checks and the
   Second look reports. Several undos come back one at a time, newest first, also after a restart. If you changed files
-  since, or something is in the way, it names them and changes nothing. It is gone once a new task that can change files
-  starts, and after **Run again**. An undo that failed halfway and was finished later has no way back. It needs Git for
-  Windows and is only in this window, not on the phone.
+  since, or something is in the way, it names them and changes nothing.
+
+  It is gone once a new task that can change files starts, and after **Run again**. An undo that failed halfway and was
+  finished later has no way back. It needs Git for Windows and is only in this window, not on the phone.
 - **History** lists the project's latest 60 tasks, newest first, with when it ran and how many files it changed.
   **Go back to before this** on any task puts the project back to how it was then, undoing that task and every
   later one in a single step (after a confirmation that lists them).
+
+</details>
+
 - **Check my app** runs your app, tries it out and tells you in plain words what works and what is broken, without
   changing any file (the agent isn't even given the tools that write or delete files,
   nor your tool servers). Edit its request to say what to look at, and it stays a check.
@@ -173,6 +195,13 @@ The light look is one click away: use the sun/moon button in the top bar (or **S
 
   </details>
 
+- **Just ask** answers without changing anything, and **Plan first** writes a plan you can edit.
+- **Second look** makes the model read its own changes again.
+- **Tell me when you need me** shows a Windows notification, and **Extra tools** uses the tool servers of RulZ LLM Suite.
+
+<details>
+<summary>Just ask, Plan first, Second look, notifications and extra tools</summary>
+
 - **Just ask** and **Plan first**: the picker beside the paperclip says what a message is for. **Just ask** reads your
   project and answers, and changes and runs nothing. **Plan first** reads your project, asks you up to three questions and
   writes a plan; **Review plan** opens it in a box you can edit, and **Build this** builds it. Both can only read files, so
@@ -181,15 +210,20 @@ The light look is one click away: use the sun/moon button in the top bar (or **S
   fresh request without the conversation. The report says what was done, what is missing and likely bugs, and names the
   files it left out (`.env` and other private files are never sent). It only reads and can be wrong; **Fix these** starts a
   normal task that checks each point first.
-- **Tell me when you need me** (in Settings, on by default): when the agent needs your OK, has a question, is stuck or is
-  done while you are in another window, Windows shows a notification and the taskbar button flashes. A queue, batch run or
-  practice run tells you once, at its end or when a problem stops it, not after every task; what you stopped yourself says
-  nothing. The notification names the project and never shows code or commands; clicking it only brings the window up.
-  Windows shows notifications for the installed app; started with `run.bat`, you may only see the flashing button.
+- **Tell me when you need me** (in Settings, on by default): when the agent needs your OK, has a question, is stuck or
+  is done while you are in another window, Windows shows a notification and the taskbar button flashes. A queue, batch
+  run or practice run tells you once, at its end or when a problem stops it, not after every task; what you stopped
+  yourself says nothing.
+
+  The notification names the project and never shows code or commands; clicking it only brings the window up. Windows
+  shows notifications for the installed app; started with `run.bat`, you may only see the flashing button.
 - **Extra tools**: tool servers you set up in RulZ LLM Suite (its MCP page, saved in its `mcp.json`), such as
   [REA](https://www.npmjs.com/package/rea-agents) for reverse engineering, work here too with nothing to set up
   twice. Settings lists them and can start them; otherwise they start the first time the agent needs one. Ask for
   them by name ("use REA to study the app in C:\Apps\Viewer").
+
+</details>
+
 - **PDFs** (0.23.0): attach up to 10 PDFs (50 MB each) to a message with the paperclip or by dropping them on the
   message box; the agent reads them with its `read_pdf` tool, a few pages at a time, and can search them. It also
   reads PDFs that are in the project. Text only: scanned pages have none.
@@ -625,18 +659,33 @@ here.
 
 </details>
 
-**Awake for the phone** (0.37.0): this computer doesn't go to sleep by itself while a task, a **Second look**, a practice
-batch or a coding practice run is going, also while a task waits for your answer, however long that takes. **Settings > Phone access > Stay
-awake while phone access is on** (off at first, and only changed here) keeps it awake the whole time phone access is on, so
-the phone can always connect; that uses more power. The display may still turn off. Neither wakes a computer that is
-already asleep, nor stops a sleep you choose (the Start menu, the power button, closing the lid).
+The computer stays awake while a task runs. The phone can also ask for a picture of your app.
+
+<details>
+<summary>Keeping the computer awake, and pictures of your app</summary>
+
+**Awake for the phone** (0.37.0): this computer doesn't go to sleep by itself while a task, a **Second look**, a
+practice batch or a coding practice run is going, also while a task waits for your answer, however long that takes.
+
+**Settings > Phone access > Stay awake while phone access is on** (off at first, and only changed here) keeps it awake
+the whole time phone access is on, so the phone can always connect; that uses more power. The display may still turn
+off.
+
+Neither wakes a computer that is already asleep, nor stops a sleep you choose (the Start menu, the power button, closing
+the lid).
 
 **A picture of your app** (0.37.0): the phone can ask for a picture of the open project's web page, at a phone's width
-(390 x 844) or a computer's (1280 x 800). The page is the one **Run my app** runs or opened, never one the phone names, and the
-project must be one the phone may browse. It is a fresh visit in the hidden window `check_page` uses: not signed in, first
-screen only. A plain HTML page can only show files that are really inside the project and have no sensitive name, and
-runs no web workers there; a running app's page shows whatever the app itself serves. A picture may be taken while a task runs, but the agent's own page checks go first: a
-picture is refused, or dropped, when one is running or starts. Not during coding practice.
+(390 x 844) or a computer's (1280 x 800). The page is the one **Run my app** runs or opened, never one the phone names,
+and the project must be one the phone may browse.
+
+It is a fresh visit in the hidden window `check_page` uses: not signed in, first screen only. A plain HTML page can only
+show files that are really inside the project and have no sensitive name, and runs no web workers there; a running app's
+page shows whatever the app itself serves.
+
+A picture may be taken while a task runs, but the agent's own page checks go first: a picture is refused, or dropped,
+when one is running or starts. Not during coding practice.
+
+</details>
 
 ## Approvals
 

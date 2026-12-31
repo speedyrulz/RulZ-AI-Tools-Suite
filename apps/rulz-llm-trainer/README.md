@@ -528,16 +528,18 @@ this on every new length in Two copies, so their first epoch is slower.
 
 These were measured before version 0.9.6, which needs less memory.
 
-- **Rented Linux box, 2 x RTX 5060 Ti 16 GB:** on Qwen3-8B int8 with RE sessions at 16k, Two copies gave the same
-  losses as one card (held-out 1.4149 to 1.0832 vs 1.0831 after 20 steps) and ran 1.93x as fast when both cards worked
-  (about 990 instead of 515 tokens per second). Qwen3-14B int8 at 16k did not fit one card; in Split it trained at
-  about 320 tokens per second (layers 0-16 on the first card, 17-39 on the second; about 13.8 and 12.7 GiB reserved),
-  and its GGUF adapter passed the logits check.
+- **Rented Linux box, 2 x RTX 5060 Ti 16 GB:** on Qwen3-8B int8 with RE sessions at 16k, Two copies gave the same losses
+  as one card (held-out 1.4149 to 1.0832 vs 1.0831 after 20 steps) and ran 1.93x as fast when both cards worked (about
+  990 instead of 515 tokens per second).
+
+  Qwen3-14B int8 at 16k did not fit one card; in Split it trained at about 320 tokens per second (layers 0-16 on the
+  first card, 17-39 on the second; about 13.8 and 12.7 GiB reserved), and its GGUF adapter passed the logits check.
 - **Windows PC, RTX 5060 Ti + RTX 4060 Ti:** Qwen3-8B trained at about 375 tokens per second on one card; in Two copies
   with about five samples a step (81,920 tokens) it ran at about 620-650 tokens per second (about 1.7x), with the
-  balancer measuring 376 vs 339 tokens per second and giving the 5060 Ti 53% of the tokens. Qwen3-14B in Split trained
-  at about 228 tokens per second with either card as the primary. On Windows the same card trained about 27% slower
-  than on the Linux rental (measured; cause not pinned down yet).
+  balancer measuring 376 vs 339 tokens per second and giving the 5060 Ti 53% of the tokens.
+
+  Qwen3-14B in Split trained at about 228 tokens per second with either card as the primary. On Windows the same card
+  trained about 27% slower than on the Linux rental (measured; cause not pinned down yet).
 - **Small numeric differences:** the two cards do not compute exactly alike. The same sample's loss differed by about
   1% between an RTX 5060 Ti and an RTX 4060 Ti, and by about 0.5% between Windows and Linux on the same card model.
   That is rounding in the int8 kernels, not an error; runs on two cards stay within that range of one-card runs.
@@ -752,9 +754,11 @@ lengths. It loads the model, so it needs a free card.
 <details>
 <summary>What it measures</summary>
 
-It is a measurement, not a feature. It times a forward and backward pass on one card at
-sample lengths of 512, 1,024, 2,048, 4,096, 8,192 and 16,384 tokens (`--lengths` changes them; `--steps` timed passes after `--warmup` warm-up passes), fits the times to see how much of a
-pass is fixed cost and how much grows with length, and reports tokens per second and peak memory for each length.
+It is a measurement, not a feature. It times a forward and backward pass on one card at sample lengths of 512, 1,024,
+2,048, 4,096, 8,192 and 16,384 tokens (`--lengths` changes them; `--steps` timed passes after `--warmup` warm-up
+passes), fits the times to see how much of a pass is fixed cost and how much grows with length, and reports tokens per
+second and peak memory for each length.
+
 With `--data` it also builds your data and estimates what packing short samples into full rows would save, and says
 whether that is worth it. `--out` writes the JSON, `--device cuda:1` picks the card.
 
