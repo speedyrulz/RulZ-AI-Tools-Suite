@@ -18,7 +18,7 @@ APP = Path(sys.argv[1]).resolve()
 HOME = Path(os.environ["RULZ_VAST_HOME"])
 PORT = sys.argv[2] if len(sys.argv) > 2 else "7899"
 
-sys.path[:0] = [str(APP), str(APP / "scripts" / "vast"), str(APP / "tests")]
+sys.path[:0] = [str(APP), str(APP / "scripts" / "vast"), str(APP / "tests"), str(Path(__file__).resolve().parent)]
 stub = types.ModuleType("pytest")  # the test module imports pytest only for its fixtures
 stub.fixture = lambda *a, **k: (a[0] if a and callable(a[0]) else (lambda f: f))
 stub.mark = types.SimpleNamespace(parametrize=lambda *a, **k: (lambda f: f), skipif=lambda *a, **k: (lambda f: f))
