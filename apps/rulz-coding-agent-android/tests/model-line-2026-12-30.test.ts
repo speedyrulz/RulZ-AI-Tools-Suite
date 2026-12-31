@@ -57,7 +57,7 @@ function line() {
   const tree = draw(inside(header(), 'ModelLine').type)
   const buttons = elements(tree).filter((e) => e.type === 'button')
   expect(buttons).toHaveLength(1)
-  const lines = elements(buttons[0]).filter((e) => String(e.props.className ?? '').includes('leading-[17px]'))
+  const lines = elements(buttons[0]).filter((e) => String(e.props.className ?? '').includes('leading-[calc(17/15)]'))
   return { button: buttons[0], model: lines[0], status: lines[1], lines: lines.length }
 }
 

@@ -192,8 +192,9 @@ function ModelLine() {
       {/* The touch area reaches up over the project name, and further down when there is no status line under the model. */}
       <button className={cn('relative flex max-w-full min-w-0 flex-col text-left text-faint after:absolute after:inset-x-0 after:-top-5 after:-bottom-1.5', !status && 'after:-bottom-4')} onClick={() => setOpen(true)}>
         <span className="sr-only">Change the AI model: </span>
-        {/* The line height is set on the lines: the button's own font comes from the page (styles.css). */}
-        <span className="flex max-w-full items-center gap-1.5 leading-[17px]">
+        {/* The line height is set on the lines: the button's own font comes from the page (styles.css). 17px at the normal
+            15px text, and it grows with the phone's text size. */}
+        <span className="flex max-w-full items-center gap-1.5 leading-[calc(17/15)]">
           {dot}
           <span className="truncate">{id ? modelLabel(id) : 'No model'}</span>
           {state && <span className="sr-only">, {state} </span>}
@@ -201,7 +202,7 @@ function ModelLine() {
         </span>
         {status && (
           // On a narrow phone the words are cut before the memory share is.
-          <span className="flex max-w-full leading-[17px]">
+          <span className="flex max-w-full leading-[calc(17/15)]">
             {where && <span className="truncate">{where}</span>}
             {pct !== null && (
               <span className={cn('shrink-0 whitespace-pre', pct >= 85 ? 'text-danger-text' : pct >= 60 && 'text-warn-text')}>

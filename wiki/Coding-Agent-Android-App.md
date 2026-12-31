@@ -82,7 +82,7 @@ The tabs **Chat**, **Steps**, **Files** and **App** follow the agent live, and *
 <details>
 <summary>More details</summary>
 
-The project's name is at the top, with the model in use underneath it. Tap the model to [switch models](#model-and-settings). Tabs sit below:
+The project's name is at the top, with the model in use underneath it. The line below the model says where it runs, when that is not your computer, and how full its memory is. Tap the model to [switch models](#model-and-settings). Tabs sit below:
 
 | Tab | What it shows |
 | --- | --- |

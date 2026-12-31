@@ -255,6 +255,7 @@ At startup (if the update check is on) the launcher checks its own latest GitHub
 
 | Version | What changed |
 | --- | --- |
+| 1.65.6 | Headings and labels are in normal letters instead of capitals. |
 | 1.65.5 | The page of RulZ Pose and Body Match has the updated description of its version 0.9.5. The launcher itself works as before. |
 | 1.65.4 | The pages of RulZ Image Organizer, Image Crawler, Image Grid, Image Tournament, Pose and Body Match and Workflow to Bucket Helper have the updated descriptions of their new versions. The launcher itself works as before. |
 | 1.65.3 | The pages of RulZ Music Trainer, LLM Trainer, Training Captioner, Clip Extractor, Image Preparer, HF Manager, Model Library and ComfyUI Launcher have the updated descriptions of their new versions. The launcher itself works as before. |

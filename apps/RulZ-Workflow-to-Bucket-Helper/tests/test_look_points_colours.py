@@ -13,7 +13,7 @@ def rule(selector: str) -> str:
 def test_the_colours_are_the_approved_ones():
     root = dict(re.findall(r"(--\w+):(#\w+)", rule(":root")))
     assert root == {"--bg": "#050505", "--panel": "#0c0c0e", "--line": "#232328", "--text": "#f2f2f3",
-                    "--dim": "#a3a3ab", "--acc": "#ed000d", "--ok": "#4ade80", "--warn": "#fbbf24",
+                    "--dim": "#a3a3ab", "--acc": "#ed000d", "--link": "#ff5961", "--ok": "#4ade80", "--warn": "#fbbf24",
                     "--err": "#ff8a8e"}
 
 
