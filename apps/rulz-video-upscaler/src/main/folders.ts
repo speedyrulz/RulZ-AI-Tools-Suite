@@ -23,12 +23,16 @@ export async function mustBeWritable(folder: string, what: string): Promise<void
   await fs.rm(probe, { force: true }).catch(() => undefined)
 }
 
-/** The folder a drive or a filled folder leads to: the engine never mixes its files with others. One that an install was begun in
- * is the engine's own, so the next try finds what was downloaded. */
+/** The folder a drive or a filled folder leads to: the engine never mixes its files with others. A finished engine comes first, in
+ * the folder or one step inside it. A folder that an install was begun in is the engine's own, so the next try finds what was
+ * downloaded. */
 export async function engineFolderIn(picked: string): Promise<string> {
   if (basename(picked).toLowerCase() === FOLDER_NAME.toLowerCase()) return picked
   const names: string[] = await fs.readdir(picked).catch(() => [])
-  return names.length === 0 || names.includes('state.json') || names.some(isInstallFolder) ? picked : join(picked, FOLDER_NAME)
+  if (names.length === 0 || names.includes('state.json')) return picked
+  const inside = join(picked, FOLDER_NAME)
+  const finished = (await fs.readdir(inside).catch(() => [] as string[])).includes('state.json')
+  return !finished && names.some(isInstallFolder) ? picked : inside
 }
 
 export interface EngineFolderRules {

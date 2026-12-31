@@ -368,6 +368,10 @@ def plain_error(text, hdr=False):
         return f"The PC ran out of memory (RAM). Close other programs or use a shorter {'video' if hdr else 'shot'}, then start again. Finished parts are kept."
     if "insufficient space" in low:
         return f"There is not enough space for the models. {text.split('. ', 1)[-1]}"
+    if "unable to download" in low and "is full (" in low:
+        return "The disk for the models is full. Free some space on it, then start again: finished files are not downloaded twice."
+    if any(words in low for words in ("too many requests", "rate limit")):
+        return "Hugging Face, where the models come from, is limiting downloads right now. Wait a few minutes, then start again: finished files are not downloaded twice."
     if "unable to download" in low or "could not be downloaded" in low or "connection" in low:
         return "A model file could not be downloaded. Check the internet connection, then start again: finished files are not downloaded twice."
     inside = re.search(r"encountered an error \(.*?\): '(.*)'\. The full traceback", text, re.DOTALL)

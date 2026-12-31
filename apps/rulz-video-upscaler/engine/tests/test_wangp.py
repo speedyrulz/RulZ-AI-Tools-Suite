@@ -118,6 +118,8 @@ def test_a_wangp_that_changed_is_noticed():
     ("CUDA out of memory. Tried to allocate 2 GiB", "graphics card ran out"), ("not enough VRAM", "graphics card ran out"),
     ("Your RAM is full", "ran out of memory (RAM)"), ("[enforce fail] DefaultCPUAllocator: not enough memory: you tried to allocate 6 bytes", "ran out of memory (RAM)"),
     ("Unable to allocate 11.6 GiB for an array with shape (993, 1088)", "ran out of memory (RAM)"), ("Unable to download x", "could not be downloaded"),
+    ("Unable to Download a.safetensors From b/c: 429 Client Error: Too Many Requests for url: https://x\nWe had to rate limit your IP.", "limiting downloads right now"),
+    ("Unable to Download a.safetensors From b/c: [Errno 28]\nThe disk of D:\\m is full (12 MB free): free space on it", "disk for the models is full"),
     ("Something\nwith lines", "WanGP stopped with an error: Something. The log"), ("", "no reason given"),
     ("\"The generation has encountered an error (ValueError in a.py:5 b): 'Bad (very) shape'. The full traceback is in the WanGP console.\"",
      "WanGP stopped with an error: Bad (very) shape. The log on the Engine page"),

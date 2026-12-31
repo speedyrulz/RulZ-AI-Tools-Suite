@@ -93,6 +93,9 @@ describe('the engine folder', () => {
     put(join(begun, 'cache', 'x'))
     put(join(begun, 'wangp-0a1b2c3', 'wgp.py'))
     expect(await engineFolderIn(begun)).toBe(begun)
+    // What an old failed install left does not hide the finished engine beside it.
+    put(join(begun, 'RulZ Video Upscaler Engine', 'state.json'))
+    expect(await engineFolderIn(begun)).toBe(join(begun, 'RulZ Video Upscaler Engine'))
   })
 
   it('refuses long paths, the program folder, network drives and folders without write access', async () => {
