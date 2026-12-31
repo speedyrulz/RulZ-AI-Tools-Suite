@@ -601,6 +601,8 @@ describe('calls', () => {
     const a = await startApp()
     await a.call('agreeH3', 'us')
     expect(a.state().settings.h3Licence).toBeNull()
+    expect((await a.call('agreeH3', 'us-personal')).ok).toBe(true)
+    expect(a.state().settings.h3Licence?.basis).toBe('us-personal')
     expect((await a.call('agreeH3', 'permission')).ok).toBe(true)
     expect(a.state().settings.h3Licence).toEqual({ version: '2026-08-02', basis: 'permission' })
   })

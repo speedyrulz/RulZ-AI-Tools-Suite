@@ -68,6 +68,7 @@ function LicenseDialog(props: { store: Store; which: 'ltx' | 'wangp'; busy: bool
 
 const H3_CHOICES: { value: H3Basis; label: string }[] = [
   { value: 'outside', label: 'I am outside the US, the EU, the UK and South Korea, and use the results only there' },
+  { value: 'us-personal', label: 'I am in the US and use it only personally, not commercially' },
   { value: 'permission', label: 'I have my own written permission from MiniMax for where I am' }
 ]
 
@@ -87,8 +88,8 @@ function H3Dialog(props: { store: Store; busy: boolean }): React.JSX.Element {
       <p className="vu-p">TaoMate draws with MiniMax H3, a model by MiniMax. Neither is part of this app.</p>
       <p className="vu-p">In short:</p>
       <ul className="vu-list">
-        <li>The license does not cover the US, the EU, the UK and South Korea, also not for the results. There you need permission from MiniMax first: <LinkButton store={store} link="h3-permission">Ask MiniMax</LinkButton></li>
-        <li>TaoMate's own files leave out the same places. They are for academic research and demonstration only, not for commercial use, also with a permission from MiniMax.</li>
+        <li>In the US you can use it here for personal, non-commercial purposes only. For anything commercial there, and for any use in the EU, the UK and South Korea, also of the results, you need permission from MiniMax first: <LinkButton store={store} link="h3-permission">Ask MiniMax</LinkButton></li>
+        <li>TaoMate's own files are for academic research and demonstration only, not for commercial use, wherever you are.</li>
         <li>Say clearly that your results were made with AI when you show them in public.</li>
         <li>Do not imitate a person without their consent, and do not harm, deceive or harass anyone. The full list is in Section V and Exhibit A of the license.</li>
         <li>Do not use the results to improve other AI models.</li>

@@ -71,7 +71,7 @@ describe('the license of MiniMax H3', () => {
   it('needs a reason why it covers the person before "I agree"', async () => {
     await open(app())
     await act(async () => store.openDialog({ kind: 'h3', busy: false }))
-    for (const text of ['MiniMax H3', 'the US, the EU, the UK and South Korea', 'research and demonstration only', 'made with AI']) expect(dialog()!.textContent).toContain(text)
+    for (const text of ['MiniMax H3', 'personal, non-commercial purposes only', 'the EU, the UK and South Korea', 'research and demonstration only', 'made with AI']) expect(dialog()!.textContent).toContain(text)
     expect(agree().hasAttribute('disabled')).toBe(true)
     const permission = dialog()!.querySelectorAll('input').find((i) => (i as unknown as { value: string }).value === 'permission')!
     await act(async () => permission.click())

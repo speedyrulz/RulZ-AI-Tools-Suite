@@ -241,8 +241,8 @@ export interface Settings {
   h3Licence: { version: string; basis: H3Basis } | null
 }
 
-/** The H3 licence leaves out the US, the EU, the UK and South Korea: the person is elsewhere, or MiniMax allowed it in writing. */
-export const H3_BASES = ['outside', 'permission'] as const
+/** Outside the US, the EU, the UK and South Korea; in the US for personal, non-commercial use; or with a written permission of one's own. */
+export const H3_BASES = ['outside', 'us-personal', 'permission'] as const
 export type H3Basis = (typeof H3_BASES)[number]
 
 /** What the window may change by itself. Folders go through `pickFolder`. */
