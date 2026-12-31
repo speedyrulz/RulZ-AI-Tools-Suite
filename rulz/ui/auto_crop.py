@@ -17,12 +17,12 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import QPoint, QRectF, QRunnable, QThread, QThreadPool, QTimer, Qt, Signal
+from PySide6.QtCore import QPoint, QRectF, QRunnable, QSize, QThread, QThreadPool, QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel,
     QLineEdit, QListView, QListWidget, QListWidgetItem, QMessageBox, QProgressBar, QProgressDialog, QPushButton,
-    QScrollArea, QSizePolicy, QSpinBox, QVBoxLayout, QWidget,
+    QScrollArea, QSizePolicy, QSpinBox, QStyledItemDelegate, QStyleOptionViewItem, QVBoxLayout, QWidget,
 )
 
 from .. import ai_jpeg, ai_mask, batch, config, imageio, remove
@@ -268,6 +268,16 @@ class _Asked:
     out_dir: Path
 
 
+class _StripDelegate(QStyledItemDelegate):
+    """Every picture gets the same square room, also before its icon is made: the names stand on one line, and an item
+    is as big from the start as with its icon."""
+
+    def initStyleOption(self, option, index):
+        super().initStyleOption(option, index)
+        option.decorationSize = QSize(ICON_SIDE, ICON_SIDE)
+        option.features |= QStyleOptionViewItem.HasDecoration
+
+
 class AutoCropDialog(QDialog):
     boxChanged = Signal(object)  # the picture whose crop box was set, changed or removed
 
@@ -330,12 +340,19 @@ class AutoCropDialog(QDialog):
         self.strip.setWrapping(False)
         self.strip.setMovement(QListView.Static)
         self.strip.setIconSize(QPixmap(ICON_SIDE, ICON_SIDE).size())
-        self.strip.setFixedHeight(128)
         self.strip.setHorizontalScrollMode(QListView.ScrollPerPixel)
+        self.strip.setItemDelegate(_StripDelegate(self.strip))
+        cell = self._strip_cell()
+        margin = cell.width() - ICON_SIDE
+        text_width = self.strip.fontMetrics().horizontalAdvance
         for it in items:  # the icons come from a timer below: thousands of them held the screen back for seconds
             li = QListWidgetItem(it.path.name)
             li.setToolTip(self._strip_tip(it))
+            # what _StripDelegate would give, worked out here: asking it for thousands of items is slower
+            li.setSizeHint(QSize(max(ICON_SIDE, text_width(it.path.name)) + margin, cell.height()))
             self.strip.addItem(li)
+        bar = self.strip.horizontalScrollBar()
+        self.strip.setFixedHeight(cell.height() + bar.sizeHint().height() + 2 * self.strip.frameWidth())
         self.strip.currentRowChanged.connect(self._row_changed)
         self.strip.setVisible(len(items) > 1)
         right.addWidget(self.strip)
@@ -355,6 +372,14 @@ class AutoCropDialog(QDialog):
         self._show_current()  # its preview is loaded only now: nothing would wait for it if something above failed
 
     # ---- strip icons -----------------------------------------------------------
+    def _strip_cell(self) -> QSize:
+        """What the style gives an item with a short name, in the strip's font."""
+        self.strip.ensurePolished()
+        self.strip.addItem(QListWidgetItem("a"))
+        cell = self.strip.sizeHintForIndex(self.strip.model().index(0, 0))
+        self.strip.clear()
+        return cell
+
     def _make_icons(self):
         """Build icons for a short while, the pictures on screen first. A picture whose thumbnail isn't loaded
         yet is tried again on a later pass (slowly, when that is all that is left)."""
