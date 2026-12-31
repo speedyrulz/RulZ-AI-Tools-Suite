@@ -65,8 +65,9 @@ def model_label(arch: str) -> str:
 class RunLister:
     """Builds the list and the queue object. One per mounted UI: it keeps the short-lived caches."""
 
-    def __init__(self, res: Resolver, hooks: Hooks, relay=None):
+    def __init__(self, res: Resolver, hooks: Hooks, relay=None, salad=None):
         self.res, self.hooks = res, hooks
+        self.salad = salad  # saladruns.SaladRelay: the same for SaladCloud's runs (None: it is off)
         self.relay = relay  # remoterun.Relay: the live Fleet rows (None: no Fleet here, or an instance)
         self._fleet_texts: dict = {}  # (fleet key, modified) -> (model, adapter)
         self._lock = threading.Lock()
@@ -151,7 +152,9 @@ class RunLister:
         parts = [str(src["gpu"])] if src.get("gpu") else []
         if costs.get(src.get("key")):
             parts.append(str(costs[src["key"]]))
-        return {"place": "vast.ai", "detail": " · ".join(parts)}
+        from rulztrainer.history import cloud_of
+
+        return {"place": cloud_of(src), "detail": " · ".join(parts)}
 
     def _failed_line(self, rec: dict) -> str | None:
         key = (rec.get("id"), rec.get("updated"))
@@ -497,15 +500,25 @@ class RunLister:
         """The Fleet's runs as rows, and the ids of the Previous Runs records they stand for. The canonical id rule
         (runs.py): a running Fleet run is its `fleet:` row (an imported record of it is left out of the list); an ended
         one is its record's row when a record was imported from it, else its `fleet:` row."""
-        if self.relay is None or self.on_instance():
-            return [], set()
-        from . import remoterun
-
-        try:
-            ov = self.relay.overview()
-        except Exception:  # noqa: BLE001  (a broken Fleet file: the list without its rows)
+        if self.on_instance():
             return [], set()
         rows, replaced = [], set()
+        for relay in (self.relay, self.salad):
+            if relay is not None:
+                more, instead = self._rows_of(relay, index, costs)
+                rows += more
+                replaced |= instead
+        return rows, replaced
+
+    def _rows_of(self, relay, index, costs: dict) -> tuple[list[dict], set]:
+        """fleet_rows() of one cloud."""
+        from . import remoterun
+
+        rows, replaced = [], set()
+        try:
+            ov = relay.overview()
+        except Exception:  # noqa: BLE001  (a broken Fleet file: the list without its rows)
+            return rows, replaced
         removed = self.hidden_vast()
         for rec in ov["records"][:FLEET_ROWS_MAX]:
             key = str(rec.get("key") or "")
@@ -517,7 +530,7 @@ class RunLister:
             if held is not None and fleet_settled(rec, held):
                 continue
             try:
-                row = remoterun.fleet_row(self, rec, ov["instances"], self.relay, costs)
+                row = remoterun.fleet_row(self, rec, ov["instances"], relay, costs)
             except Exception:  # noqa: BLE001  (an odd record: left out)
                 row = None
             if row is None:
@@ -542,6 +555,8 @@ class RunLister:
                 costs = hooks.vast_run_costs() or {}
             except Exception:  # noqa: BLE001
                 costs = {}
+        if self.salad is not None:
+            costs = {**costs, **self.salad.costs()}
         held = self._held_ids(index.records)
         busy = self.busy_names()  # (once for the list: Continue is not offered for a run that is running or waiting)
         fleet_rows, replaced = self.fleet_rows(index, costs)
