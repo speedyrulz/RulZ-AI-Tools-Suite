@@ -409,8 +409,9 @@ lasted 60 hours on average. Half of the new machines ran within 10 minutes, 90% 
   PC. The logs so far become `train_segment1.log` and so on, here and there. Samples and LoRA files stay on this PC only.
 - **States come more often:** every 10 minutes (vast.ai: 30). The run saves a state with each LoRA, whatever its settings say, and the machine
   keeps two, so that one that is on its way here is not removed.
-- **Without a state** (a race, a full fine-tune, or a machine that was lost before the first one came) the run starts over. What came before is
-  kept on this PC in a folder of its own (`<machine>_lost<N>/<name>`), and stays a run of its own in the list.
+- **Without a state** (a race, a full fine-tune, or a machine that was lost before the first one came) the run starts over, in a folder of
+  its own on this PC (`<machine>_<turn>/<name>`). What came before stays where it is, and stays a run of its own in the list.
+- **A state that is damaged on this PC** (its checksums are compared before it goes back) is not used: the run starts over, and says so.
 - **It does not go on, and its machine ends,** when the run had ended with an error or was stopped by the user, when no move is left, and
   when two moves in a row brought no newer state: then the time between two losses does not pay for the way there.
 - **A run that was done:** when its final download had finished, the send is over, and says that the last comparison did not take
