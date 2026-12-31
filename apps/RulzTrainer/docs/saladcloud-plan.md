@@ -223,12 +223,18 @@ does the next step. A lost answer is never repeated blindly: the next look shows
 - **One send, one group.** `rent()` creates `rulz-trainer-<8 hex>` with `autostart_policy: false` and one replica (this bills
   nothing), reads it back and compares it. The start comes when the image is prepared (seen: 8 minutes), at most two hours
   after the click: an app that was closed in between does not start a machine days later.
-- **Before every start:** the price is read again (any rise ends it), SaladCloud's own stop is set and read back, and the
-  record is asked once more whether the machine is still wanted. A PC that slept in between looks again first.
+- **Before every start:** the price is read again (any rise ends it), SaladCloud's own stop is set and read back, the price is
+  read once more, and the record is asked whether the machine is still wanted. A PC that slept in between looks again first.
+  A start that does not show is sent again after 10 minutes: its group has one machine at most, so this never makes two.
+- **What it costs is counted** from look to look. After a time that nobody saw, the count ends at the planned end only when
+  the group shows that the plan worked (0 machines) or SaladCloud had taken a stop; else all of the time is counted.
 - **The limit is in dollars.** Running time x price is counted, a gap in the looks as running time. At the limit the app
   stops the group.
 - **The second stop, for a PC that is off:** SaladCloud's schedule sets the group to 0 at `now + min(window, what the limit
-  still pays for)`, once more 10 minutes later. It is set before the start, again on the started group and again on the
+  still pays for)`, once more 10 minutes later, and then at every full hour of the next ten months, for a start that SaladCloud
+  carries out late (Codex's finding). The second one can pass the limit by the price of 10 minutes, if the first one fails
+  and the PC is off: accepted, because an earlier first one would cut every run short. SaladCloud's guide shows ranges
+  (`0 14-23 31 12 *`) only for the days of the week: should it refuse others, the two single times are set alone. It is set before the start, again on the started group and again on the
   running machine: only the last has been seen to work, and until it is confirmed there an alert asks to keep the PC on. While
   the PC is on, the time moves forward every 20 minutes. The window is the user's choice (default 8 hours): when it
   ends before the PC is back, what was not downloaded is lost.
@@ -238,7 +244,8 @@ does the next step. A lost answer is never repeated blindly: the next look shows
 - **Stopped** means: SaladCloud took the stop and two looks at least 10 seconds apart show no machine (six looks when it
   never answered the stop). It is looked at for 15 more minutes. After a minute without success the group is also set to 0
   machines. Not stopped after 10 minutes is a loud alert, and the stop is asked again until it works. A record that cannot
-  be saved (a full disk) does not hold up a stop.
+  be saved (a full disk) does not hold up a stop: the click is kept as an empty file (`rulz-stop-<group>-<want>`, also in the
+  temp folder) that every window of the app sees, and the message says whether SaladCloud took the stop.
 - **A record keeps its organization and project.** Other settings later must not make a running group look gone; "gone"
   needs a list of the groups that was read and does not have it. A rental in a project that cannot be read any more is
   shown as unknown until the user says to leave it alone (`forget`).
@@ -257,6 +264,11 @@ the final download keeps failing, it is stopped after 2 hours, with an alert bef
   `rental_gone`, `started_at`, `read_price`, `check_intent`, `boot_timer_switched`; a stopped group is never offered for a start.
 
 **Part 3, screens** as in Design 7, behind a switch that stays off until phase 4 is done.
+
+**To prove in the next paid test**, before the switch goes on (owner's yes first): SaladCloud's schedule ends a machine when it
+was only set *before* the start, with the PC off since then; it takes the hourly times; setting a group to 0 machines ends it;
+a group can be removed. Until the first of these is seen, a PC that goes off between the start and the running machine is
+the one gap without a proven stop.
 
 ## Tests
 Fakes only, as for vast.ai: lost create answer, name conflict, no credits, quota, 429, price change, allocation change in

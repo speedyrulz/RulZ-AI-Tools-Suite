@@ -24,6 +24,7 @@ import logging
 import os
 import re
 import subprocess
+import tempfile
 import threading
 import time
 import urllib.error
@@ -49,11 +50,12 @@ GB = 1024**3
 START_WITHIN = 2 * 3600  # seconds after the click in which a machine may be started
 STARTS = 3  # machines tried
 NODE_WAIT = 1500  # seconds one gets to download the image and run (not billed; seen: 4 to 25 minutes and more)
-START_SEEN = 120  # seconds in which a start must show, or it is sent again
+START_SEEN = 120  # seconds after a start in which odd looks prove nothing
+START_AGAIN = 600  # seconds in which a start must show, or it is sent again (its group has one machine at most)
 ASK_WAIT = 600  # seconds a group whose order got no answer is looked for
 WINDOW_HOURS = 8.0  # SaladCloud ends the machine this long after the app was last there
 MOVE_EVERY = 1200  # seconds: SaladCloud's planned end is moved forward in steps of this, or a third of the window
-REPEAT = 600  # and it is planned once more this long after
+REPEAT = 600  # and it is planned once more this long after, then every hour
 LEAST = 900  # seconds that a limit must still pay for at a start
 NEAR = 1800  # seconds before the limit at which it is said
 QUIET = {
@@ -285,7 +287,21 @@ def cron(at: float) -> str:
 
 
 def planned(end: float) -> list[dict]:
-    return [{"schedule": cron(at), "replicas": 0} for at in (end, end + REPEAT)]
+    """SaladCloud's own stop at `end`, and once more, should the first one fail (that may pass the limit by the price of REPEAT:
+    an earlier first one would cut every run short instead). Then at every full hour of the next ten months: a start that
+    SaladCloud carries out only after `end`, with this PC off, would run without an end. (Not the month before: its days
+    would come first, while the machine is wanted.)"""
+    t = time.gmtime(end // 3600 * 3600 + 3600)
+    month, last = t.tm_mon, calendar.monthrange(t.tm_year, t.tm_mon)[1]
+    hours = [f"0 {_span(t.tm_hour, 23)} {t.tm_mday} {month} *"]
+    if t.tm_mday < last:
+        hours.append(f"0 * {_span(t.tm_mday + 1, last)} {month} *")
+    hours += [f"0 * * {_span(a, b)} *" for a, b in ((month + 1, min(12, month + 10)), (1, month - 2)) if a <= b]
+    return [{"schedule": at, "replicas": 0} for at in (cron(end), cron(end + REPEAT), *hours)]
+
+
+def _span(first: int, last: int) -> str:
+    return f"{first}-{last}" if first < last else str(first)
 
 
 def _plain(actions) -> list:
@@ -300,10 +316,10 @@ def _plain(actions) -> list:
 
 
 def has_end(group: dict, end: float) -> bool:
-    """The two fields with hyphens, as the API's spec writes them and as they ended a machine (its examples have underscores)."""
-    return group.get("scheduled-scaling-enabled") is True and _plain(group.get("scaling-actions")) == _plain(
-        planned(end)
-    )
+    """The two fields with hyphens, as the API's spec writes them and as they ended a machine (its examples have underscores).
+    The first two times are enough: should SaladCloud not take the hours after them, the machine still has its end."""
+    there = _plain(group.get("scaling-actions"))
+    return group.get("scheduled-scaling-enabled") is True and there in (_plain(planned(end)), _plain(planned(end)[:2]))
 
 
 def clock(at: float) -> str:
@@ -386,7 +402,7 @@ class SaladMarket:
     def _add(self, rec: dict) -> None:
         with self.lock:
             data = self._load()
-            data["rentals"].append(rec)
+            data["rentals"] = [r for r in data["rentals"] if r["id"] != rec["id"]] + [rec]
             _save_json(self.path, data)
 
     def _put(self, rec: dict, **change) -> None:
@@ -407,6 +423,19 @@ class SaladMarket:
         except (OSError, MarketError):
             rec.update(change)
             raise
+
+    def _notes(self, rid: str, want: str) -> list[Path]:
+        """Empty files that stand for a click that rentals.json has no room for: every window of the app sees them."""
+        name = f"rulz-stop-{SALAD.name(rid)}-{want}"
+        return [self.home / name, Path(tempfile.gettempdir()) / name]
+
+    def _noted(self, rid: str) -> str | None:
+        """A click that is not in the record yet: "gone", "stop" or None."""
+        return max(
+            (w for w in WANTS[1:] if self._wanted.get(rid) == w or any(p.exists() for p in self._notes(rid, w))),
+            key=WANTS.index,
+            default=None,
+        )
 
     def _alert(self, rec: dict, kind: str, text: str = "") -> bool:
         """Set or take away one alert. True when it is new."""
@@ -569,9 +598,25 @@ class SaladMarket:
     # -------- clicks
 
     def _known(self, rid) -> dict:
-        """The record of a group, which it gets now when somebody made the group by hand."""
+        """The record of a group, which it gets now when somebody made the group by hand. Such a group can have the name of one
+        in another project: a click means the one of the project in the settings."""
         rid = SALAD.parse(rid)
         rec = self._record(rid)
+        if rec and not rec["ours"]:
+            try:
+                api = self._api()
+                if tuple(rec["place"]) != api.place and api.group(SALAD.name(rid)):
+                    if rec["state"] not in ENDED:
+                        _refuse(
+                            f"Two projects have a group named {rec['label']}, and the other one is still being stopped. "
+                            f"Stop this one in {PORTAL}.",
+                            "refused",
+                        )
+                    rec = None
+            except rulz_salad.Unknown:
+                pass
+            except SaladError as e:
+                raise MarketError(str(e), "network") from None
         if rec is None:
             try:
                 api = self._api()
@@ -614,12 +659,18 @@ class SaladMarket:
         except (OSError, MarketError) as e:
             if getattr(e, "kind", "state") != "state":
                 raise
-            self._wanted[rec["id"]] = want
+            self._wanted[rec["id"]], sent, name = want, False, SALAD.name(rec["id"])
+            for note in self._notes(rec["id"], want):
+                with contextlib.suppress(OSError):
+                    note.touch()
             with contextlib.suppress(SaladError):
-                self._send_stop(self._api(rec.get("place")), rec, zero=True)
+                sent = self._send_stop(self._api(rec.get("place")), rec, zero=True)
             raise MarketError(
-                f"The stop was sent, but could not be saved on this PC ({e}). Leave the app open until "
-                f"{SALAD.name(rec['id'])} is stopped, or check it in {PORTAL}.",
+                f"SaladCloud took the stop, but it could not be saved on this PC ({e}). Leave the app open until {name} is "
+                f"stopped, or check it in {PORTAL}."
+                if sent
+                else f"The stop could not be sent, and not be saved on this PC either ({e}). Stop {name} in {PORTAL} now. "
+                "The app also keeps trying while it is open.",
                 "state",
             ) from None
         self._act_now(rec["id"])
@@ -630,6 +681,9 @@ class SaladMarket:
         again = {"state": "stopping", "stopped_at": None, "count": None, "stop_taken": False, "stop_asked": None}
         self._put(rec, want=want, message="", **({} if rec["state"] == "stopping" else again))
         self._wanted.pop(rec["id"], None)
+        for note in [n for w in WANTS[1 : WANTS.index(want) + 1] for n in self._notes(rec["id"], w)]:
+            with contextlib.suppress(OSError):
+                note.unlink()
 
     def forget(self, rid) -> None:
         """Leave a rental alone that this app cannot see any more, such as one of a project without access. The user has to
@@ -710,7 +764,7 @@ class SaladMarket:
     def _due(self, rec: dict) -> bool:
         if rec["state"] == "gone":
             return False
-        if rec["state"] != "stopped" or rec["want"] == "gone":
+        if rec["state"] != "stopped" or rec["want"] == "gone" or self._noted(rec["id"]):
             return True
         # (the last look comes later than SETTLE, however long the app was closed in between)
         return (rec["seen"] or 0) < rec["stopped_at"] + SETTLE and abs(self.now() - self._tried.get(rec["id"], 0)) >= 60
@@ -724,8 +778,8 @@ class SaladMarket:
             return
         look = self._look(api, rec)
         try:
-            if rid in self._wanted:
-                self._want(rec, self._wanted[rid])
+            if self._noted(rid):
+                self._want(rec, self._noted(rid))
             self._count(api, rec, look)
             if rec["want"] == "run":
                 self._run(api, rec, look, api.time())
@@ -764,7 +818,9 @@ class SaladMarket:
         took = max(0.0, t - rec["seen"]) if rec["seen"] else 0.0
         # After a long gap nobody knows what became of a start: it is not sent again.
         shown = rec["shown"] or rec["state"] == "starting" and t - max(rec["seen"] or 0, rec["sent"]) > 60
-        if not look.running and rec["end"]:  # the PC was off: SaladCloud ended it at the planned time
+        # The PC was off, and SaladCloud's plan (it leaves 0 machines behind) or the app's last stop ended it. Without a sign
+        # of that, the plan did not work, and the machine may have run all the time.
+        if not look.running and rec["end"] and (look.group.get("replicas") == 0 or rec["stop_taken"]):
             took = min(took, max(0.0, rec["end"] + 120 - rec["seen"]))
         between = took > 60 and (rec["busy"] or rec["state"] in ("starting", "leaving"))
         took = took if rec["on"] or look.running or between else 0.0
@@ -917,8 +973,12 @@ class SaladMarket:
                 "The machine is not started yet: SaladCloud did not take the time at which it has to end it by itself.",
             )
             return
+        try:
+            again = current_price(rec["spec"], api.gpu_classes())
+        except SaladError:
+            return
         now = api.time()
-        if now > t + 120:  # (slow answers, or a PC that slept: the click and the price are checked again)
+        if again != price or now > t + 120:  # (or slow answers, or a PC that slept: all of this is checked again)
             return
         self._put(
             rec,
@@ -961,7 +1021,7 @@ class SaladMarket:
             if t > rec["sent"] + START_SEEN and self._lasting(rec, "off", t, EMPTY):
                 self._over(rec, "The group was stopped outside the app.")
         elif look.off:
-            if t > rec["sent"] + START_SEEN:
+            if t > rec["sent"] + START_AGAIN:
                 self._start(api, rec, look, t)
         else:
             self._put(rec, shown=True, count=None)
@@ -1042,8 +1102,8 @@ class SaladMarket:
     def _set_end(self, api: Api, rec: dict, at: float, replicas=1) -> bool:
         """Have SaladCloud set the group to 0 machines at the minute `at`, and read that back. Safe to repeat."""
         end, name = at // 60 * 60, SALAD.name(rec["id"])
-        body = {"scheduled-scaling-enabled": True, "scaling-actions": planned(end)}
-        for _ in range(2):
+        for plan in (planned(end), planned(end), planned(end)[:2]):
+            body = {"scheduled-scaling-enabled": True, "scaling-actions": plan}
             with contextlib.suppress(MarketError):
                 api.change("PATCH", f"{api.groups}/{name}", body if replicas == 1 else {**body, "replicas": 1})
             for _ in range(2):  # (a read right after a change may still show the old state)
@@ -1057,16 +1117,18 @@ class SaladMarket:
 
     # -------- not wanted
 
-    def _send_stop(self, api: Api, rec: dict, zero: bool = False) -> None:
-        """zero: set the group to 0 machines too, the other way to end it."""
-        path = f"{api.groups}/{SALAD.name(rec['id'])}"
+    def _send_stop(self, api: Api, rec: dict, zero: bool = False) -> bool:
+        """zero: set the group to 0 machines too, the other way to end it. Returns whether SaladCloud took one of them."""
+        path, taken = f"{api.groups}/{SALAD.name(rec['id'])}", False
         for call in [("POST", f"{path}/stop")] + [("PATCH", path, {"replicas": 0})] * zero:
             try:
                 api.change(*call)
             except MarketError:
                 continue
+            taken = True
             with contextlib.suppress(OSError, MarketError):
                 self._put(rec, stop_taken=True)
+        return taken
 
     def _no_machine(self, api: Api, rec: dict, look: Look, t: float) -> bool:
         """Whether the stop is done; else ask for it (again). SaladCloud answers a start before it shows, so one quiet look
@@ -1142,7 +1204,8 @@ class SaladMarket:
             raise MarketError(str(e), "network") from None
         for place in sorted({tuple(r["place"]) for r in records.values() if r["open"]} - {here}):
             try:
-                out += self._listed(place, records)
+                shown = {row["id"] for row in out}
+                out += [row for row in self._listed(place, records) if row["id"] not in shown]
             except (rulz_salad.Refused, rulz_salad.Unknown) as e:
                 for rec in records.values():
                     if rec["open"] and tuple(rec["place"]) == place:
@@ -1173,7 +1236,8 @@ class SaladMarket:
                 if any(g.get("name") == name for g in api.list()):
                     raise SaladError("SaladCloud's answers do not agree.") from None
                 continue
-            out.append(self._shown(group, rows, classes, records.get(f"{SALAD.PREFIX}{name}")))
+            rec = records.get(f"{SALAD.PREFIX}{name}")
+            out.append(self._shown(group, rows, classes, rec if rec and tuple(rec["place"]) == tuple(place) else None))
         return out
 
     @staticmethod
