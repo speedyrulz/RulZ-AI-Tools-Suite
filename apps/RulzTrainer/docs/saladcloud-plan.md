@@ -211,6 +211,42 @@ hour. Every step worked; confirmed stopped. 338 s running, about $0.02 (worked o
   same one on vast.ai before phases 2 to 4 ship.
 - **Not tested:** a long run, a machine that drops out, SaladCloud's own stop on this image, other GPUs, block swap.
 
+### Phase 3 in detail
+Three parts, each its own pull request; nothing can be chosen in the app before phase 4. Rules read again on 2026-12-31.
+
+**Part 1, the money layer** (`scripts/vast/rulz_salad_market.py`, no screen uses it yet). A vast.ai rent is one request
+that is answered or lost. A SaladCloud group takes minutes to prepare its image, then has to be started, watched and
+ended, and the PC may go off at any point. So a rental is a record with what is *wanted* (`run`, `stop`, `gone`; it only
+ever moves in that order), saved and flushed before every request, and `tick()` compares it with what SaladCloud shows and
+does the next step. A lost answer is never repeated blindly: the next look shows what became of it.
+
+- **One send, one group.** `rent()` creates `rulz-trainer-<8 hex>` with `autostart_policy: false` and one replica (this bills
+  nothing), reads it back and compares it. The start comes when the image is prepared (seen: 8 minutes), at most two hours
+  after the click: an app that was closed in between does not start a machine days later.
+- **Before every start:** the price is read again (any rise ends it), SaladCloud's own stop is set and read back, and the
+  record is asked once more whether the machine is still wanted.
+- **The limit is in dollars.** Running time x price is counted, a gap in the looks as running time. At the limit the app
+  stops the group.
+- **The second stop, for a PC that is off:** SaladCloud's schedule sets the group to 0 at `now + min(window, what the limit
+  still pays for)`, once more 10 minutes later. While the PC is on, the time moves forward every 20 minutes. The window
+  is the user's choice (default 8 hours): when it ends before the PC is back, what was not downloaded is lost.
+- **Slow nodes:** without a running machine after 25 minutes the group is stopped and started again on another one, three
+  starts in all. None of that is billed.
+- **A machine that is taken away** ends the rental in phase 3: the replacement has an empty disk. Phase 4 makes it go on.
+- **Stopped** means: SaladCloud took the stop and two looks at least 10 seconds apart show no machine (six looks when it
+  never answered the stop). It is looked at for 15 more minutes. Not stopped after 10 minutes is a loud alert, and the
+  stop is asked again until it works.
+- **A record keeps its organization and project.** Other settings later must not make a running group look gone; "gone"
+  needs a list of the groups that was read and does not have it.
+- **Stopped groups count toward the account's quota of machines**, so a send removes its group at the end. Nothing is lost
+  by that: the disk went with the stop.
+
+**Part 2, sends:** a second Fleet and SendManager with `~/.rulz_salad` as their home. The steps after "boot" stay the same;
+no watchdog, boot timer, bids or workflow sends. After the run every file must be on the PC and verified before the stop; when
+the final download keeps failing, it is stopped after 2 hours, with an alert before (owner decision 2).
+
+**Part 3, screens** as in Design 7, behind a switch that stays off until phase 4 is done.
+
 ## Tests
 Fakes only, as for vast.ai: lost create answer, name conflict, no credits, quota, 429, price change, allocation change in
 every send step, state cut off mid-download, failed final download before a stop, move limit, spending limit, key never
