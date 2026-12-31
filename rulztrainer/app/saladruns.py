@@ -6,6 +6,8 @@ from __future__ import annotations
 from . import remoterun
 from .security import ApiError
 
+LATER = "Not available while a run is on SaladCloud. Once it has ended it is saved on this PC with its files."
+NO_STATE_YET = "no complete training state is available"  # (Fleet.pull_states)
 BY_ITSELF = "The files of this run come to this PC by themselves, while it goes on and after it."
 
 
@@ -29,6 +31,11 @@ class SaladRelay(remoterun.Relay):
 
     def download(self, rec_seen: dict, body) -> dict:
         raise ApiError(409, "state", BY_ITSELF)
+
+    def download_view(self, key: str) -> dict | None:
+        """Without the note that there is no training state yet: that is so before the run's first save, and not a failure."""
+        view = super().download_view(key)
+        return None if view and NO_STATE_YET in (view["error"] or "") else view
 
     def costs(self) -> dict[str, str]:
         """{run key: "$0.32"}: what the machine of each run was billed, as far as this app has its record."""

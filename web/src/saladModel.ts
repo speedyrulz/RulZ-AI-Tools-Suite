@@ -63,6 +63,8 @@ export interface SaladSend {
   per_hour: number | null
   result: string | null
   machine: string | null
+  /** Its run on the Runs page, once there is one. */
+  run_id: string | null
   actions: { cancel: boolean; stop: boolean; dismiss: boolean }
 }
 

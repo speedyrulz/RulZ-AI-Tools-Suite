@@ -9,7 +9,8 @@ export type Capability = 'full' | 'old' | 'unknown'
 
 /** The `remote` of a fleet row in the Runs list and of an entry of the `fleet` topic's runs. */
 export interface RowRemote {
-  instance: number | null
+  /** vast.ai's number, or `salad:<name>` for a machine of SaladCloud. */
+  instance: number | string | null
   label: string | null
   connection: Connection
   capability: Capability

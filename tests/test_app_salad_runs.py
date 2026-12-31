@@ -17,7 +17,7 @@ sys.path.insert(0, str(REPO / "tests"))
 sys.path.insert(0, str(REPO / "scripts"))
 
 import demo_runs  # noqa: E402
-from test_rulz_salad_send import Box, SaladWorld, quick, tm, ts  # noqa: E402, F401
+from test_rulz_salad_send import SaladWorld, quick, tm, ts  # noqa: E402, F401
 from test_salad_routes import by_hand  # noqa: E402
 
 from rulztrainer import history, salad  # noqa: E402
@@ -26,26 +26,12 @@ from rulztrainer.app import api, live, remoterun, saladroutes, security  # noqa:
 BASE, HERE = "http://127.0.0.1:7870", ("127.0.0.1", 50000)
 
 
-def answer(self, args, config, plain=Box.answer):
-    """What the machine's agent says about a job, as far as the relay asks."""
-    job = self.jobs.get(args[1]) if len(args) > 1 else None
-    loras = args[0] == "files" and args[2:] == ("--what", "loras") and self.running
-    if self.down or job is None or not (loras or args[0] in ("job", "log")):
-        return plain(self, args, config)
-    if args[0] == "log":
-        return 0, b"step 10 of 100\n", b""
-    if args[0] == "files":
-        return 0, {"base": "/workspace/output", "files": [{"path": f"{args[1]}/{args[1]}_000010.safetensors", "size": 5}]}, b""
-    return 0, {"job": args[1], "run_id": job["run_id"], "step": job["step"], "total": 100, "samples": [], "probes": []}, b""
-
-
 class App:
     """The new UI over the demo's folder, with a SaladWorld as SaladCloud."""
 
     def __init__(self, tmp_path, monkeypatch, on=True):
         for k, v in demo_runs.env_for(tmp_path / "demo").items():
             monkeypatch.setenv(k, v)
-        monkeypatch.setattr(Box, "answer", answer)
         self.w, root = SaladWorld(tmp_path), tmp_path / "demo"
         info = demo_runs.build(root)
         self.hooks = demo_runs.make_hooks(root, info, patch=monkeypatch, fleet=True)
@@ -88,13 +74,18 @@ class App:
         self.w.fleet.drain()
         return self.get(f"/runs/{rid}/status")
 
-    def ended(self, job="t1"):
-        """A run that went to its end, with its machine gone and its files here; and what the app does with it by itself."""
-        sid = self.w.training(job=job)
+    def finish(self):
+        """The run goes to its end, its files come here and its machine is gone."""
         self.w.finish_runs()
-        assert self.w.run_out(sid)["state"] == "done"
+        self.w.until(lambda: not self.w.cloud.groups, errors=True)
+        status = {"run_id": "t1-1", "step": 100, "total": 100, "done": True}  # (the pretend machine has no real files)
+        self.w.here("t1/status.json").write_text(json.dumps(status), encoding="utf-8")
+
+    def ended(self):
+        """A run that has ended, and what the app does with it by itself."""
+        self.w.training()
+        self.finish()
         self.services.keep_ended()
-        return sid
 
 
 @pytest.fixture
@@ -177,6 +168,23 @@ def test_its_files_need_no_download(a):
     assert a.w.fetched == before
 
 
+def test_no_training_state_yet_is_no_failed_download(a):
+    a.w.training()
+    rid = a.row()["id"]
+    a.w.fleet.pull_states({"id": a.row()["remote"]["instance"]}, rid.removeprefix("fleet:"))  # (as it does by itself)
+    (entry,) = a.w.fleet.downloads()
+    assert entry["state"] == "failed"
+    assert a.status(rid)["remote"]["download"] is None
+    a.w.fleet._download_write({**entry, "error": "the disk of this PC is full"})
+    assert a.status(rid)["remote"]["download"]["error"] == "the disk of this PC is full"
+
+
+def test_what_cannot_be_done_yet_says_so(a):
+    a.w.training()
+    said = a.post(f"/runs/{a.row()['id']}/clarity", status=404)["message"]
+    assert "SaladCloud" in said and "vast.ai" not in said
+
+
 def test_vast_ai_is_never_asked_about_it(a, monkeypatch):
     a.w.training()
     rid, asked = a.row()["id"], []
@@ -194,13 +202,13 @@ def test_vast_ai_is_never_asked_about_it(a, monkeypatch):
 def test_an_ended_run_becomes_a_saved_run_with_its_files(a):
     a.w.training()
     live = a.row()["id"]
-    a.w.finish_runs()
-    a.w.until(lambda: not a.w.cloud.groups, errors=True)
+    a.finish()
     a.services.keep_ended()
     row = a.row()
     assert row["id"] == f"history:vast-{live.partition(':')[2]}" and row["kind"] == "history" and row["state"] == "finished"
-    assert row["where"]["place"] == "SaladCloud" and "$" in row["where"]["detail"]
+    assert row["where"]["place"] == "SaladCloud" and "$" in row["where"]["detail"] and row["files"]
     st = a.get(f"/runs/{row['id']}/status")
+    assert st["status"]["step"] == 100 and st["files"]
     assert st["where"] == {"place": "SaladCloud", "detail": "RTX 3090 (24 GB)"} and st["state"] == "finished"
     assert a.get(f"/runs/{live}/status")["canonical"] == row["id"]  # (a link that was kept leads there)
     rec = json.loads((history.history_dir() / f"{row['id'].partition(':')[2]}.json").read_text(encoding="utf-8"))
@@ -226,11 +234,33 @@ def test_a_run_that_is_not_saved_yet_can_be_removed_once_it_has_ended(a):
     rid = a.row()["id"]
     got = a.post("/runs/remove", {"ids": [rid]})
     assert got["removed"] == 0 and got["skipped"] == [{"id": rid, "why": "It is running now."}]
-    a.w.finish_runs()
-    a.w.until(lambda: not a.w.cloud.groups, errors=True)
+    a.finish()
     assert a.row()["id"] == rid and a.post("/runs/remove", {"ids": [rid]})["removed"] == 1
     a.services.keep_ended()
     assert not [r for r in a.rows() if r["job"] == "t1"]
+
+
+def test_removing_it_with_files_leaves_what_came_from_saladcloud(a):
+    a.w.training()
+    (plan,) = a.post("/runs/remove-plan", {"ids": [a.row()["id"]]})["runs"]
+    assert (plan["files"], plan["why"]) == ("skip", "It is running now.")
+    a.finish()
+    rid = a.row()["id"]
+    (plan,) = a.post("/runs/remove-plan", {"ids": [rid]})["runs"]
+    assert plan["files"] == "skip" and "in a minute" in plan["why"]
+    a.services.keep_ended()
+    rid = a.row()["id"]
+    (plan,) = a.post("/runs/remove-plan", {"ids": [rid]})["runs"]
+    assert plan["files"] == "keep" and "stay on this PC" in plan["why"] and "vast.ai" not in plan["why"]
+    assert a.post("/runs/remove", {"ids": [rid], "files": True, "plan": {rid: plan["token"]}})["removed"] == 1
+    assert a.w.here("t1/extra.bin").exists() and not [r for r in a.rows() if r["job"] == "t1"]
+
+
+def test_a_send_leads_to_its_run(a):
+    sid = a.w.send()
+    assert a.get(f"/salad/sends/{sid}")["send"]["run_id"] is None
+    a.w.until(lambda: a.w.view(sid)["state"] == "running")
+    assert a.get(f"/salad/sends/{sid}")["send"]["run_id"] == a.row()["id"]
 
 
 def test_run_again_takes_its_settings(a):

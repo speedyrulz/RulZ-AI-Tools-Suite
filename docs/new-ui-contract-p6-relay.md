@@ -230,6 +230,23 @@ the new UI's Runs list.
 - The run topics `run.status`, `run.log`, `run.images` work for `fleet:` ids (they compute the same answers as the
   routes, and a subscribed page is what keeps the relay asking).
 
+## SaladCloud's runs
+
+While SaladCloud is switched on (`saladcloud-plan.md`), `rulztrainer/app/saladruns.py` has a second relay, over SaladCloud's
+own Fleet. Its runs answer on the same routes, with these differences:
+
+- The key begins with `salad_` (`fleet:salad_<group name>-<run id>`), and vast.ai's with a number. The key alone picks the relay
+  (`runs.Resolver`), so neither Fleet is asked about a run of the other. `remote.instance` is a text, `salad:<group name>`.
+- `where.place` is `SaladCloud`; `detail` is the GPU and what the machine was billed so far.
+- There is no Download now (409 `state`): the files come by themselves. A machine has one run and ends with it, so Stop does not ask
+  whether another run has the same name.
+- A run that has ended becomes a saved run by itself, about a minute after its end at the latest (`salad.Services.keep_ended`):
+  `history:vast-<key>` with the source kind `vast`, as any imported run, so older versions read it too. `history.cloud_of(record)`
+  says which cloud it was.
+- Remove takes a `fleet:` run of SaladCloud that has ended (from the list only); with the files it says to wait for the saved run.
+  What came from SaladCloud is never deleted with a run: it stays in the downloads folder.
+- The `fleet` topic has its runs under `runs`. Its machines are not in `instances`, which is where a vast.ai instance is chosen from.
+
 ## Redaction
 
 Every error text from an instance, from vast.ai or from the Fleet (relay failures, stop and download refusals, record

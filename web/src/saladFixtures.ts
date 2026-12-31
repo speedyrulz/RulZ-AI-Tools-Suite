@@ -22,7 +22,7 @@ export const saladAccount = (o: Partial<SaladAccount> = {}): SaladAccount => ({
 export const saladSend = (o: Partial<SaladSend> = {}): SaladSend => ({
   id: 's1', job: 'my-lora', created: 1, label: 'rulz-trainer-abcd1234', state: 'running', step: 'run',
   steps: [{ key: 'rent', label: 'Order the machine', state: 'done', text: null, frac: null, started: 1, ended: 2 }, { key: 'run', label: 'Run', state: 'going', text: 'Step 10 of 100', frac: 0.1, started: 3, ended: null }],
-  error: null, warnings: [], stopping: false, per_hour: 0.25, result: null, machine: 'salad:rulz-trainer-abcd1234', actions: { cancel: false, stop: true, dismiss: false }, ...o
+  error: null, warnings: [], stopping: false, per_hour: 0.25, result: null, machine: 'salad:rulz-trainer-abcd1234', run_id: null, actions: { cancel: false, stop: true, dismiss: false }, ...o
 })
 
 export const saladMachine = (o: Partial<SaladMachine> = {}): SaladMachine => ({
