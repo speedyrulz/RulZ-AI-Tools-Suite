@@ -103,9 +103,21 @@ Measured on one clip with a known 1080p original (two shots, 78 frames, 854 x 48
 - The model breaks small faces that move fast, from the second frame of a shot on. Fast, Full, 1 to 3 steps, a tighter box, other
   words and WanGP's GPU programs switched off all showed the same. The decoder is not the cause: coded and decoded without the
   model, the face stays.
-- Of 21 pictures of that face, blind judges knew the person in none of the renders for sure, and in all 21 after the step above.
-- The distance to the original (LPIPS, lower is better) of the whole picture was 0.137 for plain enlarging, 0.128 for the render
-  and 0.105 after that step. On the face alone the step only matches plain enlarging.
+- Three blind judges compared 7 pictures of that face with the original. For the render alone they never said "the same person"
+  for sure, after the step above they said it every time.
+- The distance to the original (LPIPS, lower is better) with the finished app, Fast and one box:
+
+  | | Plain enlarging | The render alone | Stay true to the clip |
+  | --- | --- | --- | --- |
+  | Whole picture | 0.137 | 0.130 | 0.105 |
+  | The face, frames 1 to 8 | 0.097 | 0.163 | 0.088 |
+  | The face, frames 9 to 24 | 0.123 | 0.206 | 0.110 |
+
+- The gain that can be seen is modest: two blind judges gave the whole picture 6 and 6 of 10 points, plain enlarging 6 and 5, and
+  the original 8 and 9.
+- Leaving out the grain costs a little: the fine joints of dark stone walls come out about 4% further from the original than
+  without that. Without it, the film grain of made-up test clips came back.
+- Fast took 9 min 36 s with one box, Full 20 min 17 s. At most about 6 GB of the card were in use.
 
 Limits: sides are multiples of 64, an odd side of a source loses one row of pixels, HDR takes up to 2993 frames in one go
 (WanGP keeps an HDR video in memory), and pictures cannot become HDR.

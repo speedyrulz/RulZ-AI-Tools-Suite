@@ -5,8 +5,9 @@ press Start, then compare before and after. Nothing is uploaded: the work is don
 family.
 
 **What to expect:** it was tested with real renders on one clip and one card, an RTX 4060 Ti with 16 GB. Scenery and things that
-move slowly gained real detail. Small faces that move fast did not: the model redraws them wrong, so the app keeps your clip there
-and they are only enlarged. HDR, 2K and still pictures were not tried on a card yet.
+move slowly came out a little crisper than with plain enlarging. The gain is modest, and the real Full HD version of that clip still
+looked clearly better. Small faces that move fast gained nothing: the model redraws them wrong, so the app keeps your clip there and
+they are only enlarged. HDR, 2K and still pictures were not tried on a card yet.
 
 **[Download](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/releases)** (or install it from the [RulZ AI Tools Suite](https://github.com/speedyrulz/RulZ-AI-Tools-Suite) launcher, under **Video**) · **[Wiki](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Video-Upscaler)**
 
@@ -85,7 +86,7 @@ A file that is bigger than that comes out smaller, and the app says so before yo
 - **Full** does all 8 steps and redraws more. It takes 2 to 3 times as long. Boxes always get all 8 steps, so with several
   boxes Fast saves less.
 
-On the RTX 4060 Ti, 78 frames from 854 x 480 to Full HD with one box took about 20 minutes with Full.
+On the RTX 4060 Ti, 78 frames from 854 x 480 to Full HD with one box took about 10 minutes with Fast and 20 with Full.
 
 ### Stay true to the clip
 

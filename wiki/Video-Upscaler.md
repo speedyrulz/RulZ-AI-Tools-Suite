@@ -4,8 +4,9 @@ A Windows app that makes videos and pictures bigger and sharper on your own NVID
 press Start, then compare before and after. Nothing is uploaded: the work is done on your PC.
 
 **What to expect:** it was tested with real renders on one clip and one card, an RTX 4060 Ti with 16 GB. Scenery and things that
-move slowly gained real detail. Small faces that move fast did not: the model redraws them wrong, so the app keeps your clip there
-and they are only enlarged. HDR, 2K and still pictures were not tried on a card yet.
+move slowly came out a little crisper than with plain enlarging. The gain is modest, and the real Full HD version of that clip still
+looked clearly better. Small faces that move fast gained nothing: the model redraws them wrong, so the app keeps your clip there and
+they are only enlarged. HDR, 2K and still pictures were not tried on a card yet.
 
 ![A clip with a box around a subject, the choices beside it and the shots below](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/catalog/rulz-video-upscaler/screenshots/01-upscale.png)
 
@@ -54,7 +55,8 @@ and they are only enlarged. HDR, 2K and still pictures were not tried on a card 
 - **HDR (experimental):** turns a normal video into HDR10. It always takes the whole video, 17 to 2993 frames, without boxes
   and shots.
 - **Fast or Full:** Fast starts from your clip and does the last 3 of the model's 8 steps, so it stays closest to what is
-  there. Full does all 8 steps, redraws more and takes 2 to 3 times as long. Boxes always get all 8 steps.
+  there. Full does all 8 steps, redraws more and takes 2 to 3 times as long. Boxes always get all 8 steps. On the RTX 4060 Ti, 78
+  frames from 854 x 480 to Full HD with one box took about 10 minutes with Fast and 20 with Full.
 - **Stay true to the clip:** on from the start. The larger shapes, the light and the colours always come from your clip, and
   where the model's picture does not match it, such as a small face that moves fast, your clip is shown there, enlarged. The app says
   how much that was. Switching it off needs no new render: try that when a box is meant to change something, or when your clip
