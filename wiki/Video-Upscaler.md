@@ -6,7 +6,8 @@ press Start, then compare before and after. Nothing is uploaded: the work is don
 **What to expect:** it was tested with real renders on one clip and one card, an RTX 4060 Ti with 16 GB. Scenery and things that
 move slowly came out a little crisper than with plain enlarging. The gain is modest, and the real Full HD version of that clip still
 looked clearly better. Small faces that move fast gained nothing: the model redraws them wrong, so the app keeps your clip there and
-they are only enlarged. HDR, 2K, still pictures and TaoMate were not tried on a card yet.
+they are only enlarged. TaoMate was tried on two close-ups of faces, on an RTX 5070 Ti: hair, eyes and skin came out clearly sharper and the
+people stayed themselves, but some skin marks were made up. HDR, 2K and still pictures were not tried on a card yet.
 
 ![A clip with a box around a subject, the choices beside it and the shots below](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/catalog/rulz-video-upscaler/screenshots/01-upscale.png)
 

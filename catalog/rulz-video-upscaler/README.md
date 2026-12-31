@@ -7,7 +7,8 @@ family.
 **What to expect:** it was tested with real renders on one clip and one card, an RTX 4060 Ti with 16 GB. Scenery and things that
 move slowly came out a little crisper than with plain enlarging. The gain is modest, and the real Full HD version of that clip still
 looked clearly better. Small faces that move fast gained nothing: the model redraws them wrong, so the app keeps your clip there and
-they are only enlarged. HDR, 2K, still pictures and TaoMate were not tried on a card yet.
+they are only enlarged. TaoMate was tried on two close-ups of faces, on an RTX 5070 Ti: hair, eyes and skin came out clearly sharper and the
+people stayed themselves, but some skin marks were made up. HDR, 2K and still pictures were not tried on a card yet.
 
 **[Download](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/releases)** (or install it from the [RulZ AI Tools Suite](https://github.com/speedyrulz/RulZ-AI-Tools-Suite) launcher, under **Video**) · **[Wiki](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Video-Upscaler)**
 
@@ -131,8 +132,12 @@ first render. Say clearly that your results were made with AI when you show them
 models. Forbidden use can be reported on the
 [issues page](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/issues).
 
-The first TaoMate render downloads its models, about 42 GB. It needs none of the LTX models. It has not been tried with a real render on
-a card yet, so how good, how fast and how hungry for memory it is, is not known.
+The first TaoMate render downloads its models, about 42 GB. It needs none of the LTX models.
+
+**What a real render showed** (one clip, two close-ups of 2.5 seconds, 640 pixels wide, made four times bigger on an RTX 5070 Ti with 16 GB):
+each shot took about 3 minutes. About 5.3 GB of the card and 47 GB of main memory were in use. Hair, eyes and skin were clearly sharper
+than with plain enlarging, and both people were easy to recognize. The skin is not exactly the real one: small marks are made up, and
+more of them without a photo.
 
 ### Boxes
 

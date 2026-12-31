@@ -168,7 +168,7 @@ def taomate_draws(pipe, video, waveform, rate, **asked):
         time.sleep(0.05)
         asked["callback"](step - 1, None, step == 0, override_num_inference_steps=2)
     asked["set_progress_status"]("Decoding Restored Video")
-    pieces.append({"frames": frames, "size": (width, height), "photos": [image.size for image in asked["images"]], "words": asked["prompt"],
+    pieces.append({"first": whole(video)[:, 0].permute(1, 2, 0).numpy(), "frames": frames, "size": (width, height), "photos": [image.size for image in asked["images"]], "words": asked["prompt"],
                    "tiled": asked["tiled"], "strength": asked["strength"], "sound": waveform is not None, "how": dict(ltx_tiled.own_job)})
     return made[0]
 
@@ -305,8 +305,10 @@ def with_taomate(bench):
     made = bench.exact(bench.video("one", (45,), fps=30), mode="taomate", taomate={**GIVEN, "photos": [{"photo": str(photo), "text": "Ana", "shot": None}]})
     assert (made.width, made.height) == (1920, 1080) and not calls and len(pieces) == 1
     piece = pieces[0]
-    assert piece["frames"] == 45 and piece["size"] == (640, 360) and piece["photos"] == [(200, 300)] and piece["strength"] == 0.65 and not piece["tiled"]
+    assert piece["frames"] == 45 and piece["size"] == (640, 384) and piece["photos"] == [(200, 300)] and piece["strength"] == 0.65 and not piece["tiled"]
     assert piece["words"].startswith("The video shows Ana, exactly as in <Picture 1>. Crisp") and piece["sound"]
+    shown = piece["first"]  # filled up to 384 rows with the picture mirrored, not with its last row again and again
+    assert np.array_equal(shown[:12], shown[24:12:-1]) and np.array_equal(shown[-12:], shown[-14:-26:-1]) and not np.array_equal(shown[0], shown[8])
     assert bench.link.held and not bench.link._ltx_held
     bench.exact(bench.video("one", (45,), fps=30), speed="full")  # and LTX gets the card back
     assert calls and not bench.link._taomate_held
@@ -331,7 +333,7 @@ def with_taomate_long(bench):
     finally:
         taomate.SIZES["fullhd"] = sizes
     assert len(pieces) == 2 and pieces[0]["frames"] + pieces[1]["frames"] == 420 + taomate.MEET, [piece["frames"] for piece in pieces]
-    handed = [int(video.shape[2]) for video in encoded if video.shape[3] == 360]
+    handed = [int(video.shape[2]) for video in encoded if video.shape[3] == 512]  # 360 rows and the border
     assert handed == [taomate.MEET], f"the second piece did not start from finished frames: {handed}"
 
 
@@ -347,7 +349,7 @@ def with_taomate_colours(bench):
     before = np.mean([frame.reshape(-1, 3).mean(0) for frame in media.frames_of(media.probe(marked))], axis=0)
     made = bench.exact(marked, mode="taomate", taomate=GIVEN)
     after = np.mean([frame.reshape(-1, 3).mean(0) for frame in media.frames_of(made)], axis=0)
-    assert pieces[0]["sound"] and np.abs(after - before).max() < 1.5, (before, after)
+    assert pieces[0]["sound"] and np.abs(after - before).max() < 0.7, (before, after)
 
 
 def with_taomate_errors(bench):

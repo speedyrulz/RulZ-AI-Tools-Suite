@@ -441,7 +441,7 @@ class Job:
         for way in ways:
             self.check()
             how = {"kind": "taomate", "part": taomate.part_for(clip.frames), "inside": inside, "size": size, "scale": scale, "lift": lift, "tiling": way,
-                   "words": asked["words"], "repaint": asked["repaint"], "tell": tell}
+                   "words": asked["words"], "repaint": asked["repaint"], "tell": tell, "frames": lambda start, count: self._frames(clip, start, count)}
             try:
                 return self.wangp.render(taomate.settings(file, scale, asked["words"], asked["repaint"], pictures, way), how, on_status,
                                          self._on_download, self.stop_asked.is_set)
@@ -460,6 +460,15 @@ class Job:
             return clip.path
         return media.seal(clip.path, self._temp(f"{key}_sound.mp4"), source.path, clip.fps, media.WRITTEN, sound_from=source.start + start / source.fps,
                           seconds=(end - start) / source.fps, drawn_by=self._drawn_by)
+
+    def _frames(self, clip, start, count):
+        """Some frames in a row, RGB."""
+        out = []
+        for index, frame in enumerate(media.frames_of(clip, start + count)):
+            self.check()
+            if index >= start:
+                out.append(np.ascontiguousarray(frame[..., ::-1]))
+        return out
 
     def _light_of(self, clip):
         """How dark the clip is, from some of its frames."""

@@ -9,11 +9,11 @@ app's own runs (`own_job["kind"]` is "taomate"), four of its functions are wrapp
 - `query_chunking`: WanGP also ends a piece when its frames, made bigger, pass 2 GB. A 1080p clip would be cut after 86 frames.
 - `load_upsampler`: the first error ends it. WanGP would load everything five times and then say something else.
 - `upscale`: a dark clip is brightened first, because TaoMate draws little in the dark, and darkened back after. The light and the
-  colours of the original come back, frame by frame. A piece after the first goes on from the finished frames of the one before.
+  colours of the original come back, frame by frame. It also gets a mirrored border, cut off again after (see `border`). A piece after the first goes on from the finished frames of the one before.
 
 What `own_job` holds beside "kind": "part" (WanGP's window settings), "inside" and "size" (what the clip is laid at, and the
-finished size), "scale", "lift" (how much to brighten), "tiling", "words", "pictures" (files, upright), "repaint", and
-`tell(phase, done, total, piece)`. The wrapper adds "tail", "pieces", "drawn_from" and, when it fails, "problem"."""
+finished size), "scale", "lift" (how much to brighten), "tiling", "words", "pictures" (files, upright), "repaint",
+`tell(phase, done, total, piece)` and `frames(start, count)`: the clip as the app itself reads it, RGB. The wrapper adds "tail", "pieces", "drawn_from" and, when it fails, "problem"."""
 import contextlib
 import copy
 import math
@@ -31,7 +31,7 @@ LORA_KEY = "minimax_h3_refvsr_lora"  # where that model's definition names TaoMa
 MAX_PHOTOS = 6
 LONGEST, MEET = 362, 22  # frames: WanGP takes no more at once, so a longer shot is made in pieces that share this many
 STEPS, SEED = 2, 0
-RECIPE = 1               # goes up when the same settings would give another picture
+RECIPE = 2               # goes up when the same settings would give another picture
 REPAINT = (0.2, 0.9)     # how much it draws anew, the lowest and the highest
 SIZES = {"fullhd": (1920, 1080), "2k": (2048, 1152)}
 SMALL_CARD = 14.5        # GB: a smaller card draws the picture in four overlapping parts (WanGP's 2x2)
@@ -128,6 +128,14 @@ def original_colours(made, original):
     return np.clip(np.rint(out), 0, 255).astype(np.uint8)
 
 
+def border(width, height):
+    """TaoMate works on multiples of 128. WanGP fills a clip up to that by repeating its outermost pixels, and TaoMate draws those
+    streaks on into the picture, about 7 pixels deep on every side. The app fills it up itself, with the picture mirrored.
+    -> (left, top, right, bottom), what to add on each side"""
+    across, down = -width % 128, -height % 128
+    return across // 2, down // 2, across - across // 2, down - down // 2
+
+
 def _fit(frame, size):
     if (frame.shape[1], frame.shape[0]) == tuple(size):
         return frame
@@ -187,6 +195,9 @@ def _draw(upscale, handler, sample, job, asked):
     asked.pop("progress_callback", None)
     start = int(asked.get("frame_offset") or 0)
     clip = _bytes(sample).permute(1, 2, 3, 0).contiguous().numpy()
+    exact = job["frames"](start, len(clip)) if job.get("frames") else []
+    if len(exact) == len(clip):  # WanGP reads a video about one level too dark
+        clip = exact
     job["pieces"] = piece = job.get("pieces", 0) + 1
     brighter, back = curves(job["lift"])
     tail = job.get("tail") or {}
@@ -196,7 +207,8 @@ def _draw(upscale, handler, sample, job, asked):
     def each(function):
         with ThreadPoolExecutor(min(8, os.cpu_count() or 4)) as pool:
             return list(pool.map(function, range(len(clip))))
-    small = np.stack(each(lambda index: brighter[_fit(clip[index], job["inside"])]))
+    left, top, right, bottom = border(*job["inside"])
+    small = np.stack(each(lambda index: cv2.copyMakeBorder(brighter[_fit(clip[index], job["inside"])], top, bottom, left, right, cv2.BORDER_REFLECT_101)))
     with _going_on_from(before):
         made, _ = upscale(handler, torch.from_numpy(small).permute(3, 0, 1, 2).contiguous(), f"{METHOD}*{job['scale']}", **{
             **asked, "prompt": job["words"] + (BRIGHT if job["lift"] > 1.4 else ""), "strength": job["repaint"], "steps": STEPS, "opening": "Off",
@@ -205,8 +217,11 @@ def _draw(upscale, handler, sample, job, asked):
         return None
     made = _bytes(made)
     seen = made.permute(1, 2, 3, 0).numpy()  # the same memory, the channels last
-    # The frames the next piece shares, as they were drawn: it goes on from them before they are darkened back.
+    # The frames the next piece shares, as they were drawn and with their border: it goes on from them before they are darkened back.
     job["tail"] = {start + index: np.ascontiguousarray(seen[index]).copy() for index in range(max(len(seen) - MEET, 0), len(seen))}
+    (width, height), left, top = job["size"], left * job["scale"], top * job["scale"]
+    made = made[:, :, top:top + height, left:left + width]
+    seen = made.permute(1, 2, 3, 0).numpy()
 
     def coloured(index):  # written where it was: a second copy of a long shot would not fit in every PC
         seen[index] = original_colours(back[np.ascontiguousarray(seen[index])], _fit(clip[index], job["size"]))

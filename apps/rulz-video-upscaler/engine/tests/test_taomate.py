@@ -44,6 +44,12 @@ def test_a_dark_clip_is_brightened_and_comes_back():
     assert np.abs(back[brighter].astype(int) - np.arange(256)).max() <= 2
 
 
+@pytest.mark.parametrize("width, height, sides", [(640, 360, (0, 12, 0, 12)), (558, 232, (41, 12, 41, 12)), (639, 257, (0, 63, 1, 64)), (1024, 512, (0, 0, 0, 0))])
+def test_the_border_goes_up_to_a_multiple_of_128(width, height, sides):
+    left, top, right, bottom = taomate.border(width, height)
+    assert (left, top, right, bottom) == sides and (width + left + right) % 128 == (height + top + bottom) % 128 == 0
+
+
 def test_light_and_colours_are_those_of_the_original():
     original = np.full((270, 480, 3), (90, 120, 150), np.uint8)
     made = np.full_like(original, (150, 90, 60))

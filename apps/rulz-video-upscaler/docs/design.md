@@ -143,14 +143,29 @@ runs. A WanGP without a TaoMate that fits still does everything else: its names 
   finished frames of the one before.
 - **Light and colours:** the large shapes of light and colour are those of the clip, frame by frame. A dark clip is brightened up to three
   times before and darkened back after.
+  WanGP reads a video about one level too dark, so the colours come from the clip as the app itself reads it.
+- **Border:** the model works on multiples of 128. WanGP fills a clip up by repeating its outermost pixels, and TaoMate drew those streaks
+  about 7 pixels deep into every side of the picture. So the app fills the clip up first, mirrored, and cuts that off again after.
 - **Memory:** LTX and H3 are never loaded together. A card under 14.5 GB starts with WanGP's four overlapping parts of the picture (2x2),
   and any other gets them after it ran out of memory once. WanGP tries five times to save a video, and each try would draw it all
   again, so a failed one ends the rest at once. The same goes for loading the models.
 - **Sound:** the shot is handed over with its sound, which TaoMate listens to, unless the clip has another speed than the model gets.
 - **Kept parts** depend on the clip, the size, the words, the photos' contents and how much is redrawn. A photo for one shot leaves the other
   shots as they are.
-- **Checked** with the real WanGP and everything but the model itself (`engine/tests/real_wangp.py`, jobs `with_taomate...`). Quality,
-  time and memory on a card are not known before a real render.
+- **Checked** with the real WanGP and everything but the model itself (`engine/tests/real_wangp.py`, jobs `with_taomate...`), and
+  with one real render.
+
+#### What a real TaoMate render showed
+
+Two close-ups (59 and 54 frames, 24 fps) of the open film Tears of Steel, shrunk from 1920 x 800 to 640 x 266 and drawn at 2232 x 928, with
+one photo per person, on a rented RTX 5070 Ti with 16 GB:
+
+- About 160 to 170 s per shot, of which about 60 s for each of the two steps. At most 5.3 GB of the card and 47 GB of main memory in use.
+- Fine detail (spread of the Laplacian; original 5.1 and 5.2): plain enlarging 1.6 and 1.8, TaoMate 2.7 and 3.6.
+- Pixel by pixel it is further from the original than plain enlarging (32 against 38 dB): the detail is drawn, not recovered.
+- The man's shot once more without a photo: also sharp, with more marks on the skin that he does not have.
+- It showed the streaks and the darkness described above. Both were fixed after it. The darkness is measured to be gone (0.1 level is
+  left of 1.3); the new border has not been through the real model yet.
 
 ### Left out of the first version
 
