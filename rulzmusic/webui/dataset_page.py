@@ -30,6 +30,12 @@ ROW_CLICK = """(e) => {
   const head = e.currentTarget.querySelector(".q-expansion-item__container > .q-item");
   if (head?.contains(e.target) && !e.target.closest(".q-checkbox, .q-item__section--side")) emit();
 }"""
+NAME_MAY_BE_CUT = 20  # characters: a longer name may not fit its column
+NAME_TAIL = 10  # characters of its end (with the extension) that stay
+# the name's tooltip opens on hover only: the keyboard stops at the row's arrow, so the arrow's focus shows it too
+ARROW_TIP = """(e) => {
+  if (e.target.closest(".q-item__section--side") && e.target.matches(":focus-visible")) runMethod(%d, "show", []);
+}"""
 
 
 def encode_config_text(form: dict, dataset_dir: str, out_dir: str, hf_cache_dir: str = "") -> str:
@@ -363,6 +369,18 @@ def build() -> None:
                     text += (" " if text else "") + f"{hidden} hidden song{'s' if hidden != 1 else ''} with unsaved edits."
                 count.set_text(text)
 
+        def song_name(exp: ui.expansion, rel: str) -> None:
+            """The File cell. A long name is shortened in the middle, and its tooltip has the whole of it."""
+            if len(rel) <= NAME_MAY_BE_CUT:
+                ui.label(rel).classes("rulz-mono")
+                return
+            with ui.element("div").classes("rz-song-name rulz-mono"):
+                ui.label(rel[:-NAME_TAIL])
+                ui.label(rel[-NAME_TAIL:])
+                tip = ui.tooltip(rel)
+            exp.on("focusin", js_handler=ARROW_TIP % tip.id)
+            exp.on("focusout", js_handler=f'() => runMethod({tip.id}, "hide", [])')
+
         def song(row: dict) -> None:
             heads: dict = {}
             ds_dir = root()  # this row belongs to the folder it was loaded from, whatever the field says later
@@ -379,7 +397,7 @@ def build() -> None:
                 with exp.add_slot("header"):
                     ui.element("div").classes("q-focus-helper")  # Quasar's shade under the pointer
                     with ui.element("div").classes("rz-song-head"):
-                        heads["rel"] = ui.label(row["rel"]).classes("rulz-mono")
+                        song_name(exp, row["rel"])
                         heads["len"] = ui.label(dataset.fmt_clock(row["duration"])).classes("rz-num rulz-muted")
                         heads["caption"] = ui.label("").classes("rulz-muted")
                         with ui.row().classes("items-center gap-1 no-wrap"):
