@@ -208,7 +208,7 @@ class Bench:
                    "output": str(self.folder / "results"), "boxes": [], **facts}, self.work, self.link, events.append)
         if stop:
             def later():
-                while not calls and not (events and events[-1]["detail"].startswith("Redrawing")):
+                while not calls and not tries:  # until it draws; the messages come too seldom to go by
                     time.sleep(0.02)
                 job.stop()
             threading.Thread(target=later, daemon=True).start()
