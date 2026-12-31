@@ -231,9 +231,10 @@ the run it was made from: **Better**, **Worse** or **Too close to call**.
 
 **The log.** Every time you save, validate or queue a next config from the Runs tab, the app adds one line to
 `exports.jsonl`, beside `settings.json`: the new job name, the run it was made from, the fixes you ticked and the config
-file. If the log cannot be written, the export still succeeds and a small line says so. A run with no log line shows no
-section. A job name used twice is told apart by the time, the model and the changed settings; when these do not fit, a
-line says so.
+file. If the log cannot be written, the export still succeeds and a small line says so.
+
+A run with no log line shows no section. A job name used twice is told apart by the time, the model and the changed
+settings; when these do not fit, a line says so.
 
 **The parent run** is the folder in the log, else a folder you found under **Find runs** with that name. If it cannot be
 found, the section says which job it was made from and asks you to add its folder under **Find runs**.
