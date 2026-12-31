@@ -24,7 +24,7 @@ const INSTALL_LINES = 1000
 /** WanGP loads slowly the first time. */
 const LOAD_MS = 20 * 60_000
 const RUNTIME = ['vcruntime140_1.dll', 'msvcp140.dll']
-const NO_MODELS_KNOWN: Pick<EngineState, 'models' | 'modelsMissing' | 'hdrMissing'> = { models: 'unknown', modelsMissing: [], hdrMissing: null }
+const NO_MODELS_KNOWN: Pick<EngineState, 'models' | 'modelsMissing' | 'hdrMissing' | 'taomateMissing' | 'taomateFits'> = { models: 'unknown', modelsMissing: [], hdrMissing: null, taomateMissing: null, taomateFits: null }
 
 export const EMPTY_ENGINE: EngineState = {
   status: 'missing',
@@ -40,6 +40,8 @@ export const EMPTY_ENGINE: EngineState = {
   models: 'unknown',
   modelsMissing: [],
   hdrMissing: null,
+  taomateMissing: null,
+  taomateFits: null,
   running: false,
   busy: null,
   held: false,
@@ -382,7 +384,10 @@ export class EngineControl {
       this.set({
         models: (['missing', 'partial', 'ready'] as const).find((m) => m === given.state) ?? 'unknown',
         modelsMissing: missingModels(given.missing),
-        hdrMissing: missingModels(given.hdr)
+        hdrMissing: missingModels(given.hdr),
+        taomateMissing: Array.isArray(given.taomate) ? missingModels(given.taomate) : null,
+        // An answer of null: this WanGP has no TaoMate that fits.
+        taomateFits: given.taomate === undefined ? null : given.taomate !== null
       })
     } catch (e) {
       this.set(NO_MODELS_KNOWN)
@@ -395,7 +400,8 @@ export class EngineControl {
 
   /** A render downloaded what was missing. */
   modelsAreThere(mode: Mode): void {
-    this.set({ models: 'ready', modelsMissing: [], ...(mode === 'hdr' ? { hdrMissing: [] } : {}) })
+    if (mode === 'taomate') this.set({ taomateMissing: [], taomateFits: true })
+    else this.set({ models: 'ready', modelsMissing: [], ...(mode === 'hdr' ? { hdrMissing: [] } : {}) })
   }
 
   async release(): Promise<void> {

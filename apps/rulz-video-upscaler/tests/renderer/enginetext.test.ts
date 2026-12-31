@@ -28,6 +28,8 @@ it('says which models are missing', () => {
   expect(modelsSentence(engine())).toEqual({ tone: 'ok', text: 'All models are on this PC.' })
   expect(modelsSentence(engine({ hdrMissing: [{ name: 'h', bytes: 1.3e9 }] })).text).toBe('All models are on this PC, except one for HDR (1.3 GB). The first HDR render downloads it.')
   expect(modelsSentence(engine({ hdrMissing: null })).text).toBe('All models are on this PC. The first HDR render may download one more.')
+  expect(modelsSentence(engine({ taomateMissing: null, taomateFits: false })).text).toContain('no TaoMate that fits')
+  expect(modelsSentence(engine({ taomateMissing: [{ name: 't', bytes: 41.7e9 }] })).text).toBe('The LTX models are on this PC. TaoMate needs 41.7 GB more, which its first render downloads.')
   expect(modelsSentence(engine({ models: 'missing', modelsMissing: [{ name: 'a', bytes: 5e9 }] })).text).toContain('(5 GB)')
   expect(modelsSentence(engine({ models: 'partial', modelsMissing: [{ name: 'a', bytes: null }] })).text).not.toContain('(')
   expect(modelsSentence(engine({ models: 'checking' })).tone).toBe('wait')

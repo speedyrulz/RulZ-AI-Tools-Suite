@@ -9,6 +9,7 @@ import { dateText, timeText } from '../lib/format'
 import { PairPlayer } from '../lib/sync'
 import type { Store } from '../store'
 import { Segments, Status } from '../ui/parts'
+import { LinkButton } from '../dialogs/Dialogs'
 import { resultFacts } from './ResultsPage'
 
 type Look = 'wipe' | 'side'
@@ -263,6 +264,7 @@ export function Compare(props: { store: Store; result: Result }): React.JSX.Elem
         {problem && shown && <Status tone="warn">{problem}</Status>}
         {r.files.length > 1 && shown && <p className="vu-hint">The comparison shows the first of the {r.files.length} files.</p>}
         {r.hdr && shown && <p className="vu-hint">This file is HDR. Here it looks paler than on an HDR screen, so press Play to see it in your player.</p>}
+        {r.mode === 'taomate' && <p className="vu-hint"><b>Made by AI with MiniMax H3.</b> Say so when you show it to others. <LinkButton store={store} link="h3-report">Report forbidden use</LinkButton></p>}
         {r.note && <p className="vu-hint">{r.note}</p>}
       </div>
     </div>

@@ -76,6 +76,12 @@ describe('what is downloaded first', () => {
     expect(downloadNote(engine({ hdrMissing }), 'upscale')).toBeNull()
     expect(downloadNote(engine({ hdrMissing, models: 'partial', modelsMissing: [{ name: 'a', bytes: 2e9 }] }), 'hdr')).toContain('3.3 GB')
     expect(downloadNote(engine({ hdrMissing: null }), 'hdr')).toBeNull()
+    expect(downloadNote(engine({ models: 'missing' }), 'taomate')).toBeNull()
+    const own = { engine: engine({ taomateFits: false, taomateMissing: null }), source: source(), job: null }
+    expect(startCheck(own, project({ mode: 'taomate' }))).toMatchObject({ ok: false, fix: 'engine', reason: expect.stringContaining('no TaoMate that fits') })
+    expect(startCheck(own, project())).toEqual({ ok: true })
+    expect(downloadNote(engine({ taomateMissing: [{ name: 't', bytes: 41.7e9 }] }), 'taomate')).toBe('The models for TaoMate are downloaded first: 41.7 GB, only this one time.')
+    expect(downloadNote(engine({ taomateMissing: null }), 'taomate')).toContain('about 42 GB, unless')
   })
 })
 

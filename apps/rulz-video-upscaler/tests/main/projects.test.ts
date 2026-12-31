@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, truncateSyn
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { MAX_BOXES } from '@shared/geometry'
-import type { Project, SourceInfo } from '@shared/types'
+import { NO_TAOMATE, type Photo, type Project, type SourceInfo } from '@shared/types'
 import { startCommand } from '../../src/main/jobs'
 import { MediaFiles } from '../../src/main/media'
 import { Photos } from '../../src/main/photos'
@@ -19,7 +19,7 @@ const PNG = Buffer.from('89504e470d0a1a0a00', 'hex')
 
 describe('a project from the window', () => {
   it('stays as it is when it is fine', async () => {
-    const project = { stamp: 'a.mp4|5|1', clock, mode: 'objects', speed: 'full', size: '2k', how: 'apart', faithful: false, cuts: [0, 120], skipped: [120], boxes: [box] }
+    const project = { stamp: 'a.mp4|5|1', clock, mode: 'objects', speed: 'full', size: '2k', how: 'apart', faithful: false, cuts: [0, 120], skipped: [120], boxes: [box], taomate: NO_TAOMATE }
     expect(await cleanProject(project, info(), none)).toEqual(project)
   })
 
@@ -92,6 +92,34 @@ it('holds as many boxes as the window lets someone make', async () => {
   expect((await cleanProject({ cuts: [0], boxes }, info(), none)).boxes).toHaveLength(MAX_BOXES)
 })
 
+describe('what TaoMate is told', () => {
+  const find = async (id: unknown, name: unknown): Promise<Photo | null> => (typeof id === 'string' && id.endsWith('.png') ? { id, name: String(name), url: `photo://${id}` } : null)
+  const photo = { id: 't1', photo: { id: 'a.png', name: 'Ana.png' }, text: 'Ana', shot: 120 }
+  it('is checked field by field', async () => {
+    const photos = [photo, { ...photo }, { ...photo, id: 't2', photo: { id: '../b', name: 'b' } }, { ...photo, id: 't3', shot: -4, text: 5 }, null, ...Array.from({ length: 9 }, (_v, i) => ({ ...photo, id: `u${i}` }))]
+    const { taomate } = await cleanProject({ mode: 'taomate', taomate: { photos, text: 'x'.repeat(3000), repaint: 7 } }, info(), find)
+    expect(taomate.photos.map((p) => [p.id, p.text, p.shot])).toEqual([['t1', 'Ana', 120], ['t3', '', null], ['u0', 'Ana', 120]])
+    expect([taomate.text.length, taomate.repaint]).toEqual([2000, 0.9])
+  })
+  it('keeps its photos from being tidied away, and no address', async () => {
+    const path = join(tempFolder(), 'projects.json')
+    const projects = new Projects(path)
+    await projects.save(await cleanProject({ taomate: { photos: [photo] } }, info(), find))
+    expect(projects.usedPhotos()).toEqual(new Set(['a.png']))
+    expect(readFileSync(path, 'utf8')).not.toContain('photo://')
+    expect((await new Projects(path).open(info(), find)).project.taomate.photos[0]).toMatchObject({ text: 'Ana', shot: 120, photo: { url: 'photo://a.png' } })
+  })
+  it('goes to the engine only with TaoMate, without boxes', async () => {
+    const given = { boxes: [box], taomate: { photos: [photo], text: 'She sings', repaint: 0.5 } }
+    const told = async (mode: string): Promise<Record<string, unknown>> => startCommand(info(), await cleanProject({ ...given, mode }, info(), find), 'out', (id) => `kept/${id}`)
+    expect(await told('taomate')).toMatchObject({ mode: 'taomate', faithful: false, boxes: [], taomate: { photos: [{ photo: 'kept/a.png', text: 'Ana', shot: 120 }], text: 'She sings', repaint: 0.5 } })
+    expect(await told('upscale')).not.toHaveProperty('taomate')
+  })
+  it('is not for a picture', async () => {
+    expect((await cleanProject({ mode: 'taomate' }, info({ kind: 'image', frames: 1 }), find)).mode).toBe('upscale')
+  })
+})
+
 describe('kept projects', () => {
   it('come back for the same file, and a new file starts with the options used last', async () => {
     const path = join(tempFolder(), 'projects.json')
@@ -99,7 +127,7 @@ describe('kept projects', () => {
     await new Projects(path).save(project)
     const again = new Projects(path)
     expect(await again.open(info(), none)).toEqual({ info: info(), project })
-    expect((await again.open(info({ stamp: 'b' }), none)).project).toEqual({ stamp: 'b', clock, mode: 'objects', speed: 'fast', size: '2k', how: 'one', faithful: true, cuts: null, skipped: [], boxes: [] })
+    expect((await again.open(info({ stamp: 'b' }), none)).project).toEqual({ stamp: 'b', clock, mode: 'objects', speed: 'fast', size: '2k', how: 'one', faithful: true, cuts: null, skipped: [], boxes: [], taomate: NO_TAOMATE })
   })
 
   it('are the last 200', async () => {

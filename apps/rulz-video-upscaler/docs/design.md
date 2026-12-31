@@ -129,11 +129,33 @@ conversion. That keeps the numbers as they are over several rounds of saving, ex
 pure green, red, blue or magenta come out a little weaker. What the numbers mean (BT.709 for most videos) is written on the
 finished file. HDR sources are turned into normal colours first, and the result says so.
 
+### TaoMate
+
+The fourth way of working (`mode: 'taomate'`), in `engine/upscaler/refine/taomate.py`. WanGP has TaoMate-RefVSR as an "upsampler" of its
+own, so the app sends a normal postprocessing job (`edit_postprocessing`) and wraps three functions of WanGP's handler while that job
+runs. A WanGP without a TaoMate that fits still does everything else: its names are checked only when they are needed
+(`NEEDED_TAOMATE`).
+
+- **Size:** TaoMate enlarges 2, 3 or 4 times. The clip is first laid at the size that ends on the chosen one, so nothing is enlarged twice.
+  The window works the size out the same way (`taomateSize`, checked by `tests/fixtures/geometry.json`).
+- **One piece:** a shot of up to 362 frames is drawn at once. WanGP would also cut where the finished frames pass 2 GB, which for a
+  1080p clip is after 86 frames, so the app gives the length itself. Pieces of a longer shot share 22 frames, and each starts from the
+  finished frames of the one before.
+- **Light and colours:** the large shapes of light and colour are those of the clip, frame by frame. A dark clip is brightened up to three
+  times before and darkened back after.
+- **Memory:** LTX and H3 are never loaded together. A card under 14.5 GB starts with WanGP's four overlapping parts of the picture (2x2),
+  and any other gets them after it ran out of memory once. WanGP tries five times to save a video, and each try would draw it all
+  again, so a failed one ends the rest at once. The same goes for loading the models.
+- **Sound:** the shot is handed over with its sound, which TaoMate listens to, unless the clip has another speed than the model gets.
+- **Kept parts** depend on the clip, the size, the words, the photos' contents and how much is redrawn. A photo for one shot leaves the other
+  shots as they are.
+- **Checked** with the real WanGP and everything but the model itself (`engine/tests/real_wangp.py`, jobs `with_taomate...`). Quality,
+  time and memory on a card are not known before a real render.
+
 ### Left out of the first version
 
 | Part | Why |
 | --- | --- |
-| TaoMate engine | Runs on MiniMax H3, whose licence excludes the US, the EU, the UK and South Korea, also for what you make with it. Its own weights are for research and demonstration only |
 | DLSS and Neural DLSS | The worker program contains NVIDIA code with its own notice, logo and approval duties |
 | Real skin, Fast HDR | Separate finish steps, not part of the upscaler. Can follow |
 | Words per window | The boxes do the same job more directly |
@@ -145,13 +167,14 @@ finished file. HDR sources are turned into normal colours first, and the result 
   accepted before the install. The app must stay free.
 - **LTX-2.5 models** (LTX-2.x Community License): shown and accepted before the first download, with the points that touch the
   person: free below $10 million yearly revenue, say that results are AI-made, no pictures of real people without their consent.
-- **MiniMax H3 and TaoMate-RefVSR** (prepared, not used by any render yet), see below.
+- **MiniMax H3 and TaoMate-RefVSR**: asked before the first TaoMate render, see below.
 
-No model is part of the setup program. WanGP downloads the LTX-2.5 models, about 43 GB, only after both yeses (WanGP and LTX).
+No model is part of the setup program. WanGP downloads the LTX-2.5 models, about 43 GB, only after both yeses (WanGP and LTX),
+and those of TaoMate, about 42 GB, only after the answer for MiniMax H3.
 
 ### MiniMax H3 and TaoMate
 
-What the two licences ask for, and what has to be true before a TaoMate render may ship:
+What the two licences ask for, and how the app does it:
 
 - **The MiniMax H3 Community License** (2026-08-02, a copy is in `licenses/`) is written for everywhere but the US, the EU, the UK
   and South Korea, also for the results. The app offers H3 in the US for personal, non-commercial use only. Commercial use there,
@@ -161,11 +184,16 @@ What the two licences ask for, and what has to be true before a TaoMate render m
 - **TaoMate-RefVSR's files** by TaoLiveAIGC are for academic research and demonstration, not for commercial use, everywhere.
 - **Where the models come from:** WanGP downloads its converted copies from `DeepBeepMeep/MiniMax-H3` on Hugging Face, TaoMate's
   two files too. They are never part of this repository, a release or the setup program.
-- Done: the text, the dialog (`kind: 'h3'`), the setting and the links. Nothing opens the dialog yet.
-- Open, with the render: main refuses to start a TaoMate render or download without a current `h3Licence`; "MiniMax H3" beside
-  the results; the README, `THIRD_PARTY_NOTICES.md`, About and the wiki, with example pictures labelled as made by AI with
-  MiniMax H3; a way to report forbidden use (section V.5); the row in the table above.
-- H3 comes without a safety filter for local use. If a later version requires one, it has to be kept before the app moves to that
+- **The answer comes first:** Start opens the dialog (`kind: 'h3'`), and main refuses a TaoMate render, and with it the download, without a
+  current `h3Licence`. The LTX licence is not needed for it.
+- **The name:** "MiniMax H3" stands where TaoMate is chosen, beside every result it made, in the note inside the file, in About, the README,
+  the notices and the wiki. Example pictures have to be labelled as made by AI with MiniMax H3.
+- **Safeguards and reports** (section V.5 asks for reasonable safeguards, looked at again from time to time, a way to report forbidden use,
+  and that reports are acted on). What the app does: the question before the first render, with the rules on consent, deception and
+  saying that it is AI; the note in every file and beside the results; a link to the repository's issues beside the results, in About, the
+  README and the notices. The maintainer of the repository reads those reports and acts on them, and looks at this list again with every
+  release that changes TaoMate. There is no filter for content: H3 has none for local use.
+- If a later version of H3 requires a safety filter, it has to be kept before the app moves to that
   version.
 
 ## Rules for the build

@@ -14,12 +14,12 @@ from pathlib import Path
 import numpy as np
 
 from . import media
-from .errors import Stopped, UserError, sentence
-from .refine import areas, faithful, recipes, shots
-from .wangp import computer_memory
+from .errors import CardFull, Stopped, UserError, sentence
+from .refine import areas, faithful, recipes, shots, taomate
+from .wangp import card_memory, computer_memory
 from .work import digest
 
-MODES = ("upscale", "objects", "hdr")
+MODES = ("upscale", "objects", "hdr", "taomate")
 SPEEDS = ("fast", "full")
 HOW = ("one", "apart")
 RECIPE = 2  # goes up when the same settings give another picture: parts kept from before are then not used
@@ -57,7 +57,22 @@ def read_spec(spec):
             raise UserError(f"Box {number} has no place on the picture. Remove it and draw it again.")
     return {"source": os.path.abspath(source), "mode": spec["mode"], "speed": spec["speed"], "size": spec["size"], "how": spec["how"],
             "cuts": [int(cut) for cut in spec.get("cuts") or [0]], "skipped": {int(cut) for cut in spec.get("skipped") or []},
-            "output": output, "boxes": boxes, "faithful": bool(spec.get("faithful")) and spec["mode"] != "hdr"}
+            "output": output, "boxes": [] if spec["mode"] == "taomate" else boxes, "faithful": bool(spec.get("faithful")) and spec["mode"] not in ("hdr", "taomate"),
+            "taomate": read_taomate(spec.get("taomate")) if spec["mode"] == "taomate" else None}
+
+
+def read_taomate(given):
+    """What the person gave TaoMate: {"photos": [{"photo", "text", "shot"}], "text", "repaint"}"""
+    try:
+        photos = [{"photo": str(item["photo"]), "text": str(item.get("text") or "")[:300], "shot": None if item.get("shot") is None else int(item["shot"])}
+                  for item in given["photos"]]
+        repaint = min(max(float(given["repaint"]), taomate.REPAINT[0]), taomate.REPAINT[1])
+        text = str(given.get("text") or "")[:2000]
+    except (KeyError, TypeError, ValueError, AttributeError):
+        raise UserError("The photos for TaoMate are not complete. Remove them and add them again.") from None
+    if len(photos) > taomate.MAX_PHOTOS:
+        raise UserError(f"TaoMate takes {taomate.MAX_PHOTOS} photos at most. Remove one first.")
+    return {"photos": photos, "text": text, "repaint": round(repaint, 2)}
 
 
 def boxes_of_shots(boxes, all_shots):
@@ -186,6 +201,24 @@ def plain_status(text, update=None):
     return text
 
 
+# TaoMate's own steps, how far each one is, from where to where, and what the person reads.
+TAOMATE_STEPS = (("preparing source", 0.0, 0.0, "Reading the clip"), ("vae encoding", 0.0, 0.1, "Reading the clip"),
+                 ("encoding source audio", 0.1, 0.12, "Reading the clip"),
+                 ("encoding reference", 0.12, 0.14, "Looking at the photos"), ("encoding text", 0.14, 0.18, "Reading the words"),
+                 ("upscaling video latents", 0.18, 0.22, "Enlarging the draft"), ("taomate-refvsr", 0.22, 0.8, "Redrawing"),
+                 ("decoding", 0.8, 0.8, "Turning it into pictures"), ("vae decoding", 0.8, 1.0, "Turning it into pictures"))
+
+
+def taomate_step(phase, done, total):
+    """-> (how much of a piece is done, words), or None for a step that is not known."""
+    low = str(phase or "").lower()
+    for name, start, end, said in TAOMATE_STEPS:
+        if low.startswith(name):
+            share = min(max(done or 0, 0) / total, 1) if total else 0
+            return start + (end - start) * share, f"{said} {done}/{total}" if said == "Redrawing" and done and total else said
+    return None
+
+
 # ---- the render ----
 
 class Job:
@@ -261,7 +294,7 @@ class Job:
     # ---- the parts that need the model ----
 
     def _render(self, settings, how, frames, second_pass=None):
-        """One WanGP job with its progress shown. -> the file it made. second_pass: its windows, when there is one."""
+        """One job of LTX in WanGP with its progress shown. -> the file it made. second_pass: its windows, when there is one."""
         windows = recipes.passes(frames)
         best, window, second = 0.0, 0, False
 
@@ -282,17 +315,17 @@ class Job:
             best = max(best, (number - 1 + share_of_render(percent, second_pass, second)) / count)
             self.progress.at(best, making=percent >= 20, **({"download": None} if percent > 22 else {}))
 
-        def on_download(report):
-            if not report or not report.get("filename"):
-                self.progress.change(now=True, download=None)
-                return
-            total = report.get("total")
-            self.progress.change(detail="Downloading a model", download={
-                "name": report["filename"], "done": int(report.get("completed") or 0), "total": int(total) if total else None,
-                "speed": int(report.get("speed") or 0)})
-
         self.check()
-        return self.wangp.render(settings, how, on_status, on_download, self.stop_asked.is_set)
+        return self.wangp.render(settings, how, on_status, self._on_download, self.stop_asked.is_set)
+
+    def _on_download(self, report):
+        if not report or not report.get("filename"):
+            self.progress.change(now=True, download=None)
+            return
+        total = report.get("total")
+        self.progress.change(detail="Downloading a model", download={
+            "name": report["filename"], "done": int(report.get("completed") or 0), "total": int(total) if total else None,
+            "speed": int(report.get("speed") or 0)})
 
     def _room_key(self, identity):
         facts = [RECIPE, "hdr" if self.spec["mode"] == "hdr" else "room", identity, self.spec["size"]]
@@ -311,13 +344,15 @@ class Job:
         """How long a part takes, in rough units: windows x steps, plus reading and writing."""
         if kind == "box":
             return clip.frames * 9.0
+        if kind == "taomate":
+            return clip.frames * 20.0
         width, height = recipes.render_size(clip.width, clip.height, self.spec["size"])
         rest = 14.0 if self.spec["mode"] == "hdr" else 6.0  # HDR makes a draft first
         steps = 8 if self.spec["mode"] != "hdr" and self.spec["speed"] == "full" else 3
         return clip.frames * (rest + steps * recipes.windows_of(width, height))
 
     def _plan(self, clip, identity, boxes):
-        """What a shot needs: [(kind, key, box or None)]"""
+        """What a shot needs: [(kind, key, what it is about)]. That is the box of a box, and photos and words for TaoMate."""
         steps = [] if self.spec["mode"] == "objects" else [("whole", self._room_key(identity), None)]
         return steps + [("box", self._box_key(identity, box), box) for box in boxes]
 
@@ -327,16 +362,18 @@ class Job:
         room, refined = None, []
         for kind, key, box in plan:
             self.check()
-            name = box["name"] if box else "The whole picture in HDR" if self.spec["mode"] == "hdr" else "The whole picture"
+            name = (box["name"] if kind == "box" else "The whole picture with TaoMate" if kind == "taomate"
+                    else "The whole picture in HDR" if self.spec["mode"] == "hdr" else "The whole picture")
             self.number += 1
             kept = self.work.part(key, suffix)
             if kept.is_file():
                 self.progress.change(kept=self.progress.view["kept"] + 1)
             else:
                 self.progress.step(self._weight(kind, clip), stage=name, detail="Getting ready", part={"n": self.number, "of": self.parts})
-                made = self._box(clip, key, box, still) if box else self._room(clip, key, still)
+                made = (self._box(clip, key, box, still) if kind == "box" else self._taomate(clip, key, box) if kind == "taomate"
+                        else self._room(clip, key, still))
                 self.work.keep(made, key)
-            if box:
+            if kind == "box":
                 refined.append((box, kept))
             else:
                 room = kept
@@ -357,6 +394,81 @@ class Job:
         picture = str(self._temp(f"{key}.png")) if still else None
         made = self._render(settings, {**how, "still": picture}, clip.frames, recipes.windows_of(width, height) if hdr else None)
         return self._picture_of(made, picture) if still else made
+
+    # ---- TaoMate ----
+
+    @property
+    def _drawn_by(self):
+        return "MiniMax H3 with TaoMate-RefVSR" if self.spec["mode"] == "taomate" else "LTX-2.5"
+
+    def _taomate_plan(self, clip, identity, source, start, end, starts):
+        """What a shot needs: its photos and words are those of this shot."""
+        given = self.spec["taomate"]
+        photos, prints = taomate.photos_for(given["photos"], start, starts), []
+        for photo in photos:
+            try:
+                prints.append(digest(Path(photo["photo"]).read_bytes().hex()))
+            except OSError:
+                raise UserError(f"A photo for TaoMate is not there any more{' (' + photo['text'] + ')' if photo['text'] else ''}. Remove it and add it again.") from None
+        words = taomate.words([photo["text"] for photo in photos], given["text"])
+        key = "taomate_" + digest(taomate.RECIPE, identity, self.spec["size"], given["repaint"], words, prints)
+        return [("taomate", key, {"photos": photos, "words": words, "repaint": given["repaint"], "from": (source, start, end)})]
+
+    def _taomate(self, clip, key, asked):
+        """One shot, drawn as a whole. When it does not fit on the card it is drawn once more in four parts of the picture."""
+        scale, inside, size = taomate.sizes(clip.width, clip.height, self.spec["size"])
+        self.progress.change(detail="Reading the clip")
+        file = self._with_sound(clip, key, *asked["from"])
+        lift = self._light_of(clip)
+        pictures = [media.save_image(media.read_image(photo["photo"]), str(self._temp(f"{key}_{number}.png"))) for number, photo in enumerate(asked["photos"], 1)]
+        pieces, drawing = taomate.pieces(clip.frames), False
+        memory = card_memory()
+        ways = ("2x2",) if memory and memory < taomate.SMALL_CARD else ("Off", "2x2")
+
+        def tell(phase, done, total, piece):
+            nonlocal drawing
+            drawing = True
+            step = taomate_step(phase, done, total)
+            if step:
+                self.progress.at((piece - 1 + step[0]) / pieces, making=True, detail=step[1], download=None)
+
+        def on_status(text, update):
+            """Loading and saving. While it draws, `tell` knows more."""
+            said = plain_status(text, update)
+            if said and not drawing:
+                self.progress.change(detail=said)
+
+        for way in ways:
+            self.check()
+            how = {"kind": "taomate", "part": taomate.part_for(clip.frames), "inside": inside, "size": size, "scale": scale, "lift": lift, "tiling": way,
+                   "words": asked["words"], "repaint": asked["repaint"], "tell": tell}
+            try:
+                return self.wangp.render(taomate.settings(file, scale, asked["words"], asked["repaint"], pictures, way), how, on_status,
+                                         self._on_download, self.stop_asked.is_set)
+            except CardFull:
+                if way == ways[-1]:
+                    raise
+                print("[engine] TaoMate: not enough graphics memory, once more in four parts of the picture")
+                drawing = False
+                self.progress.change(detail="Not enough graphics memory: once more in smaller parts")
+                self.wangp.release()
+
+    def _with_sound(self, clip, key, source, start, end):
+        """The shot with its own sound: TaoMate listens to it. Its colour note stays, or WanGP would read other
+        colours. Not when it is handed over at another speed (see shots.model_fps)."""
+        if not source.audio or media.rate(clip.fps) != media.rate(source.fps):
+            return clip.path
+        return media.seal(clip.path, self._temp(f"{key}_sound.mp4"), source.path, clip.fps, media.WRITTEN, sound_from=source.start + start / source.fps,
+                          seconds=(end - start) / source.fps, drawn_by=self._drawn_by)
+
+    def _light_of(self, clip):
+        """How dark the clip is, from some of its frames."""
+        step, seen = max(clip.frames // 24, 1), []
+        for index, frame in enumerate(media.frames_of(clip)):
+            self.check()
+            if index % step == 0:
+                seen.append(frame[::4, ::4].copy())
+        return taomate.lift_for(np.stack(seen)) if seen else 1.0
 
     def _box(self, clip, key, box, still):
         cut = str(self._temp(f"{key}_cut.mp4"))
@@ -436,6 +548,8 @@ class Job:
         hdr = spec["mode"] == "hdr"
         if hdr and media.probe(spec["source"]).hdr:
             raise UserError("This video is already HDR.")
+        if spec["mode"] == "taomate" and media.probe(spec["source"]).hdr:
+            raise UserError("TaoMate works on normal videos, and this one is HDR. Choose Upscale.")
         _, source = work.cuts(spec["source"], self.check)
         total = source.frames
         if hdr and total < shots.MIN_SHOT:
@@ -462,7 +576,8 @@ class Job:
             files[index] = work.path("shots", f"{digest(RECIPE, *identity, whole)}.mp4")
             frames = max(end - start, shots.MIN_SHOT) if whole else shots.padded(end - start)
             clips[index] = media.Clip(str(files[index]), source.width, source.height, frames, shots.model_fps(source.fps), tags=source.tags)
-            plans[index] = self._plan(clips[index], identity, boxes.get(index, []))
+            plans[index] = (self._taomate_plan(clips[index], identity, source, start, end, {first for first, _ in all_shots}) if spec["mode"] == "taomate"
+                            else self._plan(clips[index], identity, boxes.get(index, [])))
         self._budget(plans, clips, source, 0 if whole and spec["mode"] != "objects" and not boxes else total)
         needed = [index for index in chosen if any(not work.part(key).is_file() for _, key, _ in plans[index]) or spec["mode"] == "objects" or spec["faithful"]
                   or spec["how"] == "apart" and index == chosen[0]]
@@ -492,7 +607,8 @@ class Job:
                 self.progress.step((end - start) * 0.3, stage="Saving the shots", detail="")
                 single = self._joined(source, [(start, end, finished[index])], self._temp(f"apart{index}.mp4"))
                 made.append(media.seal(single, self._free(folder, f"{name}_shot{index + 1:02d}"), source.path, source.fps, source.tags,
-                                       source.audio, sound_from=source.start + start / source.fps, seconds=(end - start) / source.fps, tell=self._tell))
+                                       source.audio, sound_from=source.start + start / source.fps, seconds=(end - start) / source.fps, tell=self._tell,
+                                       drawn_by=self._drawn_by))
                 if before is None:
                     before = self._before(source, start, end, files[index])
                     spots = [recipes.spots(source.width, source.height, end - start, box) for box in boxes.get(index, [])]
@@ -515,7 +631,7 @@ class Job:
             parts = [(start, end, finished.get(index)) for index, (start, end) in enumerate(all_shots)]
             final = self._joined(source, parts, self._temp("joined.mp4"))
         saved = media.seal(final, self._free(folder, name), source.path, source.fps, None if hdr else source.tags, source.audio,
-                           source.start, made_at=made_at, tell=self._tell)
+                           source.start, made_at=made_at, tell=self._tell, drawn_by=self._drawn_by)
         return self._result([saved], spec["source"], spots)
 
     def _tell(self, text):
@@ -528,7 +644,7 @@ class Job:
         weight = source.frames * 0.3 + joined * 0.3
         for index, plan in plans.items():
             weight += sum(self._weight(kind, clips[index]) for kind, key, _ in plan if not self.work.part(key).is_file())
-            weight += self._last_step(clips[index]) if self.spec["faithful"] or any(box for _, _, box in plan) else 0
+            weight += self._last_step(clips[index]) if self.spec["faithful"] or any(kind == "box" for kind, _, _ in plan) else 0
         self.progress.total = weight
         self.all_there = all(self.work.part(key).is_file() for plan in plans.values() for _, key, _ in plan)
 
@@ -565,6 +681,8 @@ class Job:
         spec = self.spec
         if spec["mode"] == "hdr":
             raise UserError("HDR works on videos only.")
+        if spec["mode"] == "taomate":
+            raise UserError("TaoMate works on videos only.")
         self.progress.change(state="running", stage="Looking at the picture")
         picture = self.picture = media.read_image(spec["source"])
         height, width = picture.shape[:2]
@@ -607,7 +725,7 @@ class Job:
     def _name(self):
         stem = os.path.splitext(os.path.basename(self.spec["source"]))[0]
         stem = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", stem).strip(" .")[:80] or "video"
-        end = {"upscale": self.spec["size"], "objects": "objects", "hdr": f"{self.spec['size']}_hdr"}[self.spec["mode"]]
+        end = {"upscale": self.spec["size"], "objects": "objects", "hdr": f"{self.spec['size']}_hdr", "taomate": f"{self.spec['size']}_taomate"}[self.spec["mode"]]
         return f"{stem}_{end}"
 
     @staticmethod

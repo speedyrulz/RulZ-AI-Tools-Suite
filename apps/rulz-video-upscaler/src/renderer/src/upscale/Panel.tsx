@@ -1,18 +1,19 @@
 // The right column: what to do with the open file, and at its foot the Start button or the running render.
-import { FileVideo, Files, ImageUpscale, SquareDashed, SunMedium } from 'lucide-react'
-import { HDR_LONGEST, madeSize, SIZES, type Shot } from '@shared/geometry'
+import { FileVideo, Files, ImageUpscale, SquareDashed, SunMedium, UserRoundSearch } from 'lucide-react'
+import { HDR_LONGEST, SIZES, type Shot } from '@shared/geometry'
 import type { AppState, How, Mode, OpenSource, Project, SizeId, Speed } from '@shared/types'
 import { sizeText } from '../lib/format'
-import { hdrProblem, smallerNote, usesBoxes, usesFaithful, usesShots, usesSize, usesSpeed } from '../lib/jobtext'
+import { hdrProblem, sizeMade, smallerNote, taomateProblem, usesBoxes, usesFaithful, usesShots, usesSize, usesSpeed } from '../lib/jobtext'
 import type { State, Store } from '../store'
 import { Options, Switch } from '../ui/parts'
 import { Boxes } from './Boxes'
 import { StartArea } from './StartArea'
+import { Taomate } from './Taomate'
 
 export function Panel(props: { store: Store; s: State; app: AppState; source: OpenSource; project: Project; shots: Shot[] }): React.JSX.Element {
   const { store, s, app, source, project, shots } = props
   const { info } = source
-  const made = (size: SizeId): string => sizeText(madeSize(info.width, info.height, size))
+  const made = (size: SizeId): string => sizeText(sizeMade(info, project.mode, size))
   const several = shots.length > 1 && usesShots(project.mode)
   const smaller = smallerNote(info, project)
   return (
@@ -25,7 +26,8 @@ export function Panel(props: { store: Store; s: State; app: AppState; source: Op
             options={[
               { value: 'upscale', title: 'Upscale', icon: ImageUpscale, text: 'Everything bigger and sharper.' },
               { value: 'objects', title: 'Refine objects', icon: SquareDashed, text: 'Redraws only what is in your boxes.' },
-              { value: 'hdr', title: 'HDR', icon: SunMedium, badge: 'Experimental', text: 'Turns a normal video into HDR10.', off: hdrProblem(info) }
+              { value: 'hdr', title: 'HDR', icon: SunMedium, badge: 'Experimental', text: 'Turns a normal video into HDR10.', off: hdrProblem(info) },
+              { value: 'taomate', title: 'TaoMate', icon: UserRoundSearch, badge: 'Experimental', text: 'Takes real detail from photos of the person. Drawn by MiniMax H3.', off: taomateProblem(info) }
             ]}
           />
         </section>
@@ -81,10 +83,12 @@ export function Panel(props: { store: Store; s: State; app: AppState; source: Op
         )}
         {usesBoxes(project.mode) ? (
           <Boxes store={store} source={source} project={project} shots={shots} boxId={s.boxId} adding={s.adding} />
+        ) : project.mode === 'taomate' ? (
+          <Taomate store={store} project={project} shots={shots} />
         ) : (
           <section className="vu-section" aria-labelledby="vu-boxes-h">
             <h2 id="vu-boxes-h">Boxes and shots</h2>
-            <p className="vu-hint">HDR always turns the whole video into one file, up to {HDR_LONGEST} frames. Your boxes and the shots you left out come back with the other two choices.</p>
+            <p className="vu-hint">HDR always turns the whole video into one file, up to {HDR_LONGEST} frames. Your boxes come back with Upscale and Refine objects, and the shots you left out with every choice but HDR.</p>
           </section>
         )}
       </div>

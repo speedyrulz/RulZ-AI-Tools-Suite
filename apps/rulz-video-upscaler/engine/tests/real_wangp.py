@@ -28,7 +28,7 @@ import torch  # noqa: E402
 from pictures import make_video, number_of, scene  # noqa: E402
 from upscaler import media, wangp  # noqa: E402
 from upscaler.job import Job  # noqa: E402
-from upscaler.refine import ltx_tiled, recipes  # noqa: E402
+from upscaler.refine import ltx_tiled, recipes, taomate  # noqa: E402
 from upscaler.work import Work  # noqa: E402
 
 
@@ -116,6 +116,11 @@ def without_the_model(link):
             return lambda *args, **kwargs: 0
 
     def load_models(model_type, *args, **kwargs):
+        if model_type == taomate.MODEL:
+            loads.append(1)
+            if "load" in failing:
+                raise failing["load"]
+            return SimpleNamespace(_interrupt=False, device="cpu", vae=SimpleNamespace(encode_condition=encode)), SimpleNamespace(release=lambda: None, unload_all=lambda: None)
         model, network = LTX2.__new__(LTX2), Network()
         model.__dict__.update(model=network, model_def=wgp.get_model_def(model_type), _interrupt=False, spatial_upsampler=object(), vae=None,
                               get_trans_lora=lambda: (network, None))
@@ -135,6 +140,54 @@ def without_the_model(link):
     wgp.check_loras_exist = loras_exist
 
 
+# ---- TaoMate: its model is replaced too, everything around it is WanGP's ----
+
+pieces, tries, loads, encoded = [], [], [], []
+failing = {}  # what goes wrong, and how often it is asked for
+
+
+def encode(video, device=None, seed=0):
+    """In place of the video encoder: every frame stays a picture."""
+    encoded.append(whole(video).clone())
+    return encoded[-1]
+
+
+def taomate_draws(pipe, video, waveform, rate, **asked):
+    """In place of refvsr.upscale_video: the same calls inside, and a piece that starts from finished frames keeps them."""
+    from models.minimax_h3 import refvsr
+    frames, height, width = video.shape[1:]
+    target = (height * asked["scale"], width * asked["scale"])
+    asked["set_progress_status"]("Preparing Source Video")
+    tries.append(asked["tiled"])
+    if "card full" in asked["prompt"] and not asked["tiled"]:
+        raise torch.OutOfMemoryError("Allocation on device")
+    made = refvsr.restore(pipe, whole(video)[None], None, target=target, visible=target, seed=asked["seed"])
+    for step in range(3):
+        if pipe._interrupt:
+            return None
+        time.sleep(0.05)
+        asked["callback"](step - 1, None, step == 0, override_num_inference_steps=2)
+    asked["set_progress_status"]("Decoding Restored Video")
+    pieces.append({"frames": frames, "size": (width, height), "photos": [image.size for image in asked["images"]], "words": asked["prompt"],
+                   "tiled": asked["tiled"], "strength": asked["strength"], "sound": waveform is not None, "how": dict(ltx_tiled.own_job)})
+    return made[0]
+
+
+def without_taomates_model(link):
+    from contextlib import nullcontext
+    from models.minimax_h3 import refvsr, refvsr_bridge
+    from postprocessing.h3_face_refiner import runtime
+
+    def restore(pipe, latent, audio, *, target, visible, seed):
+        return refvsr._resize(pipe, None, latent, target)
+
+    def resize(pipe, model, latent, target):
+        return torch.stack([torch.nn.functional.interpolate(latent[:, :, index], size=target, mode="nearest") for index in range(latent.shape[2])], 2)
+    refvsr.restore, refvsr._resize, refvsr.upscale_video = restore, resize, taomate_draws
+    runtime.turbo_lora = lambda *args, **kwargs: nullcontext()
+    refvsr_bridge.TaoMateRefVSR.download = lambda self, *args, **kwargs: True
+
+
 class Bench:
     def __init__(self, folder, link, work):
         self.folder, self.link, self.work = folder, link, work
@@ -146,12 +199,16 @@ class Bench:
 
     def run(self, source, stop=False, **facts):
         calls.clear()
+        pieces.clear()
+        tries.clear()
+        loads.clear()
+        encoded.clear()
         events = []
         job = Job({"source": source, "mode": "upscale", "speed": "fast", "size": "fullhd", "how": "one", "cuts": [0], "skipped": [],
                    "output": str(self.folder / "results"), "boxes": [], **facts}, self.work, self.link, events.append)
         if stop:
             def later():
-                while not calls:
+                while not calls and not (events and events[-1]["detail"].startswith("Redrawing")):
                     time.sleep(0.02)
                 job.stop()
             threading.Thread(target=later, daemon=True).start()
@@ -234,7 +291,97 @@ def stop(bench):
     bench.exact(bench.video("stopped", (45,), fps=30))  # and it works again after that
 
 
-JOBS = {job.__name__: job for job in (one_shot, two_k_with_a_box, other_speeds, shots, upright, a_picture, two_windows, hdr, stop)}
+GIVEN = {"photos": [], "text": "", "repaint": 0.65}
+
+
+def with_taomate(bench):
+    """The clip is laid at a third of the finished size, one photo is turned by its EXIF note, and the shot stays in one piece."""
+    from PIL import Image
+    photo = bench.folder / "clips" / "turned.jpg"
+    photo.parent.mkdir(parents=True, exist_ok=True)
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    Image.fromarray(scene(5, 1, 300, 200)).save(photo, exif=exif)
+    made = bench.exact(bench.video("one", (45,), fps=30), mode="taomate", taomate={**GIVEN, "photos": [{"photo": str(photo), "text": "Ana", "shot": None}]})
+    assert (made.width, made.height) == (1920, 1080) and not calls and len(pieces) == 1
+    piece = pieces[0]
+    assert piece["frames"] == 45 and piece["size"] == (640, 360) and piece["photos"] == [(200, 300)] and piece["strength"] == 0.65 and not piece["tiled"]
+    assert piece["words"].startswith("The video shows Ana, exactly as in <Picture 1>. Crisp") and piece["sound"]
+    assert bench.link.held and not bench.link._ltx_held
+    bench.exact(bench.video("one", (45,), fps=30), speed="full")  # and LTX gets the card back
+    assert calls and not bench.link._taomate_held
+
+
+def with_taomate_shots(bench):
+    bench.exact(bench.video("shots", (30, 45, 20), fps=25), mode="taomate", taomate=GIVEN, cuts=[0, 30, 75], skipped=[30])
+    assert len(pieces) == 2
+
+
+def with_taomate_whole(bench):
+    """A shot of a large clip stays in one piece, where WanGP itself would cut it after 218 frames."""
+    bench.exact(bench.video("large", (240,), fps=24, width=1280, height=640), mode="taomate", taomate=GIVEN)
+    assert [piece["frames"] for piece in pieces] == [240]
+
+
+def with_taomate_long(bench):
+    """Longer than it takes at once: the second piece starts from the finished frames of the first."""
+    sizes, taomate.SIZES["fullhd"] = taomate.SIZES["fullhd"], (640, 360)
+    try:
+        bench.exact(bench.video("longer", (420,), fps=30, width=320, height=180), mode="taomate", taomate=GIVEN)
+    finally:
+        taomate.SIZES["fullhd"] = sizes
+    assert len(pieces) == 2 and pieces[0]["frames"] + pieces[1]["frames"] == 420 + taomate.MEET, [piece["frames"] for piece in pieces]
+    handed = [int(video.shape[2]) for video in encoded if video.shape[3] == 360]
+    assert handed == [taomate.MEET], f"the second piece did not start from finished frames: {handed}"
+
+
+def with_taomate_card_full(bench):
+    bench.exact(bench.video("one", (45,), fps=30), mode="taomate", taomate={**GIVEN, "text": "card full"})
+    assert tries == [False, True]
+
+
+def with_taomate_colours(bench):
+    """A clip that says BT.709 keeps its colours, with its sound (which TaoMate hears) and without."""
+    plain = Path(bench.video("one", (45,), fps=30))
+    marked = media.seal(plain, plain.with_name("marked.mp4"), plain, 30, (1, 1, 1))
+    before = np.mean([frame.reshape(-1, 3).mean(0) for frame in media.frames_of(media.probe(marked))], axis=0)
+    made = bench.exact(marked, mode="taomate", taomate=GIVEN)
+    after = np.mean([frame.reshape(-1, 3).mean(0) for frame in media.frames_of(made)], axis=0)
+    assert pieces[0]["sound"] and np.abs(after - before).max() < 1.5, (before, after)
+
+
+def with_taomate_errors(bench):
+    """Loading and saving are tried once, not five times, and the person reads what was wrong."""
+    source = bench.video("errors", (45,), fps=30)
+    bench.link.release()
+    failing["load"] = OSError("The paging file is too small for this operation to complete. (os error 1455)")
+    try:
+        end = bench.run(source, mode="taomate", taomate=GIVEN)
+    finally:
+        failing.clear()
+    assert end["state"] == "error" and "ran out of memory (RAM)" in end["error"] and len(loads) == 1, (end["error"], loads)
+    from shared.utils import audio_video
+    append = audio_video._append_video_chunk
+
+    def full(*args, **kwargs):
+        raise OSError("No space left on device")
+    audio_video._append_video_chunk = full
+    try:
+        end = bench.run(source, mode="taomate", taomate=GIVEN)
+    finally:
+        audio_video._append_video_chunk = append
+    assert end["state"] == "error" and "could not be saved" in end["error"] and len(tries) == 1, (end["error"], tries)
+    bench.exact(source, mode="taomate", taomate=GIVEN)
+
+
+def with_taomate_stopped(bench):
+    source = bench.video("stopped", (45,), fps=30)
+    assert bench.run(source, stop=True, mode="taomate", taomate=GIVEN)["state"] == "stopped"
+    bench.exact(source, mode="taomate", taomate=GIVEN)
+
+
+JOBS = {job.__name__: job for job in (one_shot, two_k_with_a_box, other_speeds, shots, upright, a_picture, two_windows, hdr, stop, with_taomate, with_taomate_shots,
+                                       with_taomate_whole, with_taomate_long, with_taomate_card_full, with_taomate_colours, with_taomate_errors, with_taomate_stopped)}
 
 
 def main():
@@ -250,9 +397,13 @@ def main():
     media.use_wangp(asked.wangp)
     link = wangp.Wangp(asked.wangp, folder / "config", folder / "models", folder / "loras", [], work.path("wangp"))
     without_the_model(link)
-    missing, only_hdr = link.missing_models()
+    missing, only_hdr, for_taomate = link.missing_models()
     failed = [] if len(missing) > 5 and [name for name, size in only_hdr] == [os.path.basename(link.wgp.get_model_def(recipes.MODEL)["ltx2_lora_hdr"])] else ["missing_models"]
     print(f"{len(missing)} model files would be downloaded, and for HDR {only_hdr}")
+    print(f"For TaoMate: {for_taomate}")
+    if not {"taomate_refvsr_1550_adapter_bf16.safetensors", "taomate_refvsr_1550_upsampler_bf16.safetensors"} <= {name for name, size in for_taomate or []}:
+        failed.append("missing_models of TaoMate")
+    without_taomates_model(link)
     bench = Bench(folder, link, work)
     for name in asked.jobs or JOBS:
         began = time.monotonic()

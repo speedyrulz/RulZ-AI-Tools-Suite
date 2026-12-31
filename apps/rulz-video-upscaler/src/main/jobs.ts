@@ -3,7 +3,7 @@
 import { promises as fs } from 'node:fs'
 import { basename } from 'node:path'
 import { cleanCuts, HDR_LONGEST } from '@shared/geometry'
-import type { Download, Job, JobState, Project, SourceInfo } from '@shared/types'
+import { H3_LICENCE, type Download, type Job, type JobState, type Project, type SourceInfo } from '@shared/types'
 import type { EngineControl } from './engine/control'
 import { explainExit } from './engine/failure'
 import type { EngineExit, EngineHost } from './engine/host'
@@ -58,11 +58,14 @@ export function startCommand(info: SourceInfo, project: Project, output: string,
     speed: project.speed,
     size: project.size,
     how: project.how,
-    faithful: project.faithful && project.mode !== 'hdr',
+    faithful: project.faithful && project.mode !== 'hdr' && project.mode !== 'taomate',
     cuts,
     skipped: project.skipped.filter((s) => cuts.includes(s)),
     output,
-    boxes: project.mode === 'hdr' ? [] : project.boxes.map((b) => ({ ...b, photo: b.photo ? photoPath(b.photo.id) : null }))
+    ...(project.mode === 'taomate'
+      ? { taomate: { text: project.taomate.text, repaint: project.taomate.repaint, photos: project.taomate.photos.map((p) => ({ photo: photoPath(p.photo.id), text: p.text, shot: p.shot })) } }
+      : {}),
+    boxes: project.mode === 'hdr' || project.mode === 'taomate' ? [] : project.boxes.map((b) => ({ ...b, photo: b.photo ? photoPath(b.photo.id) : null }))
   }
 }
 
@@ -108,13 +111,18 @@ export class Jobs {
     if (this.work) throw new UserError('A render is running already. Wait until it is finished, or stop it.')
     const { info, project, looking } = this.d.sources.mustBeOpen()
     this.d.engine.mustBeReady()
-    if (!this.d.settings.get().licences.ltx) throw new UserError('The first render downloads the LTX models, about 43 GB. Read and agree to their license on the Engine page, then press Start again.')
+    const { licences, h3Licence } = this.d.settings.get()
+    if (project.mode === 'taomate') {
+      if (h3Licence?.version !== H3_LICENCE) throw new UserError('TaoMate draws with MiniMax H3. Read its license and say which case is yours first: press Start with TaoMate chosen.')
+    } else if (!licences.ltx) throw new UserError('The first render downloads the LTX models, about 43 GB. Read and agree to their license on the Engine page, then press Start again.')
     if (looking) throw new UserError('The app is still looking for the cuts in this video. Start again when they are found.')
     const cuts = cleanCuts(project.cuts ?? [0], info.frames)
     if (project.mode === 'objects' && project.boxes.length === 0) throw new UserError('Refine objects needs at least one box. Draw a box around what should become sharper, then start again.')
     if (project.mode === 'hdr' && info.kind === 'image') throw new UserError('HDR works with videos only. Choose Upscale for a picture.')
     if (project.mode === 'hdr' && info.hdr) throw new UserError('This video is HDR already. Choose Upscale.')
     if (project.mode === 'hdr' && info.frames > HDR_LONGEST) throw new UserError(`HDR takes videos of up to ${HDR_LONGEST} frames, and this one has ${info.frames}. Shorten it in another program first.`)
+    if (project.mode === 'taomate' && info.kind === 'image') throw new UserError('TaoMate works with videos only. Choose Upscale for a picture.')
+    if (project.mode === 'taomate' && info.hdr) throw new UserError('TaoMate works on normal videos, and this one is HDR. Choose Upscale.')
     if (project.mode !== 'hdr' && cuts.every((c) => project.skipped.includes(c))) throw new UserError('Every shot is left out, so there is nothing to render. Switch at least one shot on.')
 
     let finish: () => void = () => undefined
@@ -223,7 +231,7 @@ export class Jobs {
           width: isNumber(given.width) ? given.width : 0,
           height: isNumber(given.height) ? given.height : 0,
           hdr: given.hdr === true,
-          faithful: project.faithful || project.mode === 'hdr',
+          faithful: project.faithful || project.mode === 'hdr' || project.mode === 'taomate',
           fps: kind === 'video' ? info.fps : null,
           created: Date.now(),
           seconds: Math.round(now.elapsed ?? 0),

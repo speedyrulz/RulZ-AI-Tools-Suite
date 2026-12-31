@@ -33,7 +33,14 @@ function hdrRest(missing: EngineState['hdrMissing']): string {
   return missing ? `, except one for HDR${bytes === null ? '' : ` (${bytesText(bytes)})`}. The first HDR render downloads it` : '. The first HDR render may download one more'
 }
 
-export function modelsSentence(engine: Pick<EngineState, 'models' | 'modelsMissing' | 'hdrMissing'>): Sentence {
+function taomateRest({ taomateMissing: missing, taomateFits }: Pick<EngineState, 'taomateMissing' | 'taomateFits'>): string {
+  if (taomateFits === false) return ' This WanGP has no TaoMate that fits this app.'
+  if (missing?.length === 0) return ''
+  const bytes = missing ? missingBytes(missing) : null
+  return missing ? ` TaoMate needs ${bytes === null ? 'more' : `${bytesText(bytes)} more`}, which its first render downloads.` : ' The first TaoMate render may download about 42 GB more.'
+}
+
+export function modelsSentence(engine: Pick<EngineState, 'models' | 'modelsMissing' | 'hdrMissing' | 'taomateMissing' | 'taomateFits'>): Sentence {
   switch (engine.models) {
     case 'checking':
       return { tone: 'wait', text: 'Looking for the models. The first time this takes a minute or two.' }
@@ -45,7 +52,7 @@ export function modelsSentence(engine: Pick<EngineState, 'models' | 'modelsMissi
       return { tone: 'warn', text: `${what}${size}. They are downloaded when you start your first render.` }
     }
     case 'ready':
-      return { tone: 'ok', text: `All models are on this PC${hdrRest(engine.hdrMissing)}.` }
+      return { tone: 'ok', text: `${engine.taomateMissing?.length === 0 ? 'All' : 'The LTX'} models are on this PC${hdrRest(engine.hdrMissing)}.${taomateRest(engine)}` }
     default:
       return { tone: 'wait', text: 'Not looked for yet. The first render downloads what is missing.' }
   }

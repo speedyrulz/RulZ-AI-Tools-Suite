@@ -1,9 +1,9 @@
-// Undo and redo for what can be changed by hand: the boxes and the shots.
+// Undo and redo for what can be changed by hand: the boxes, the shots and what TaoMate is told.
 import type { Project } from '@shared/types'
 
-export type Snapshot = Pick<Project, 'cuts' | 'skipped' | 'boxes'>
+export type Snapshot = Pick<Project, 'cuts' | 'skipped' | 'boxes' | 'taomate'>
 
-export const snapshotOf = (p: Project): Snapshot => ({ cuts: p.cuts, skipped: p.skipped, boxes: p.boxes })
+export const snapshotOf = (p: Project): Snapshot => ({ cuts: p.cuts, skipped: p.skipped, boxes: p.boxes, taomate: p.taomate })
 
 const LIMIT = 100
 /** Changes of one kind that come one after the other within this time are one step, such as typing or moving a slider. */

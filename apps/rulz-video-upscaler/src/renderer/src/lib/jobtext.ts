@@ -1,16 +1,16 @@
 // What a render will do and what it is doing, in words.
-import { HDR_LONGEST, madeSize, MIN_SHOT, shotOfBox } from '@shared/geometry'
+import { HDR_LONGEST, madeSize, MIN_SHOT, shotOfBox, taomateSize } from '@shared/geometry'
 import type { AppState, EngineState, Job, MissingModel, Mode, Project, SourceInfo } from '@shared/types'
 import { bytesText, countText, leftText, lengthText, sizeText, stem } from './format'
 import { includedShots, shotList } from './shots'
 
-export const MODE_NAMES: Record<Mode, string> = { upscale: 'Upscale', objects: 'Refine objects', hdr: 'HDR' }
+export const MODE_NAMES: Record<Mode, string> = { upscale: 'Upscale', objects: 'Refine objects', hdr: 'HDR', taomate: 'TaoMate' }
 
 /** Which choices count for a way of working. The others are hidden, as they would change nothing. */
 export const usesSize = (mode: Mode): boolean => mode !== 'objects'
 export const usesSpeed = (mode: Mode): boolean => mode === 'upscale'
-export const usesFaithful = (mode: Mode): boolean => mode !== 'hdr'
-export const usesBoxes = (mode: Mode): boolean => mode !== 'hdr'
+export const usesFaithful = (mode: Mode): boolean => mode === 'upscale' || mode === 'objects'
+export const usesBoxes = (mode: Mode): boolean => mode === 'upscale' || mode === 'objects'
 /** HDR takes the whole video and makes one file of it. */
 export const usesShots = (mode: Mode): boolean => mode !== 'hdr'
 
@@ -21,8 +21,19 @@ export function hdrProblem(info: Pick<SourceInfo, 'kind' | 'hdr'>): string | nul
   return null
 }
 
+/** Why TaoMate cannot be chosen for this file, or null. */
+export function taomateProblem(info: Pick<SourceInfo, 'kind' | 'hdr'>): string | null {
+  if (info.kind === 'image') return 'TaoMate is for videos only.'
+  if (info.hdr) return 'TaoMate does not take HDR videos.'
+  return null
+}
+
+/** The size a way of working makes of this file. */
+export const sizeMade = (info: Pick<SourceInfo, 'width' | 'height'>, mode: Mode, size: Project['size']): { width: number; height: number } =>
+  mode === 'taomate' ? taomateSize(info.width, info.height, size) : madeSize(info.width, info.height, size)
+
 export const resultSize = (info: SourceInfo, project: Pick<Project, 'mode' | 'size'>): { width: number; height: number } =>
-  usesSize(project.mode) ? madeSize(info.width, info.height, project.size) : { width: info.width, height: info.height }
+  usesSize(project.mode) ? sizeMade(info, project.mode, project.size) : { width: info.width, height: info.height }
 
 /** What to know when the result has clearly fewer pixels than the file, or null. */
 export function smallerNote(info: SourceInfo, project: Pick<Project, 'mode' | 'size'>): string | null {
@@ -38,12 +49,22 @@ export function boxesToDo(info: SourceInfo, project: Project): number {
   return project.boxes.filter((b) => !project.skipped.includes(shots[shotOfBox(b, shots)]?.start ?? -1)).length
 }
 
+/** The photos TaoMate will get. As in the engine, one whose shot is gone counts for every shot. */
+function photosToUse(info: SourceInfo, project: Project): number {
+  const starts = shotList(project, info).map((s) => s.start)
+  return project.taomate.photos.filter((p) => p.shot === null || !starts.includes(p.shot) || !project.skipped.includes(p.shot)).length
+}
+
 /** "2 shots, 1 box, 1920 x 1088" */
 export function summary(info: SourceInfo, project: Project): string {
   if (!usesShots(project.mode)) return `The whole video, ${sizeText(resultSize(info, project))}`
   const boxes = boxesToDo(info, project)
   const parts = [info.kind === 'image' ? '1 picture' : countText(includedShots(project, info).length, 'shot')]
-  parts.push(boxes === 0 ? 'no boxes' : countText(boxes, 'box', 'boxes'))
+  if (usesBoxes(project.mode)) parts.push(boxes === 0 ? 'no boxes' : countText(boxes, 'box', 'boxes'))
+  if (project.mode === 'taomate') {
+    const photos = photosToUse(info, project)
+    parts.push(photos === 0 ? 'no photos' : countText(photos, 'photo'))
+  }
   parts.push(sizeText(resultSize(info, project)))
   return parts.join(', ')
 }
@@ -59,6 +80,7 @@ export function startCheck(app: Pick<AppState, 'engine' | 'source' | 'job'>, pro
   if (app.engine.status === 'installing') return no('The engine is being installed. You can start when it is finished.', 'engine')
   if (app.engine.status === 'missing') return no('The engine is not set up yet.', 'engine')
   if (app.engine.status === 'broken') return no('The engine cannot be used right now.', 'engine')
+  if (project.mode === 'taomate' && app.engine.taomateFits === false) return no('This WanGP has no TaoMate that fits this app. Let the app install its own on the Engine page, or choose Upscale.', 'engine')
   if (isActive(app.job)) return no('Another render is running. Wait for it to finish, or stop it.')
   if (app.source.looking) return no('The app is still looking for the cuts. This takes a moment.')
   if (usesShots(project.mode) && includedShots(project, app.source.info).length === 0) return no('Every shot is left out. Tick at least one of the shots under the picture.')
@@ -68,6 +90,10 @@ export function startCheck(app: Pick<AppState, 'engine' | 'source' | 'job'>, pro
     const { frames, fps } = app.source.info
     if (frames < MIN_SHOT) return no(`HDR needs a video of at least ${MIN_SHOT} frames.`)
     if (frames > HDR_LONGEST) return no(`HDR takes videos of up to ${HDR_LONGEST} frames, ${lengthText(HDR_LONGEST / fps)} for this one. Shorten it in another program first.`)
+  }
+  if (project.mode === 'taomate') {
+    const problem = taomateProblem(app.source.info)
+    if (problem) return no(`${problem} Choose Upscale.`)
   }
   if (project.mode === 'objects' && boxesToDo(app.source.info, project) === 0) {
     return project.boxes.length === 0 ? no('Add a box first. Only what is inside a box is changed.', 'box') : no('All boxes are in shots that are left out. Tick one of those shots, or add a box.', 'box')
@@ -82,7 +108,12 @@ export function missingBytes(models: readonly MissingModel[]): number | null {
 }
 
 /** What pressing Start downloads first, or null. */
-export function downloadNote(engine: Pick<EngineState, 'models' | 'modelsMissing' | 'hdrMissing'>, mode: Mode): string | null {
+export function downloadNote(engine: Pick<EngineState, 'models' | 'modelsMissing' | 'hdrMissing' | 'taomateMissing'>, mode: Mode): string | null {
+  if (mode === 'taomate') {
+    if (engine.taomateMissing === null) return 'The first render with TaoMate downloads its models, about 42 GB, unless they are on this PC already.'
+    const bytes = missingBytes(engine.taomateMissing)
+    return engine.taomateMissing.length === 0 ? null : `The models for TaoMate are downloaded first${bytes === null ? '' : `: ${bytesText(bytes)}`}, only this one time.`
+  }
   const forHdr = mode === 'hdr' ? (engine.hdrMissing ?? []) : []
   if (engine.models === 'ready' && forHdr.length > 0) {
     const bytes = missingBytes(forHdr)

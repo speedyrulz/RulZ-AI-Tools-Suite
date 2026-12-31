@@ -255,6 +255,22 @@ describe('a render', () => {
     expect(a.used.filter(([what]) => what === 'keepAwake').at(-1)).toEqual(['keepAwake', 'render false'])
   })
 
+  it('with TaoMate needs an answer to the license of MiniMax H3, and not that of the other models', async () => {
+    const a = await startApp({ settings: { licences: { ltx: null, wangp: '2.0' } } })
+    await opened(a)
+    await a.call('checkModels')
+    await a.call('saveProject', { ...source(a).project, mode: 'taomate' })
+    expect((await a.call('start')).message).toMatch(/Read its license/)
+    expect(a.state().job).toBeNull()
+    await a.call('agreeH3', 'outside')
+    expect((await a.call('start')).ok).toBe(true)
+    await over(a)
+    expect(a.state().results[0]).toMatchObject({ mode: 'taomate', faithful: true })
+    expect(a.state().engine).toMatchObject({ models: 'partial', taomateMissing: [] })
+    await a.call('saveProject', { ...source(a).project, mode: 'upscale' })
+    expect((await a.call('start')).message).toMatch(/43 GB/)
+  })
+
   it('needs an engine that is set up', async () => {
     const bare = await startApp({ bare: true, deps: { devPython: 'python' } })
     expect(bare.state().engine.status).toBe('missing')
@@ -491,7 +507,7 @@ describe('the engine page', () => {
     await until(() => a.state().engine.models === 'checking')
     expect((await a.call('checkModels')).message).toMatch(/busy/)
     expect((await looking).ok).toBe(true)
-    expect(a.state().engine).toMatchObject({ models: 'partial', busy: null, held: true, modelsMissing: [{ name: 'a.safetensors', bytes: 5 }, { name: 'b.safetensors', bytes: null }], hdrMissing: [{ name: 'h.safetensors', bytes: 3 }] })
+    expect(a.state().engine).toMatchObject({ models: 'partial', busy: null, held: true, modelsMissing: [{ name: 'a.safetensors', bytes: 5 }, { name: 'b.safetensors', bytes: null }], hdrMissing: [{ name: 'h.safetensors', bytes: 3 }], taomateMissing: [{ name: 't.safetensors', bytes: 4 }] })
     expect((await a.call('releaseMemory')).ok).toBe(true)
     expect(a.state().engine.held).toBe(false)
     await a.call('measureParts')
@@ -609,7 +625,7 @@ describe('calls', () => {
 
   it('open only known links', async () => {
     const a = await startApp()
-    for (const link of ['ltx-licence', 'wangp-licence', 'wangp', 'morpho', 'driver', 'vcredist', 'wiki', 'ltx', 'h3-licence', 'h3-permission']) expect((await a.call('openLink', link)).ok, link).toBe(true)
+    for (const link of ['ltx-licence', 'wangp-licence', 'wangp', 'morpho', 'driver', 'vcredist', 'wiki', 'ltx', 'h3-licence', 'h3-permission', 'h3-report', 'taomate']) expect((await a.call('openLink', link)).ok, link).toBe(true)
     expect(a.used.every(([what, url]) => what === 'openLink' && String(url).startsWith('https://'))).toBe(true)
   })
 

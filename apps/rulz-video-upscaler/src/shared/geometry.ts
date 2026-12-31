@@ -65,6 +65,16 @@ export function madeSize(clipW: number, clipH: number, size: SizeId): { width: n
   return { width: pyRound((clipW * scale) / 64) * 64, height: pyRound((clipH * scale) / 64) * 64 }
 }
 
+const TAOMATE_SIZES: Record<SizeId, number> = { fullhd: 1920 * 1080, '2k': 2048 * 1152 }
+
+/** The size TaoMate makes (engine/upscaler/refine/taomate.py). It enlarges 2, 3 or 4 times, and the clip is laid at the size that fits that. */
+export function taomateSize(clipW: number, clipH: number, size: SizeId): { width: number; height: number; scale: number } {
+  const grow = Math.sqrt(TAOMATE_SIZES[size] / Math.max(clipW * clipH, 1))
+  const scale = Math.min(4, Math.max(2, Math.ceil(grow - 0.15)))
+  const inside = (side: number): number => Math.max(pyRound((side * grow) / scale / 2) * 2, 64)
+  return { width: inside(clipW) * scale, height: inside(clipH) * scale, scale }
+}
+
 /** Sorted first frames, starting with 0, none closer than MIN_SHOT to the next or to the end. */
 export function cleanCuts(cuts: readonly number[], frames: number): number[] {
   const kept = [0]
@@ -101,8 +111,8 @@ export function frameIn(from: Times, to: Times, frame: number): number {
   return clip(there, 0, Math.max(to.frames - 1, 0))
 }
 
-/** The same cuts and boxes by another clock: every one stays at the picture it was made on, and in its shot. */
-export function retime<T extends Pick<Project, 'cuts' | 'skipped' | 'boxes'>>(project: T, from: Times, to: Times): T {
+/** The same cuts, boxes and photos by another clock: every one stays at the picture it was made on, and in its shot. */
+export function retime<T extends Pick<Project, 'cuts' | 'skipped' | 'boxes'> & Partial<Pick<Project, 'taomate'>>>(project: T, from: Times, to: Times): T {
   if (sameClock(from, to)) return project
   const rate = to.fps / from.fps
   const cutIn = (cut: number): number =>
@@ -118,7 +128,8 @@ export function retime<T extends Pick<Project, 'cuts' | 'skipped' | 'boxes'>>(pr
     ...project,
     cuts,
     skipped: project.skipped.map(cutIn).filter((s) => !!cuts?.includes(s)),
-    boxes: project.boxes.map((b) => ({ ...b, keys: Object.fromEntries(keyFrames(b).map((f) => [String(keyIn(f)), b.keys[String(f)] as [number, number]])) }))
+    boxes: project.boxes.map((b) => ({ ...b, keys: Object.fromEntries(keyFrames(b).map((f) => [String(keyIn(f)), b.keys[String(f)] as [number, number]])) })),
+    ...(project.taomate && { taomate: { ...project.taomate, photos: project.taomate.photos.map((p) => ({ ...p, shot: p.shot === null ? null : cutIn(p.shot) })) } })
   }
 }
 

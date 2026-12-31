@@ -7,7 +7,7 @@ family.
 **What to expect:** it was tested with real renders on one clip and one card, an RTX 4060 Ti with 16 GB. Scenery and things that
 move slowly came out a little crisper than with plain enlarging. The gain is modest, and the real Full HD version of that clip still
 looked clearly better. Small faces that move fast gained nothing: the model redraws them wrong, so the app keeps your clip there and
-they are only enlarged. HDR, 2K and still pictures were not tried on a card yet.
+they are only enlarged. HDR, 2K, still pictures and TaoMate were not tried on a card yet.
 
 **[Download](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/releases)** (or install it from the [RulZ AI Tools Suite](https://github.com/speedyrulz/RulZ-AI-Tools-Suite) launcher, under **Video**) · **[Wiki](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Video-Upscaler)**
 
@@ -27,7 +27,7 @@ model.</sub>
 - **Plenty of main memory.** About 45 GB were in use on the test PC during a render. PCs with 32 GB or less were not tried: expect
   them to be slow at best.
 - **About 55 GB of free disk space:** about 10 GB for WanGP, the program that does the rendering, and its Python, and about
-  43 GB for the models. Finished parts and results come on top.
+  43 GB for the models. TaoMate needs about 42 GB more for its own. Finished parts and results come on top.
 - **Microsoft's Visual C++ runtime.** Most PCs have it. The app checks for it and has a link to it.
 - **An internet connection for the setup.** After that the app works without one.
 
@@ -66,12 +66,14 @@ You can also name one more folder with models. The app only reads it.
 
 ## What it does
 
-### Three things to choose from
+### Four things to choose from
 
 - **Upscale:** the whole picture is redrawn with finer detail, and boxes get extra care.
 - **Refine objects:** only what is inside your boxes is redrawn. The rest of the picture and its size stay as they are.
 - **HDR (experimental):** turns a normal video into HDR10. It always takes the whole video, 17 to 2993 frames, and makes one
   file of it: boxes, shots and the choice between Fast and Full do not count here.
+- **TaoMate (experimental):** redraws a video with real detail taken from photos of the people in it. It draws with **MiniMax H3**
+  and has [rules of its own](#taomate).
 
 ### Size and speed
 
@@ -105,6 +107,32 @@ it switched off in these cases:
 - **Your clip is large but soft**, such as an old tape saved as 1080p. More of the model's detail stays then.
 
 It is on again for the next clip, and it does not count for HDR.
+
+### TaoMate
+
+TaoMate-RefVSR by TaoLiveAIGC runs on **MiniMax H3**, a video model by MiniMax. You give it up to 6 sharp photos of the people and
+things in the video, and it copies their real detail: skin, hair, fabric, lettering.
+
+- **Photos:** say in a few words who or what is on each one, such as "the woman in the red coat". A photo can count for every shot
+  or for one. Use only photos of people who agreed. It also works without any.
+- **What happens in the video:** one sentence of your own helps, but is not needed.
+- **How much it redraws:** more gives more new detail, and can change a face more.
+- The light and the colors always come from your clip, and a dark clip is brightened for the model and darkened again after it.
+- A 16:9 clip becomes 1920 x 1080 or 2048 x 1152. Boxes, Fast and Full and "Stay true to the clip" do not count here.
+- A shot of up to 362 frames is drawn in one piece, a longer one in pieces that go on from each other. When it does not fit on the
+  card, the app tries once more in smaller parts of the picture.
+- Videos only, and none that are HDR.
+
+**Who may use it:** the license of MiniMax H3 is written for everywhere but the US, the EU, the UK and South Korea, also for what you
+make with it. In the US you can use it here for personal, non-commercial purposes only. For anything commercial there, and for any use
+in the EU, the UK and South Korea, you need [permission from MiniMax](https://platform.minimax.io/h3-license) first. TaoMate's own files
+are for academic research and demonstration only, not for commercial use, wherever you are. The app asks which case is yours before the
+first render. Say clearly that your results were made with AI when you show them in public, and do not use them to improve other AI
+models. Forbidden use can be reported on the
+[issues page](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/issues).
+
+The first TaoMate render downloads its models, about 42 GB. It needs none of the LTX models. It has not been tried with a real render on
+a card yet, so how good, how fast and how hungry for memory it is, is not known.
 
 ### Boxes
 
@@ -208,11 +236,12 @@ In the comparison:
 - A very long shot can be too much for the graphics memory. Cut it in two.
 - Small faces that move fast do not get better, see [Stay true to the clip](#stay-true-to-the-clip).
 
+- TaoMate is experimental and for videos only.
+
 Some parts of the original program were left out on purpose:
 
 | Left out | Why |
 | --- | --- |
-| The TaoMate engine for shots with a lot of movement | It runs on MiniMax H3, whose license excludes the US, the EU, the UK and South Korea, also for what you make with it. Its own files are for research and demonstration only |
 | DLSS and Neural DLSS | Their helper program contains code by NVIDIA with its own notice, logo and approval rules |
 | Real skin and Fast HDR | They are separate finishing steps, not part of the upscaler. They can follow later |
 | Words for each part of the picture grid | Boxes do the same job more directly |
@@ -230,6 +259,10 @@ This is a summary, not legal advice. The license texts are what counts.
   [LTX-2.x Community License](https://github.com/Lightricks/LTX-2/blob/main/LICENSE-2_x). They are free for people and
   for companies with less than $10 million yearly revenue. Say that your results are made with AI, and make no pictures of
   real people without their consent. The models are not part of this app either: WanGP downloads them to your PC.
+- **MiniMax H3**, which TaoMate draws with, has the
+  [MiniMax H3 Community License](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE), and TaoMate's own files add that they
+  are for academic research and demonstration only. See [TaoMate](#taomate) for who may use them. A copy of the license, with its list of
+  forbidden uses, is in [licenses/MiniMax-H3-LICENSE.txt](licenses/MiniMax-H3-LICENSE.txt) and is installed with the app.
 
 ## Credits
 
@@ -238,7 +271,9 @@ This is a summary, not legal advice. The license texts are what counts.
   run without a web page. Crisálida Pictures did not make this app and does not endorse it.
 - The rendering is done by [WanGP](https://github.com/deepbeepmeep/Wan2GP) by DeepBeepMeep, who did not make this app and
   does not endorse it.
-- The models are [LTX-2.5](https://huggingface.co/Lightricks/LTX-2.5) by Lightricks.
+- The models are [LTX-2.5](https://huggingface.co/Lightricks/LTX-2.5) by Lightricks and, for TaoMate only,
+  [MiniMax H3](https://huggingface.co/MiniMaxAI/MiniMax-H3) by MiniMax with
+  [TaoMate-RefVSR](https://huggingface.co/TaoLiveAIGC/TaoMate-RefVSR) by TaoLiveAIGC.
 
 The full notices are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), which is installed with the app.
 

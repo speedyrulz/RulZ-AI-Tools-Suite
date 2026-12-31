@@ -1,7 +1,7 @@
 // The window's state: main's last state, the window's own copy of the open project, and what is only on the screen (page, chosen
 // box, open dialog, messages). Main stays the owner of everything that is kept.
 import { centreAt, clockOf, keyFrames, MAX_BOXES, retime, sameClock, shotOfBox, type Shot } from '@shared/geometry'
-import { LICENCES, type Answer, type Api, type AppState, type Box, type FolderKind, type H3Basis, type LinkId, type Photo, type Project, type SettingsPatch } from '@shared/types'
+import { H3_LICENCE, LICENCES, MAX_TAOMATE_PHOTOS, type Answer, type Api, type AppState, type Box, type FolderKind, type H3Basis, type LinkId, type Photo, type Project, type SettingsPatch, type Taomate, type TaomatePhoto } from '@shared/types'
 import { addBox, boxesIn, boxOf, copyBox, dropKey, patchBox, placeBox, removeBox, setMoves } from './lib/boxes'
 import { History, snapshotOf, type Snapshot } from './lib/history'
 import { isActive, startCheck, usesBoxes } from './lib/jobtext'
@@ -486,11 +486,55 @@ export class Store {
     return this.takePhoto(id, () => this.api.dropPhoto(file))
   }
 
-  private async takePhoto(id: string, ask: () => Promise<Answer<Photo | null>>): Promise<void> {
+  private takePhoto(id: string, ask: () => Promise<Answer<Photo | null>>): Promise<void> {
+    return this.withPhoto(ask, (photo) => this.patchBox(id, { photo }))
+  }
+
+  private async withPhoto(ask: () => Promise<Answer<Photo | null>>, use: (photo: Photo) => void): Promise<void> {
     const stamp = this.file?.stamp
     const a = await this.run(ask())
     // Another file can be open by now, and its first box has the same id.
-    if (a.ok && a.value && this.file?.stamp === stamp) this.patchBox(id, { photo: a.value })
+    if (a.ok && a.value && this.file?.stamp === stamp) use(a.value)
+  }
+
+  // ---------- TaoMate ----------
+
+  patchTaomate(patch: Partial<Taomate>, tag: string | null = `taomate:${Object.keys(patch).join()}`): void {
+    const { project } = this.state
+    if (project) this.edit({ ...project, taomate: { ...project.taomate, ...patch } }, tag)
+  }
+
+  private get taomatePhotos(): TaomatePhoto[] {
+    return this.state.project?.taomate.photos ?? []
+  }
+
+  pickTaomatePhoto(): Promise<void> {
+    return this.withPhoto(() => this.api.pickPhoto(), (photo) => this.addTaomatePhoto(photo))
+  }
+
+  dropTaomatePhoto(file: File): Promise<void> {
+    return this.withPhoto(() => this.api.dropPhoto(file), (photo) => this.addTaomatePhoto(photo))
+  }
+
+  /** Another photo in the place of one, which keeps its words and its shot. */
+  replaceTaomatePhoto(id: string, file: File): Promise<void> {
+    return this.withPhoto(() => this.api.dropPhoto(file), (photo) => this.patchTaomate({ photos: this.taomatePhotos.map((p) => (p.id === id ? { ...p, photo } : p)) }, null))
+  }
+
+  private addTaomatePhoto(photo: Photo): void {
+    const photos = this.taomatePhotos
+    if (photos.length >= MAX_TAOMATE_PHOTOS) return this.info(`TaoMate takes ${MAX_TAOMATE_PHOTOS} photos at most. Remove one first.`)
+    let number = photos.length + 1
+    while (photos.some((p) => p.id === `t${number}`)) number++
+    this.patchTaomate({ photos: [...photos, { id: `t${number}`, photo, text: '', shot: null }] }, null)
+  }
+
+  patchTaomatePhoto(id: string, patch: Partial<Pick<TaomatePhoto, 'text' | 'shot'>>): void {
+    this.patchTaomate({ photos: this.taomatePhotos.map((p) => (p.id === id ? { ...p, ...patch } : p)) }, `taomate:${Object.keys(patch).join()}:${id}`)
+  }
+
+  removeTaomatePhoto(id: string): void {
+    this.patchTaomate({ photos: this.taomatePhotos.filter((p) => p.id !== id) }, null)
   }
 
   // ---------- rendering ----------
@@ -501,7 +545,9 @@ export class Store {
     if (starting) return
     const check = startCheck(app, project)
     if (!check.ok) return this.info(check.reason)
-    if (!agreed && app.settings.licences.ltx !== LICENCES.ltx) return this.set({ dialog: { kind: 'license', which: 'ltx', busy: false } })
+    if (project?.mode === 'taomate') {
+      if (!agreed && app.settings.h3Licence?.version !== H3_LICENCE) return this.set({ dialog: { kind: 'h3', busy: false } })
+    } else if (!agreed && app.settings.licences.ltx !== LICENCES.ltx) return this.set({ dialog: { kind: 'license', which: 'ltx', busy: false } })
     this.player.pause()
     this.set({ starting: true, closedJob: app.job?.id ?? null })
     await this.saver.flush()
@@ -558,6 +604,7 @@ export class Store {
     this.set({ dialog: { kind: 'h3', busy: true } })
     const a = await this.run(this.api.agreeH3(basis))
     this.set({ dialog: a.ok ? null : { kind: 'h3', busy: false } })
+    if (a.ok && this.state.project?.mode === 'taomate') await this.start(true)
   }
 
   // ---------- keys ----------

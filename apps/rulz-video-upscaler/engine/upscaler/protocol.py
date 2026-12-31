@@ -112,9 +112,10 @@ class Service:
 
     def models(self, command):
         self.wangp.load()
-        missing, only_hdr = self.wangp.missing_models()
-        named = [[{"name": name, "bytes": size} for name, size in some] for some in (missing, only_hdr)]
-        return {"state": "ready" if not missing else "partial" if len(missing) <= 2 else "missing", "missing": named[0], "hdr": named[1]}
+        missing, *others = self.wangp.missing_models()
+        named = [None if some is None else [{"name": name, "bytes": size} for name, size in some] for some in (missing, *others)]
+        return {"state": "ready" if not missing else "partial" if len(missing) <= 2 else "missing", "missing": named[0], "hdr": named[1],
+                "taomate": named[2]}
 
     def running(self):
         return self.job is not None and not self.job.over.is_set()

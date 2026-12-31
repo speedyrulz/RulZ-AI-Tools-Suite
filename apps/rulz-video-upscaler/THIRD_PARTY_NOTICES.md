@@ -355,3 +355,22 @@ which do not replace the text:
 - Say that what you make is made with AI.
 - Do not make pictures of real people without their consent.
 - Do not use the models in a product that competes with Lightricks' own.
+
+### MiniMax H3 and TaoMate-RefVSR
+
+Used only when you choose TaoMate. [MiniMax H3](https://huggingface.co/MiniMaxAI/MiniMax-H3) by MiniMax draws the picture, and
+[TaoMate-RefVSR](https://huggingface.co/TaoLiveAIGC/TaoMate-RefVSR) by TaoLiveAIGC is the add-on that takes detail from photos. WanGP
+downloads both from [its own converted copy on Hugging Face](https://huggingface.co/DeepBeepMeep/MiniMax-H3), together with a text encoder
+made from Qwen3-VL.
+
+> MiniMax H3 is licensed under the MiniMax H3 Community License Agreement, Copyright © 2026 MiniMax. All Rights Reserved.
+
+The full text is in `licenses/MiniMax-H3-LICENSE.txt`, which is installed with the app. Some points that touch you, which do not replace
+the text:
+
+- It is written for everywhere but the US, the EU, the UK and South Korea, also for the results. In the US this app offers it for personal,
+  non-commercial use only. For anything else in these places you need permission from MiniMax.
+- TaoMate-RefVSR's files are for academic research and demonstration only, not for commercial use.
+- Say that what you make is made with AI, and follow the list of forbidden uses in Exhibit A.
+- Do not use the results to improve other AI models.
+- Report forbidden use on the [issues page](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/issues).

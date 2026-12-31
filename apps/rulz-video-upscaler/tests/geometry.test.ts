@@ -1,14 +1,15 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { areaBox, centreAt, cleanCuts, frameIn, HDR_LONGEST, madeSize, renderSize, retime, shotOfBox, shotsOf } from '@shared/geometry'
-import type { Box, SizeId } from '@shared/types'
+import { areaBox, centreAt, cleanCuts, frameIn, HDR_LONGEST, madeSize, renderSize, retime, shotOfBox, shotsOf, taomateSize } from '@shared/geometry'
+import { MAX_TAOMATE_PHOTOS, NO_TAOMATE, type Box, type SizeId } from '@shared/types'
 
 // The same answers check the engine (engine/tests/test_geometry.py): the window has to show what a render will do.
 interface Known {
   areaBox: { w: number; h: number; cx: number; cy: number; size: number; box: [number, number, number, number] }[]
   renderSize: { w: number; h: number; size: SizeId; made: [number, number] }[]
   madeSize: { w: number; h: number; size: SizeId; made: [number, number] }[]
+  taomateSize: { w: number; h: number; size: SizeId; scale: number; made: [number, number] }[]
   cleanCuts: { cuts: number[]; frames: number; kept: number[] }[]
   centreAt: { keys: Record<string, [number, number]>; moves: boolean; frame: number; shot: [number, number]; centre: [number, number] }[]
 }
@@ -43,6 +44,15 @@ describe('the arithmetic the window shares with the engine', () => {
   })
 })
 
+describe('the size TaoMate makes', () => {
+  it.each(known.taomateSize)('$w x $h at $size', ({ w, h, size, scale, made }) => {
+    expect(taomateSize(w, h, size)).toEqual({ width: made[0], height: made[1], scale })
+  })
+  it('takes as many photos as the engine', () => {
+    expect(readFileSync(join(__dirname, '..', 'engine', 'upscaler', 'refine', 'taomate.py'), 'utf8')).toContain(`\nMAX_PHOTOS = ${MAX_TAOMATE_PHOTOS}\n`)
+  })
+})
+
 describe('frames by another clock', () => {
   const box = (keys: Box['keys']): Box => ({ id: 'b1', name: '', text: '', photo: null, size: 0.2, trust: 1, moves: true, keys })
   const told = { frames: 150, fps: 15, start: 0 }
@@ -64,6 +74,10 @@ describe('frames by another clock', () => {
     const moved = retime({ stamp: 'a', cuts: [0, 40, 90], skipped: [40], boxes: [box({ '0': [1, 2], '20': [3, 4] }), box({ '89': [5, 6] })] }, told, counted)
     expect(moved).toMatchObject({ stamp: 'a', cuts: [0, 80, 180], skipped: [80] })
     expect(moved.boxes.map((b) => b.keys)).toEqual([{ '0': [1, 2], '41': [3, 4] }, { '179': [5, 6] }])
+  })
+  it('move the shot of a photo', () => {
+    const photos = [40, null].map((shot, i) => ({ id: `t${i}`, photo: { id: 'a', name: 'a', url: '' }, text: '', shot }))
+    expect(retime({ cuts: [0, 40, 90], skipped: [], boxes: [], taomate: { ...NO_TAOMATE, photos } }, told, counted).taomate.photos.map((p) => p.shot)).toEqual([80, null])
   })
   it('change nothing when the clock is the same, and wait for cuts that are not found yet', () => {
     const project = { cuts: [0, 40], skipped: [], boxes: [] }

@@ -3,7 +3,7 @@ import { act } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AppState } from '@shared/types'
 import type { Store as StoreType } from '@renderer/store'
-import { app, fakeApi, result, settle, type FakeApi } from './make'
+import { app, fakeApi, project, result, settle, source, type FakeApi } from './make'
 import { focused, miniDom, type MiniNode } from './miniDom'
 
 let root: MiniNode
@@ -67,7 +67,7 @@ describe('the license of the models', () => {
 })
 
 describe('the license of MiniMax H3', () => {
-  const agree = (): MiniNode => root.named('I agree')!
+  const agree = (): MiniNode => root.named('I agree, start')!
   it('needs a reason why it covers the person before "I agree"', async () => {
     await open(app())
     await act(async () => store.openDialog({ kind: 'h3', busy: false }))
@@ -76,9 +76,20 @@ describe('the license of MiniMax H3', () => {
     const permission = dialog()!.querySelectorAll('input').find((i) => (i as unknown as { value: string }).value === 'permission')!
     await act(async () => permission.click())
     expect(agree().hasAttribute('disabled')).toBe(false)
-    await press('I agree')
+    await press('I agree, start')
     expect(fake.calls.at(-1)).toEqual(['agreeH3', 'permission'])
     expect(dialog()).toBeNull()
+  })
+  it('comes before the first render with TaoMate, which then goes on by itself', async () => {
+    const first = app({ source: source({ project: project({ mode: 'taomate' }) }) })
+    first.settings.licences.ltx = null // it does not need the other models
+    await open(first)
+    await act(async () => store.start())
+    expect(dialog()!.textContent).toContain('MiniMax H3')
+    expect(fake.names()).not.toContain('start')
+    await act(async () => dialog()!.querySelectorAll('input')[0]!.click())
+    await press('I agree, start')
+    expect(fake.names()).toContain('start')
   })
 })
 
@@ -133,5 +144,5 @@ describe('removing a result', () => {
 it('names the makers of the engine in the credits', async () => {
   await open(app())
   await act(async () => store.openDialog({ kind: 'settings' }))
-  for (const name of ['Morpho', 'crisalida-studio', 'Crisálida Pictures', 'DeepBeepMeep', 'does not endorse', 'LTX-2.5 by Lightricks']) expect(dialog()!.textContent).toContain(name)
+  for (const name of ['Morpho', 'crisalida-studio', 'Crisálida Pictures', 'DeepBeepMeep', 'does not endorse', 'LTX-2.5 by Lightricks', 'TaoMate-RefVSR by TaoLiveAIGC', 'MiniMax H3']) expect(dialog()!.textContent).toContain(name)
 })
