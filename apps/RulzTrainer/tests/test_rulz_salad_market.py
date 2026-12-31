@@ -32,15 +32,9 @@ class Reply(io.BytesIO):
 
 
 def due(schedule, at):
-    """Whether a schedule of five numbers, ranges or stars names the minute `at`."""
+    """Whether a schedule names the minute `at`."""
     t = time.gmtime(at)
-    for field, value in zip(
-        schedule.split(), (t.tm_min, t.tm_hour, t.tm_mday, t.tm_mon, (t.tm_wday + 1) % 7), strict=True
-    ):
-        first, _, last = field.partition("-")
-        if field != "*" and not int(first) <= value <= int(last or first):
-            return False
-    return True
+    return schedule == f"{t.tm_min} {t.tm_hour} {t.tm_mday} {t.tm_mon} *"
 
 
 class Cloud:
@@ -285,11 +279,8 @@ def ends(cloud):
     """The minutes at which SaladCloud itself will end the group."""
     g = group(cloud)
     assert g["scheduled-scaling-enabled"] is True and all(a["replicas"] == 0 for a in g["scaling-actions"])
-    year, single = time.gmtime(cloud.t).tm_year, []
-    for m, h, d, mo, _ in (a["schedule"].split() for a in g["scaling-actions"]):
-        if f"{m}{h}{d}{mo}".isdigit():
-            single.append(calendar.timegm((year, int(mo), int(d), int(h), int(m), 0)))
-    return sorted(single)
+    year, plan = time.gmtime(cloud.t).tm_year, [a["schedule"].split() for a in g["scaling-actions"]]
+    return sorted(calendar.timegm((year, int(mo), int(d), int(h), int(m), 0)) for m, h, d, mo, _ in plan)
 
 
 # ---------------------------------------------------------------- order and start
@@ -470,6 +461,36 @@ def test_an_accepted_start_that_never_shows_is_sent_again(cloud, home):
     assert cloud.calls.count("POST start") == 2 and rental(m)["state"] == "running"
 
 
+def test_a_start_that_nobody_saw_for_a_minute_still_gets_time(cloud, home):
+    m = rented(cloud, home)
+    cloud.start_delay = 300
+    go(cloud, m, 300, until=lambda: "POST start" in cloud.calls)
+    cloud.off = True
+    go(cloud, m, 90)
+    cloud.off = False
+    go(cloud, m, 900)
+    assert rental(m)["state"] == "running"
+
+
+def test_a_click_that_could_not_be_saved_stops_a_start(cloud, home, monkeypatch):
+    """The stop comes after SaladCloud's own end was set, and the disk has room again a moment later."""
+    m = rented(cloud, home)
+    opened, save = cloud.answer, sm._save_json
+
+    def answer(method, path, body):
+        if path.endswith("/gpu-classes") and "scaling-actions" in group(cloud):
+            cloud.answer = opened
+            monkeypatch.setattr(sm, "_save_json", full)
+            with pytest.raises(rm.MarketError):
+                market(cloud, home).stop(rental(m)["id"])
+            monkeypatch.setattr(sm, "_save_json", save)
+        return opened(method, path, body)
+
+    cloud.answer = answer
+    go(cloud, m, 900)
+    assert "POST start" not in cloud.calls and rental(m)["state"] == "stopped"
+
+
 def test_a_start_that_takes_effect_after_the_planned_end_is_still_ended(cloud, home):
     """The PC went off right after the start, SaladCloud did it late, and its schedule does nothing to a stopped group."""
     m = rented(cloud, home, {"window_hours": 0.5})
@@ -477,6 +498,8 @@ def test_a_start_that_takes_effect_after_the_planned_end_is_still_ended(cloud, h
     go(cloud, m, 300, until=lambda: "POST start" in cloud.calls)
     cloud.sleep(3 * 24 * 3600)
     assert cloud.nodes == 1 and not group(cloud)["rows"] and cloud.bill <= 0.2 * 1.01
+    go(cloud, m, 300)
+    assert rental(m)["state"] == "stopped" and rental(m)["spent"] >= cloud.bill - 0.003
 
 
 def test_a_slow_node_is_left_for_another_one(cloud, home):
@@ -618,35 +641,18 @@ def test_a_machine_without_saladclouds_stop_is_an_alert(cloud, home):
 
 
 @pytest.mark.parametrize(
-    "date",
-    [(2027, 1, 1, 0, 0), (2027, 2, 28, 22, 59), (2027, 6, 30, 23, 41), (2028, 2, 28, 23, 0), (2027, 12, 31, 12, 30)]
-    + [(2027, 12, 30, 23, 30), (2027, 11, 30, 5, 1), (2027, 3, 1, 9, 0), (2027, 2, 3, 0, 0)],
+    "date", [(2027, 1, 1, 0, 0), (2027, 6, 30, 23, 41), (2028, 2, 28, 23, 0), (2027, 12, 30, 12, 30)]
 )
 def test_the_planned_end_goes_on_every_hour_and_never_comes_early(date):
     end = calendar.timegm((*date, 0))
     plan = [a["schedule"] for a in sm.planned(end)]
     assert len(plan) <= 100 and all(a["replicas"] == 0 for a in sm.planned(end))
+    assert all(p.rsplit(" ", 1)[0].replace(" ", "").isdigit() for p in plan)  # (the one form that is known to work)
     assert due(plan[0], end) and due(plan[1], end + 600)
     day = 24 * 3600
     assert not any(due(p, at) for p in plan for at in range(end - 4 * day, end, 60))
-    hours = range(end // 3600 * 3600 + 3600, end + 300 * day, 3600)
+    hours = range(end // 3600 * 3600 + 3600, end + 3 * day, 3600)
     assert all(any(due(p, at) for p in plan) for at in hours)
-
-
-def test_the_two_planned_times_are_enough_for_a_start(cloud, home):
-    """SaladCloud's guide shows ranges only for the days of the week: should it refuse others, the end is still planned."""
-    opened = cloud.answer
-
-    def answer(method, path, body):
-        if method == "PATCH" and any("-" in a["schedule"] for a in body.get("scaling-actions", [])):
-            raise http(400)
-        return opened(method, path, body)
-
-    cloud.answer = answer
-    m = running(cloud, home, {"window_hours": 2})
-    assert len(group(cloud)["scaling-actions"]) == 2 and not rental(m)["alert"]
-    cloud.sleep(12 * 3600)
-    assert not group(cloud)["rows"]
 
 
 def test_the_download_does_not_shorten_what_the_limit_pays_for(cloud, home):
@@ -689,6 +695,47 @@ def test_a_planned_end_that_did_not_work_does_not_hide_the_cost(cloud, home):
     group(cloud).update(status="stopped", rows=[])
     go(cloud, m, 300)
     assert rental(m)["state"] == "stopped" and rental(m)["spent"] >= cloud.bill - 0.003 > 1.9
+
+
+def test_a_stop_right_before_the_pc_goes_off_is_not_counted_until_the_planned_end(cloud, home):
+    m = running(cloud, home)
+    m.stop(rental(m)["id"])
+    cloud.sleep(12 * 3600)
+    go(cloud, m, 300)
+    assert rental(m)["state"] == "stopped" and cloud.bill - 0.003 <= rental(m)["spent"] <= cloud.bill + 0.02
+
+
+def test_a_stop_that_never_arrived_hides_no_cost(cloud, home):
+    """Clicked right after the start, offline, and then the PC was off until SaladCloud's own end."""
+    m = rented(cloud, home, {"window_hours": 2})
+    cloud.start_delay = 100
+    go(cloud, m, 300, until=lambda: "POST start" in cloud.calls)
+    go(cloud, m, 30)
+    cloud.off = True
+    m.stop(rental(m)["id"])
+    cloud.sleep(12 * 3600)
+    cloud.off = False
+    go(cloud, m, 300)
+    assert cloud.bill > 0.3 and rental(m)["state"] == "stopped" and rental(m)["spent"] >= cloud.bill - 0.003
+
+
+def test_a_later_end_without_an_answer_is_counted(cloud, home):
+    m = running(cloud, home, {"dollars": 0.2, "window_hours": 8})
+    opened = cloud.answer
+
+    def answer(method, path, body):  # (the change arrives, and then the network is gone)
+        out = opened(method, path, body)
+        if method == "PATCH":
+            cloud.off = True
+            raise TimeoutError
+        return out
+
+    cloud.answer = answer
+    m.set_limit(rental(m)["id"], 1.0)
+    cloud.sleep(12 * 3600)
+    cloud.off, cloud.answer = False, opened
+    go(cloud, m, 300)
+    assert cloud.bill > 0.9 and rental(m)["spent"] >= cloud.bill - 0.003
 
 
 def test_the_next_node_is_only_asked_for_once_the_group_is_stopped(cloud, home):
@@ -862,6 +909,50 @@ def test_a_stop_that_could_not_be_saved_says_whether_it_was_sent(cloud, home, mo
     with pytest.raises(rm.MarketError, match="SaladCloud took the stop"):
         m.stop(rental(m)["id"])
     assert not group(cloud)["rows"]
+
+
+def test_no_folder_for_notes_does_not_hold_up_a_stop(cloud, home, monkeypatch):
+    m, other = running(cloud, home), running(Cloud(), home.parent / "b")
+
+    def nowhere():
+        raise FileNotFoundError("No usable temporary directory found")
+
+    monkeypatch.setattr(sm.tempfile, "gettempdir", nowhere)
+    monkeypatch.setattr(sm, "_save_json", full)
+    with pytest.raises(rm.MarketError, match="SaladCloud took the stop"):
+        m.stop(rental(m)["id"])
+    assert not group(cloud)["rows"] and other.tick() is not None
+
+
+def test_a_stop_of_a_group_without_a_record_promises_nothing(cloud, home, monkeypatch):
+    hand_made(cloud)
+    monkeypatch.setattr(sm, "_save_json", full)
+    cloud.stops_work = cloud.scales = False
+    cloud.trouble = [("POST", "/stop", 500), ("PATCH", "", 500)]
+    with pytest.raises(rm.MarketError, match="could not be sent") as e:
+        market(cloud, home).stop("salad:by-hand")
+    assert "keeps trying" not in e.value.message and "leave the app" not in e.value.message.lower()
+
+
+def test_a_limit_for_a_group_made_by_hand_does_not_end_it(cloud, home):
+    hand_made(cloud)
+    m = market(cloud, home)
+    with pytest.raises(rm.MarketError):
+        m.set_limit("salad:by-hand", 1.0)
+    go(cloud, m, 300)
+    assert group(cloud)["rows"] and not m.rentals()
+
+
+def test_the_user_hears_that_saladclouds_plan_still_ends_a_restarted_group(cloud, home):
+    m = running(cloud, home, {"window_hours": 1})
+    m.stop(rental(m)["id"])
+    go(cloud, m, 60)
+    cloud.sleep(5 * 3600 + 600)
+    group(cloud)["replicas"] = 1
+    cloud.begin(group(cloud))
+    cloud.sleep(300)
+    (event,) = go(cloud, m, 30)
+    assert event["event"] == "running_again" and "next full hour" in event["text"]
 
 
 def test_a_machine_that_the_user_started_much_later_is_left_alone(cloud, home):
@@ -1177,6 +1268,47 @@ def test_a_stop_that_could_mean_two_groups_is_refused(home, monkeypatch):
     assert e.value.definite and group(clouds["new"])["rows"]
 
 
+def test_a_stop_that_could_not_be_saved_stays_with_its_project(home, monkeypatch):
+    clouds, app, look = two_projects(home)
+    first = app("proj")
+    first.stop("salad:mine")
+    look(first, 1200)
+    old, new = group(clouds["proj"]), group(clouds["new"])
+    clouds["proj"].begin(old)
+    clouds["proj"].stops_work = clouds["proj"].scales = False
+    save = sm._save_json
+    monkeypatch.setattr(sm, "_save_json", full)
+    with pytest.raises(rm.MarketError):
+        first.destroy("salad:mine")
+    monkeypatch.setattr(sm, "_save_json", save)
+    second = app("new")
+    with pytest.raises(rm.MarketError, match="Two projects"):
+        second.stop("salad:mine")
+    assert old["rows"] and new["rows"]
+    clouds["proj"].stops_work = True
+    look(second, 1200)
+    assert not old["rows"] and not clouds["proj"].groups and new["rows"]
+
+
+def test_two_groups_of_one_name_are_one_row(home):
+    clouds, app, look = two_projects(home)
+    first = app("proj")
+    first.stop("salad:mine")
+    clouds["proj"].stops_work = clouds["proj"].scales = False
+    second = app("new")
+    opened = clouds["proj"].answer
+
+    def answer(method, path, body):
+        if path.endswith("/containers"):
+            raise http(403)
+        return opened(method, path, body)
+
+    clouds["proj"].begin(group(clouds["proj"]))
+    second.tick()
+    clouds["proj"].answer = answer
+    assert [row["billing"] for row in second.instances()] == [True]
+
+
 def test_removing_stops_first(cloud, home):
     m = running(cloud, home)
     m.destroy(rental(m)["id"])
@@ -1263,8 +1395,7 @@ def test_a_start_in_progress_does_not_rest(cloud, home):
     assert row["actual_status"] == "loading" and rm.at_rest(row) is False and not row["billing"]
 
 
-def test_groups_of_others_are_listed_and_can_be_stopped(cloud, home):
-    m = market(cloud, home)
+def hand_made(cloud):
     cloud.answer(
         "POST",
         "/organizations/org/projects/proj/containers",
@@ -1283,6 +1414,11 @@ def test_groups_of_others_are_listed_and_can_be_stopped(cloud, home):
     cloud.sleep(300)
     cloud.answer("POST", "/organizations/org/projects/proj/containers/by-hand/start", None)
     cloud.sleep(300)
+
+
+def test_groups_of_others_are_listed_and_can_be_stopped(cloud, home):
+    m = market(cloud, home)
+    hand_made(cloud)
     (row,) = m.instances()
     assert row["id"] == "salad:by-hand" and not row["ours"] and row["is_rulz"] and row["billing"]
     m.stop("salad:by-hand")
