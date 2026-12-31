@@ -23,6 +23,7 @@ import { DiffService } from './diffmap/service'
 import { DiffStore } from './diffmap/store'
 import { ExtractService } from './extract/service'
 import { finalNoter } from './finalNote'
+import { detectFreshInstall } from './freshInstall'
 import { ownFoldersOf } from './grid/inputs'
 import { keepAwake } from './keepAwake'
 import { BlindStore } from './grid/blindStore'
@@ -62,6 +63,8 @@ const isDev = !app.isPackaged && !!process.env.ELECTRON_RENDERER_URL
 
 const isPrimaryInstance = app.requestSingleInstanceLock(backgroundLockData())
 if (!isPrimaryInstance) app.quit()
+/** Looked at now, before anything is written to the data folder (see freshInstall.ts). */
+const freshInstall = isPrimaryInstance && detectFreshInstall(app.getPath('userData'))
 
 let mainWindow: BrowserWindow | null = null
 
@@ -489,8 +492,8 @@ function createWindow(): void {
   })
 
   // The page applies this before its first paint; the saved settings take over once they load.
-  const query = { theme }
-  if (isDev) void win.loadURL(`${process.env.ELECTRON_RENDERER_URL}?theme=${theme}`)
+  const query: Record<string, string> = freshInstall ? { theme, fresh: '1' } : { theme }
+  if (isDev) void win.loadURL(`${process.env.ELECTRON_RENDERER_URL}?${new URLSearchParams(query)}`)
   else void win.loadFile(join(__dirname, '../renderer/index.html'), { query })
 }
 

@@ -1230,7 +1230,7 @@ def _read_all(folders: list[tuple[_Folder, list[dict]]], written: dict[str, str]
                 files.update((g.source, g.path) for g in r.groups)
                 out.append((row, r))
             if found.photos % LOT == 0 or found.photos == total:
-                progress(found.photos, total, f"Reading names… {found.photos:,} of {total:,} photos")
+                progress(found.photos, total, f"Reading names… {found.photos:,} of {total:,} photo{'' if total == 1 else 's'}")
     if not found.skipped[NO_NAME]:
         del found.skipped[NO_NAME]
     found.sources.update(source for source, _ in files)

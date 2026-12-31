@@ -167,12 +167,43 @@ function GridResults() {
       <Card
         title={job.templateName}
         description={`${formatDate(job.createdAt)}, ${seedText(job.request)}, ${gridDimsText(job.request)} = ${job.cells.length} cells${loraFilesNote(job.request)}`}
-        actions={
-          <div className="flex flex-wrap items-center justify-end gap-2">
-            <StatusChip tone={st.tone} label={st.label} busy={st.busy} />
-            <span className="text-xs text-faint tabular-nums">
-              {done} / {job.cells.length} images
-            </span>
+      >
+        {/* A row of their own: beside the title they wrapped, and squeezed it. */}
+        <div className="mb-4 flex flex-wrap items-center gap-2">
+          <StatusChip tone={st.tone} label={st.label} busy={st.busy} />
+          <span className="text-xs text-faint tabular-nums">
+            {done} / {job.cells.length} images
+          </span>
+          <Button
+            size="sm"
+            disabled={saving || done === 0 || noSave !== null}
+            title={noSave ?? undefined}
+            onClick={() => {
+              setSaving(true)
+              void saveGridImage(job, page).finally(() => setSaving(false))
+            }}
+          >
+            {saving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
+            Save grid image
+          </Button>
+          <BlindPick key={job.id} job={job} />
+          <Button size="sm" onClick={() => void call('grid:openFolder', job.id)}>
+            <FolderOpen size={14} />
+            Open folder
+          </Button>
+          <ZoomInButton job={job} picks={picks} />
+          <AddToSweepButton job={job} />
+          <Button
+            size="sm"
+            variant="primary"
+            disabled={picks.length !== 1 || noMix !== null}
+            title={noMix ?? (picks.length === 1 ? 'Send this cell’s merge to the Merge page' : 'Pick exactly one cell (A/B button or Ctrl+click)')}
+            onClick={() => saveMix(job, picks[0])}
+          >
+            Save this mix
+          </Button>
+          {/* Only after failed or missing images: a line of their own, or they push the last button onto one. */}
+          <div className="flex basis-full flex-wrap gap-2 empty:hidden">
             <FinishMissingButton job={job} />
             {hasFailedImages(failedImages, job.id) && (
               <Button
@@ -183,37 +214,8 @@ function GridResults() {
                 Retry images
               </Button>
             )}
-            <Button
-              size="sm"
-              disabled={saving || done === 0 || noSave !== null}
-              title={noSave ?? undefined}
-              onClick={() => {
-                setSaving(true)
-                void saveGridImage(job, page).finally(() => setSaving(false))
-              }}
-            >
-              {saving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
-              Save grid image
-            </Button>
-            <BlindPick key={job.id} job={job} />
-            <Button size="sm" onClick={() => void call('grid:openFolder', job.id)}>
-              <FolderOpen size={14} />
-              Open folder
-            </Button>
-            <ZoomInButton job={job} picks={picks} />
-            <AddToSweepButton job={job} />
-            <Button
-              size="sm"
-              variant="primary"
-              disabled={picks.length !== 1 || noMix !== null}
-              title={noMix ?? (picks.length === 1 ? 'Send this cell’s merge to the Merge page' : 'Pick exactly one cell (A/B button or Ctrl+click)')}
-              onClick={() => saveMix(job, picks[0])}
-            >
-              Save this mix
-            </Button>
           </div>
-        }
-      >
+        </div>
         <div className="flex flex-wrap items-end gap-4">
           <div className="min-w-[260px] flex-1">
             <Field label="Grid">

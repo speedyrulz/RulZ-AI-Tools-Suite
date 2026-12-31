@@ -30,6 +30,7 @@ import {
   mixNameError,
   nextFocus,
   reportFacts,
+  speedNumbers,
   reportFormats,
   sensitivityAlpha,
   sensitivityBackground,
@@ -111,6 +112,7 @@ export function ReportCard() {
   const loading = useMix((s) => s.reportsLoading)
   const error = useMix((s) => s.reportsError)
   const reportId = useMix((s) => s.reportId)
+  const report = useMix((s) => s.report)
   const meta = useMix((s) => s.meta)
   const detailLoading = useMix((s) => s.detailLoading)
   const detailError = useMix((s) => s.detailError)
@@ -166,9 +168,12 @@ export function ReportCard() {
               <Stat label="Model" value={meta.modelName} />
               <Stat label="Layers" value={meta.layers.toLocaleString('en-US')} />
               <Stat label="Made" value={meta.origin === 'measured' ? 'Measured here' : 'Imported'} />
-              <Stat label="Speed numbers" value={meta.hasTiming ? 'Yes' : 'No'} />
+              <Stat label="Speed numbers" value={speedNumbers(meta, report)} />
             </div>
-            <p className="text-xs text-faint">{reportFacts(meta)}</p>
+            <p className="text-xs text-faint">{reportFacts(meta, report)}</p>
+            {!['Yes', 'No'].includes(speedNumbers(meta, report)) && (
+              <p className="text-xs text-muted">Speed weight needs a time for every layer in every format and for a whole step.</p>
+            )}
             {meta.source ? (
               <p className="text-[13px] break-all">
                 <span className="text-muted">Source file: </span>
@@ -319,7 +324,7 @@ export function OptimizerCard() {
         )}
         <SliderRow
           label="Speed weight (%)"
-          disabledReason={timing ? 'How much layer speed counts against size and error. 0 ranks by size and error only.' : 'This report has no speed numbers, so speed is ignored.'}
+          disabledReason={timing ? 'How much layer speed counts against size and error. 0 ranks by size and error only.' : `This report has ${speedNumbers(meta, report) === 'No' ? 'no' : 'only some'} speed numbers, so speed is ignored.`}
           slider={
             <input
               type="range"

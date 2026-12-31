@@ -335,16 +335,20 @@ class VideoStep:
 
 
 class WrapRow(QFrame):
-    """A row of controls in two parts: side by side while there is room, else the second under the first. The row is
-    only as wide as its wider part at the least, so the window fits a small or scaled screen."""
+    """A row of controls in two parts: side by side while there is room, else the second under the first, both from
+    the left. The row is only as wide as its wider part at the least, so the window fits a small or scaled screen."""
 
     def __init__(self, first: QHBoxLayout, second: QHBoxLayout, flush: bool = False):
-        """flush: no margins of its own (a row straight in the window's layout)."""
+        """flush: no margins above and below (a row straight in the window's layout)."""
         super().__init__()
         self._parts = first, second
         box = QBoxLayout(QBoxLayout.LeftToRight, self)
-        if flush:
-            box.setContentsMargins(0, 0, 0, 0)
+        v = 0 if flush else -1   # (-1: the style's own; none at the sides, so that all rows are in line)
+        box.setContentsMargins(0, v, 0, v)
+        # (a second part pushed to the right by a stretch needs one at its end too, to start at the left below)
+        self._pushed = second.stretch(0) > 0
+        if self._pushed:
+            second.addStretch(0)
         box.addLayout(first)
         box.addLayout(second, 1)
 
@@ -361,6 +365,10 @@ class WrapRow(QFrame):
         way = QBoxLayout.TopToBottom if self.width() < need else QBoxLayout.LeftToRight
         if way != box.direction():
             box.setDirection(way)
+            if self._pushed:
+                second, under = self._parts[1], way == QBoxLayout.TopToBottom
+                second.setStretch(0, 0 if under else 1)
+                second.setStretch(second.count() - 1, 1 if under else 0)
             self.updateGeometry()
 
     def resizeEvent(self, e):
@@ -1019,6 +1027,7 @@ class MainWindow(QMainWindow):
         self.b_match_clear.setEnabled(False)
         self.color_label = QLabel("")
         self.color_label.setObjectName("accent")
+        self.color_label.hide()   # (empty, it would still take room in its row)
         self.b_repair = btn("Distortion repair…  [D]", "Open the RulZ Image Distortion Repair adjustments "
                             "(lens distortion, perspective, horizon, reshape, crop, miniature effect) on this "
                             "frame. Saved adjustments apply to the preview, frame PNGs and every export.",
@@ -1029,6 +1038,7 @@ class MainWindow(QMainWindow):
         self.b_repair_clear.setEnabled(False)
         self.repair_label = QLabel("")
         self.repair_label.setObjectName("accent")
+        self.repair_label.hide()
         self.crop_label = QLabel("")
 
         # fixed-length controls
@@ -1091,9 +1101,13 @@ class MainWindow(QMainWindow):
 
         self.in_label = QLabel("In: —")
         self.out_label = QLabel("Out: —")
-        for lab, w in ((self.time_label, 200), (self.frame_label, 90), (self.kf_label, 90),
-                       (self.in_label, 200), (self.out_label, 200)):
-            lab.setMinimumWidth(w)
+        # (as wide as the widest text each one gets, so that a row doesn't move when a time is filled in)
+        for lab, widest in ((self.time_label, "00:00:00.000 / 00:00:00.000"),
+                            (self.in_label, "In: 00:00:00.000 (not keyframe)"),
+                            (self.out_label, "Out: 00:00:00.000 (not keyframe)")):
+            lab.setMinimumWidth(lab.fontMetrics().horizontalAdvance(widest))
+        for lab in (self.frame_label, self.kf_label):
+            lab.setMinimumWidth(90)
 
         # Each control row is two parts, one under the other when the window is too narrow for both (WrapRow)
         controls = QHBoxLayout()
@@ -1139,20 +1153,20 @@ class MainWindow(QMainWindow):
 
         crop_row = QHBoxLayout()
         crop_row.addWidget(self.b_crop)
-        crop_row.addSpacing(12)
+        crop_row.addSpacing(8)
         crop_row.addWidget(QLabel("Aspect"))
         crop_row.addWidget(self.aspect_combo)
         crop_row.addWidget(self.aspect_edit)
-        crop_row.addSpacing(16)
+        crop_row.addSpacing(8)
         crop_row.addWidget(QLabel("Output"))
         crop_row.addWidget(self.rb_native)
         crop_row.addWidget(self.rb_scale)
         crop_row.addWidget(self.out_w)
         crop_row.addWidget(QLabel("×"))
         crop_row.addWidget(self.out_h)
-        crop_row.addSpacing(12)
+        crop_row.addSpacing(8)
         crop_row.addWidget(self.b_crop_reset)
-        crop_row.addSpacing(12)
+        crop_row.addSpacing(8)
         crop_row.addWidget(self.crop_label)
         crop_row.addStretch(1)
         picture_tools = QHBoxLayout()
@@ -1472,6 +1486,7 @@ class MainWindow(QMainWindow):
         self.color_tables = tables
         self.color_desc = desc
         self.color_label.setText("colour matched" if tables is not None else "")
+        self.color_label.setVisible(tables is not None)
         self.color_label.setToolTip(desc)
         self.b_match_clear.setEnabled(tables is not None)
         self._end_key = None
@@ -1538,6 +1553,7 @@ class MainWindow(QMainWindow):
             state = None
         self.repair = state
         self.repair_label.setText("distortion repaired" if state else "")
+        self.repair_label.setVisible(bool(state))
         self.repair_label.setToolTip(describe_repair(state.settings.corrections) if state else "")
         self.b_repair_clear.setEnabled(state is not None)
         self._end_key = None

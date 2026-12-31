@@ -658,7 +658,8 @@ machine costs money. It may still be put to sleep by hand or shut off; see above
   from the queue. Start them on the Quantize page."
 - **Only Measure rents.** Quick quantize, Mixes and Verify run on this PC.
 - **Rentals of earlier versions:** rentals started before 0.27.0 (under WSL) are not known to this version. Look at the
-  vast.ai console once and destroy any you no longer need. The Quantize page shows a note about this until you dismiss it.
+  vast.ai console once and destroy any you no longer need. The Quantize page shows a note about this until you dismiss it;
+  a new install does not show it.
 - **Keys** are stored encrypted with Windows' own data protection, reach the engine only as environment variables (never
   in a command line or a file), and are hidden in every log, error, report and History entry. The app never shows a
   stored key again.

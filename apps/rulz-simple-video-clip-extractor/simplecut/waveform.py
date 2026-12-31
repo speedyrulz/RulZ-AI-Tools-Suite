@@ -638,8 +638,10 @@ class WaveformStrip(QWidget):
         if major:
             p.drawLines(major)
             p.setPen(theme.Q_MUTED)
+            fm = p.fontMetrics()
             for xx, text in labels:
-                p.drawText(QPointF(xx + 3, bottom - 2), text)
+                if xx + 3 + fm.horizontalAdvance(text) <= right:   # (never a label cut off at the end)
+                    p.drawText(QPointF(xx + 3, bottom - 2), text)
 
 
 _LABELS: dict[tuple[int, float], str] = {}   # the ruler's labels by (tick number, tick step)

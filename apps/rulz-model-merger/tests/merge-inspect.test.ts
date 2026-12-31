@@ -321,7 +321,7 @@ describe('checkMerge', () => {
     expect(res.warnings).toContain(
       'A is int8: weights are merged, then saved as int8 again, which adds a little loss. Merging the bf16 originals is best.'
     )
-    expect(res.warnings.some((w) => /A: int8, B: unquantized.*A's format/.test(w))).toBe(true)
+    expect(res.warnings).toHaveLength(1) // only A's format is saved again, so nothing more to say about B
     expect(res.compatible).toBe(true)
   })
 

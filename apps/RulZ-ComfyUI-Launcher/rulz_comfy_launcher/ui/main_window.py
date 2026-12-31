@@ -783,6 +783,7 @@ class MainWindow(QMainWindow):
 
         self.gpu_monitor.start()
         self._sync_watched_ports()
+        self._sync_ram_source()
         self.watcher.start()
         # The distro list (wsl.exe) only when a configuration runs in WSL: now if one does, otherwise the
         # first time the editor shows one (a new one, "Runs in" switched to WSL).
@@ -1477,6 +1478,7 @@ class MainWindow(QMainWindow):
         self.editor.name.setFocus()
         self.editor.name.selectAll()
         self._sync_watched_ports()
+        self._sync_ram_source()
 
     def _duplicate_profile(self):
         base = self._current
@@ -1489,6 +1491,7 @@ class MainWindow(QMainWindow):
         self._insert_list_row(profile)
         self._select_profile(profile)
         self._sync_watched_ports()
+        self._sync_ram_source()
 
     def _delete_profile(self):
         profile = self._current
@@ -1530,6 +1533,7 @@ class MainWindow(QMainWindow):
         self._refresh_start_checked()
         self._select_profile(self.store.profiles[min(index, len(self.store.profiles) - 1)])
         self._sync_watched_ports()
+        self._sync_ram_source()
 
     def _move_profile(self, delta: int):
         profile = self._current
@@ -1566,6 +1570,7 @@ class MainWindow(QMainWindow):
         self._refresh_header()
         self._refresh_preview()
         self._sync_watched_ports()
+        self._sync_ram_source()
         # The folder, Python, distro or user may have changed while the options of the old one were being read.
         self.editor.options.set_busy(self._catalog_key(profile) in self._catalog_busy)
         if self.editor.options.catalog() is not self.catalog_for(profile):
@@ -2612,6 +2617,18 @@ class MainWindow(QMainWindow):
             self.win_ram_monitor.stop()
             self.ram_bar.set_idle()
             self._ram_low = False
+        self._sync_ram_source()
+
+    def _sync_ram_source(self):
+        """With no configuration (and no server) in WSL the readout is Windows' ("RAM"), and it is not shown
+        before it has had a reading. Starts and stops no reader."""
+        active = self.manager.active_profiles()
+        wsl_used = any(not p.is_windows for p in [*self.store.profiles, *active])
+        if not wsl_used:
+            self.ram_bar.set_source(wsl=False)
+        elif all(self._is_checking(p.id) for p in active) and not self.ram_bar.has_reading:
+            self.ram_bar.set_source(wsl=True)
+        self.ram_bar.set_hide_without_reading(not wsl_used)
 
     def _on_ram(self, info):
         limit = self.store.settings.ram_warn_percent

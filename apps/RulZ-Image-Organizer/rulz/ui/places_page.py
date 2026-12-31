@@ -126,7 +126,7 @@ class PlacesOverview(QWidget):
         if ov.no_location and ov.groups:
             left.append(f"{plural(ov.no_location, 'photo')} without a location")
         if ov.unread:
-            left.append(f"{plural(ov.unread, 'photo')} not read yet (a scan reads them)")
+            left.append(f"{plural(ov.unread, 'photo')} not read yet (a scan reads {'it' if ov.unread == 1 else 'them'})")
         self.status.setText(" · ".join(left))
         self.status.setVisible(bool(left))
         if ov.status != "ok":

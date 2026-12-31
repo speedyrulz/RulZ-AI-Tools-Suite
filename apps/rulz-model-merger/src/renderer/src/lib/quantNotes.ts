@@ -7,6 +7,15 @@ export const EARLIER_RENTALS_NOTE =
 
 export const EARLIER_RENTALS_NOTE_KEY = 'rulz.quantize.earlierRentalsNote'
 
+/** True when the main process proved at start that this install is new (`fresh=1` in the window's address). */
+export function freshInstall(): boolean {
+  try {
+    return new URLSearchParams(window.location.search).get('fresh') === '1'
+  } catch {
+    return false
+  }
+}
+
 export function earlierRentalsNoteDismissed(): boolean {
   try {
     return localStorage.getItem(EARLIER_RENTALS_NOTE_KEY) === 'dismissed'

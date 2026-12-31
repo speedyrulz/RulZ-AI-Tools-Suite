@@ -28,8 +28,8 @@ export function HistoryPage() {
   return (
     <div className="space-y-6">
       <PageTitle title="History">
-        Every merge, bake, combine of fine-tunes, LoRA merge, LoRA extract, quantize run and grid, kept after the app closes. Reopen fills its page with the recipe; Re-run reopens it and presses its start
-        button.
+        Every merge, bake, combine of fine-tunes, LoRA merge, LoRA extract, quantize run, measurement, verification and grid, kept after the app closes. Reopen fills its page with the recipe;{' '}
+        <span className="whitespace-nowrap">Re-run</span> reopens it and presses its start button, except for a rented measurement.
       </PageTitle>
       <Card>
         <div className="mb-4 flex flex-wrap items-center gap-3">
@@ -49,7 +49,7 @@ export function HistoryPage() {
         <div ref={rowFocus.ref} onClickCapture={rowFocus.onClickCapture} tabIndex={-1} role="group" aria-label="Entries">
           {shown.length === 0 && error && !loaded ? null : shown.length === 0 ? (
             <p className="text-[13px] text-muted">
-              {!loaded ? 'Loading history.' : entries.length === 0 ? 'Nothing here yet. Finished merges and grids show up in this list.' : 'Nothing matches.'}
+              {!loaded ? 'Loading history.' : entries.length === 0 ? 'Nothing here yet. Finished jobs and grids show up in this list.' : 'Nothing matches.'}
             </p>
           ) : (
             <div className="space-y-2">

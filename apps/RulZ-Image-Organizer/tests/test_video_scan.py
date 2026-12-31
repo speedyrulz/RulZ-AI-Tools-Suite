@@ -124,11 +124,11 @@ def test_a_scan_stores_photos_and_videos(db, lib):
     a = row(db, "a.jpg")
     assert (a["kind"], a["duration_ms"], a["faces_done"]) == (0, None, 1) and not db.photo(a["id"]).is_video
     assert all(f.from_ms is None for f in db.faces_in_photo(a["id"]))
-    assert msg.startswith("Analyzed 1 photos and 1 video. 1 photos · 1 video · ")
+    assert msg.startswith("Analyzed 1 photo and 1 video. 1 photo · 1 video · ")
     assert "Looking for people in videos… 1 of 1 · b.mp4 · 0:20 of 0:22" in said
     assert ([v["id"]], []) in fresh and any(not p and len(f) == 3 for p, f in fresh)
     assert state(db) == []
-    assert scan(db) == "1 photos · 1 video · 0 people"  # nothing left to do
+    assert scan(db) == "1 photo · 1 video · 0 people"  # nothing left to do
 
 
 def test_the_shortest_video_is_read_first(db, lib):

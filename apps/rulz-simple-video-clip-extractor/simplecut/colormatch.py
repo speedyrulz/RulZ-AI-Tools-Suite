@@ -19,7 +19,7 @@ from dataclasses import dataclass
 
 import numpy as np
 from PySide6.QtCore import Qt, Signal, QRectF, QPointF
-from PySide6.QtGui import QImage, QImageReader, QPainter, QColorSpace, QPen, QPixmap
+from PySide6.QtGui import QColor, QImage, QImageReader, QPainter, QColorSpace, QPen, QPixmap
 try:
     import cv2
 except ImportError:  # OpenCV is optional (an old source-install .venv); apply_tables uses numpy then
@@ -332,6 +332,7 @@ class SampleView(QWidget):
         self._press: QPointF | None = None
         self._disp = QRectF()
         self.setFocusPolicy(Qt.StrongFocus)
+        self._by_key = False   # the focus line shows only to someone who uses the keyboard
         self.setAccessibleName(title)
         self.setAccessibleDescription(BOX_KEYS)
         self.setToolTip(BOX_KEYS)
@@ -418,8 +419,15 @@ class SampleView(QWidget):
                 else:
                     r.moveTo(min(max(r.x() + dx, 0), W - r.width()), min(max(r.y() + dy, 0), H - r.height()))
                 self.box = r
+        self._by_key = True
         self.update()
         self.boxChanged.emit()
+
+    def focusInEvent(self, e):
+        # (another window or a popup handing the focus back says nothing about how it came here)
+        if e.reason() not in (Qt.ActiveWindowFocusReason, Qt.PopupFocusReason):
+            self._by_key = e.reason() in (Qt.TabFocusReason, Qt.BacktabFocusReason)
+        super().focusInEvent(e)
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
@@ -455,11 +463,12 @@ class SampleView(QWidget):
         p.end()
 
     def _paint_focus(self, p: QPainter):
-        if self.hasFocus():
+        if self._by_key and self.hasFocus():
             p.setOpacity(1.0)
+            p.setRenderHint(QPainter.Antialiasing, False)
             p.setBrush(Qt.NoBrush)
-            p.setPen(QPen(theme.Q_RED, 2))
-            p.drawRect(self.rect().adjusted(1, 1, -1, -1))
+            p.setPen(QPen(QColor(theme.BORDER_STRONG), 1))
+            p.drawRect(self.rect().adjusted(0, 0, -1, -1))
 
 
 class ResultView(QWidget):
@@ -532,6 +541,8 @@ class ColorMatchDialog(QDialog):
         for view in (self.v_view, self.r_view, self.out_view):   # (the three pictures stay the same size)
             view.setMinimumWidth(widest)
         self.v_view.set_image(self.frame_rgb)
+        # (set here: left to QDialog, the first picture would get the focus as if Tab had brought it)
+        self.v_view.setFocus(Qt.OtherFocusReason)
         self.v_view.boxChanged.connect(self._recompute)
         self.r_view.boxChanged.connect(self._recompute)
 

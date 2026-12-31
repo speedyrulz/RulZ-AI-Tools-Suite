@@ -230,7 +230,8 @@ class PeopleOverview(QWidget):
 
     def _ungroup(self):
         ids = self._ids()
-        if dialogs.confirm(self, "Ungroup", f"Dissolve {plural(len(ids), 'group')}? Their faces become "
+        if dialogs.confirm(self, "Ungroup", f"Dissolve {plural(len(ids), 'group')}? "
+                           f"{'Its' if len(ids) == 1 else 'Their'} faces become "
                            "unassigned and won't be grouped together automatically again. Names are removed."
                            + dialogs.undo_hint(self),
                            ok_text="Ungroup", danger=True):

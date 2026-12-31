@@ -70,6 +70,7 @@ your own graphics card and keeps only the ones that match. Nothing is uploaded a
 
 | Version | What changed |
 | --- | --- |
+| 1.22.6 | **Small fixes to the screens.** Long folder paths wrap between folder names instead of in the middle of one. The empty band in the website options is gone. |
 | 1.22.5 | **Fixes from an audit of the screens.** **Remove** and **Generate checklist** ask before they drop a checklist you edited, and the export window keeps what you typed. A note explains why the settings are locked after a search, with a **New search** button. An export of one search lists the pictures it left out and why. The keyboard stays where you are after buttons such as **Suggest** and **Start export**. Confidence is shown as 0 to 1 everywhere, and status words are easier to read in the light theme. |
 | 1.22.4 | **Speed fixes from an audit.** **Review** of a search with thousands of pictures opens more than twice as fast. The page opens without waiting until Chromium has started; a website search still waits for it. |
 | 1.22.3 | **Speed fixes from an audit.** **Review** opens faster after a search, because it shows the thumbnails that are already on the page: before, 40 photos of 12 megapixels took 1.9 s of processor time again (measured on a Linux server's processor). A past search opened again after a reload does not make its thumbnails again either. The confidence slider follows the mouse better in searches with many matches. |

@@ -688,7 +688,8 @@ class AIJobDialog(dialogs._Base):
             return
         if self.kind == "tag":
             todo = self.db.ai_todo_tags_count(ids)
-            self.info.setText(f"{n - todo:,} of {n:,} already have AI tags. {plural(todo, 'photo')} to tag." if todo
+            self.info.setText(f"{n - todo:,} of {n:,} already {'has' if n - todo == 1 else 'have'} AI tags. "
+                              f"{plural(todo, 'photo')} to tag." if todo
                               else "All of these already have AI tags. Tick “Tag again” to redo them.")
             self.ok.setEnabled(todo > 0)
             return

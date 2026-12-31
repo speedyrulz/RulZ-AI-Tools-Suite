@@ -645,14 +645,16 @@ export function checkMerge(input: {
       byLabel.set(q, [...(byLabel.get(q) ?? []), label])
     }
   }
+  // ComfyUI saves a copy of model A with the others patched in: only A's format is saved again. B and C are only read.
+  const aQuantized = readable(a) && a.info.quantized
   for (const [q, labels] of byLabel) {
     const who = labels.length === 1 ? `${labels[0]} is` : `${labels.slice(0, -1).join(', ')} and ${labels[labels.length - 1]} are`
-    warnings.push(`${who} ${q}: weights are merged, then saved as ${q} again, which adds a little loss. Merging the bf16 originals is best.`)
-  }
-  if (!bake && readable(a) && readable(b) && formatName(a.info) !== formatName(b.info)) {
-    warnings.push(
-      `A and B are stored differently (A: ${formatName(a.info)}, B: ${formatName(b.info)}); the result is saved in A's format.`
-    )
+    if (labels[0] === 'A') {
+      warnings.push(`${who} ${q}: weights are merged, then saved as ${q} again, which adds a little loss. Merging the bf16 originals is best.`)
+    } else {
+      const from = labels.length === 1 ? labels[0] : 'them'
+      warnings.push(`${who} ${q}: the saved format comes from A, not from ${from}.${aQuantized ? '' : ' Merging the bf16 originals is best.'}`)
+    }
   }
 
   if (bake && input.loras.length === 0) problems.push('Add at least one LoRA to bake.')

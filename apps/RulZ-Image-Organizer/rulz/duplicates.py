@@ -86,7 +86,9 @@ def size_text(n: float) -> str:
         if n < 1024 or unit == "GB":
             break
         n /= 1024
-    return f"{n:.0f} {unit}" if unit == "bytes" else f"{n:.1f} {unit}"
+    if unit != "bytes":
+        return f"{n:.1f} {unit}"
+    return f"{n:.0f} {'byte' if n == 1 else unit}"
 
 
 def pending_details(db: Database) -> int:

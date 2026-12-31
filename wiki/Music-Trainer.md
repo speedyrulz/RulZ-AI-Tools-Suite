@@ -1201,6 +1201,8 @@ a LoRA, LoKr or DoRA run goes on from its last checkpoint like this.
 
 ## Recent versions
 
+- **0.33.11:** On the Dataset page the names of songs have more room: names up to 28 characters are shown whole. A longer
+  one is shortened in the middle, so you still see its extension; point at it to see it in full.
 - **0.33.10:** **Small fixes from an audit of the screens.** Leaving **Settings** with unsaved changes by the browser's
   Back button, a reload or closing the tab now asks first, notification channels included. Messages about wrong settings
   use the names of the fields on the page instead of names such as `grad_accum`. On the Dataset page the arrow of a song

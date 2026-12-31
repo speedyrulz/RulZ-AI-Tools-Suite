@@ -2014,13 +2014,13 @@ def full_scan(db: Database, engine: FaceEngine | Callable[[], FaceEngine], progr
         changed()
     s = db.stats()
 
-    def count(n: int, what: str) -> str:
-        return f"{n:,} {what}{'s' if n != 1 else ''}"
+    def count(n: int, what: str, more: str = "") -> str:
+        return f"{n:,} {what if n == 1 else more or what + 's'}"
 
-    msg = f"{s['photos'] - s['videos']:,} photos · " + (f"{count(s['videos'], 'video')} · " if s["videos"] else "") \
-        + f"{s['people']:,} people"
+    msg = f"{count(s['photos'] - s['videos'], 'photo')} · " \
+        + (f"{count(s['videos'], 'video')} · " if s["videos"] else "") + count(s["people"], "person", "people")
     if n or n_videos:
-        msg = "Analyzed " + " and ".join(([f"{n:,} photos"] if n else []) +
+        msg = "Analyzed " + " and ".join(([count(n, "photo")] if n else []) +
                                          ([count(n_videos, "video")] if n_videos else [])) + ". " + msg
     # Files that couldn't be opened this time (a drive or share away): tried again next scan. A video that only waits
     # for "Find people in videos" isn't one.

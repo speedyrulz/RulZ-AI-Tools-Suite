@@ -731,7 +731,7 @@ image; it uses no merge, so **Save this mix** is not offered for it.
 
 ## History
 
-Every merge, bake, quantize, measurement and sweep, newest first. Reopen or re-run any of them.
+Every merge, bake, combine, LoRA merge, LoRA extract, quantize run, measurement, verification and sweep, newest first. Reopen or re-run them; **Re-run** does not start a rented measurement again.
 
 <details>
 <summary>More details</summary>
@@ -790,6 +790,10 @@ Notes on the app's own server: GPU numbers, custom node packs, memory, extra opt
 
 ## Recent versions
 
+- **0.38.5:** **Small fixes to the screens.** The warnings before a merge no longer contradict each other when the two
+  models have different formats. The report says which speed numbers it has. The note about the memory guard is no longer
+  always yellow, and the note about old rentals started from WSL is not shown on a new install. **Save this mix** no
+  longer wraps, and **History** says that it also lists measuring and verifying.
 - **0.38.4:** The quantize engine is now Model Quantization Optimizer 0.8.0. On a rented GPU the log says what the
   machine is doing, how far uploads and copies are, and warns when the upload and the run may not fit your caps.
 

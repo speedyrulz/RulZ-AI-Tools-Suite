@@ -84,16 +84,19 @@ class CardDelegate(QStyledItemDelegate):
 
         settings = it.settings(self.win.globals)
         custom = bool(it.custom)
-        badge = "  ".join([f"{SHORT[k]} {v}" for k, v in settings.items() if v] +
-                          (["Shadows"] if it.shadow_edit() else []) +
-                          (["Remove"] if it.remove_edit() else [])) or "No changes"
-        custom = custom or it.shadow_edit() is not None or it.remove_edit() is not None
-        if custom:
-            badge = "Custom · " + badge
+        values = [f"{SHORT[k]} {v}" for k, v in settings.items() if v]
+        edits = (["Shadows"] if it.shadow_edit() else []) + (["Remove"] if it.remove_edit() else [])
+        custom = custom or bool(edits)
         f.setBold(True)
         f.setPixelSize(11)
         p.setFont(f)
-        badge = p.fontMetrics().elidedText(badge, Qt.ElideRight, int(r.width() - 2 * PAD - 16))
+        badge = "  ".join(values + edits) or "No changes"
+        badge_room = int(r.width() - 2 * PAD - 16)
+        red = ["Custom"] if custom else []  # red badges of their own on the picture: the values need the room here
+        if values and edits and p.fontMetrics().horizontalAdvance(badge) > badge_room:
+            badge = "  ".join(values)
+            red.append("  ".join(edits))
+        badge = p.fontMetrics().elidedText(badge, Qt.ElideRight, badge_room)
         bw = p.fontMetrics().horizontalAdvance(badge) + 16
         b_r = QRectF(r.left() + PAD, name_r.bottom() + 3, bw, 18)
         badge_path = QPainterPath()
@@ -106,7 +109,7 @@ class CardDelegate(QStyledItemDelegate):
             self._paint_mark(p, "Not found", QRectF(img_r.center().x() - w / 2, img_r.center().y() - MARK_H / 2,
                                                     w, MARK_H), True)
         # The marks of one not found start at the top: a wide picture is so low that they would cover "Not found"
-        self._paint_marks(p, self._marks(it), img_r if it.state == MISSING else target, img_r)
+        self._paint_marks(p, self._marks(it), img_r if it.state == MISSING else target, img_r, red)
         p.restore()
 
     def _marks(self, it: ImageItem) -> list[tuple[str, bool]]:
@@ -125,18 +128,31 @@ class CardDelegate(QStyledItemDelegate):
     def _mark_width(p: QPainter, text: str, warning: bool) -> float:
         return p.fontMetrics().horizontalAdvance(text) + (30 if warning else 16)
 
-    def _paint_marks(self, p: QPainter, marks, target: QRectF, room: QRectF):
-        """The marks from the picture's top left corner on, beside each other while the picture is wide enough and under
-        each other else. They stay inside `room`, also on a very narrow picture, so the badge is never covered."""
-        x, y = target.left() + 6, max(room.top(), min(target.top() + 6, room.bottom() - 3 * (MARK_H + MARK_GAP)))
+    def _paint_marks(self, p: QPainter, marks, target: QRectF, room: QRectF, red=()):
+        """The red badges, then the marks, from the picture's top left corner on, beside each other while the picture is
+        wide enough and under each other else. They stay inside `room`, also on a very narrow picture, so the badge is
+        never covered."""
+        rows = 3 + len(red)
+        x, y = target.left() + 6, max(room.top(), min(target.top() + 6, room.bottom() - rows * (MARK_H + MARK_GAP)))
         start = x
-        for text, warning in marks:
-            w = min(self._mark_width(p, text, warning), room.width())
+        for text, warning in [(text, None) for text in red] + list(marks):  # None: a red badge
+            w = min(self._mark_width(p, text, bool(warning)), room.width())
             if x > start and x + w > target.right() - 2:
                 x, y = start, y + MARK_H + MARK_GAP
             left = max(room.left(), min(x, room.right() - w))
-            self._paint_mark(p, text, QRectF(left, y, w, MARK_H), warning)
+            if warning is None:
+                self._paint_red(p, text, QRectF(left, y, w, MARK_H))
+            else:
+                self._paint_mark(p, text, QRectF(left, y, w, MARK_H), warning)
             x += w + MARK_GAP
+
+    def _paint_red(self, p: QPainter, text: str, mark: QRectF):
+        """A pill like the badge of a picture with its own settings."""
+        shape = QPainterPath()
+        shape.addRoundedRect(mark, 9, 9)
+        p.fillPath(shape, QColor(theme.C["accent"]))
+        p.setPen(QColor(theme.C["on_accent"]))
+        self._draw_text(p, mark.adjusted(8, 0, -8, 0), text)
 
     def _paint_mark(self, p: QPainter, text: str, mark: QRectF, warning: bool):
         """A pill in the badge's font: a warning with its icon, or a plain one."""

@@ -617,7 +617,7 @@ def build() -> None:
             with card("Progress", "timeline"):
                 step_label = ui.label("").classes("text-sm rz-num")
                 bar = ui.linear_progress(value=0, show_value=False).props('rounded size=8px aria-label="Training progress"')
-                with ui.row().classes("w-full gap-3"):
+                with ui.row().classes("w-full gap-3 items-stretch"):  # one tile with a hint: all stay equally tall
                     metrics = {}
                     for key, label in (("loss", "Loss"), ("avg", "Average loss"), ("held", "Held-out loss"),
                                        ("lr", "Learning rate"), ("grad", "Gradient norm"), ("tps", "Tokens per second"),
@@ -625,6 +625,8 @@ def build() -> None:
                         with ui.column().classes("rz-metric gap-0"):
                             ui.label(label).classes("k")
                             metrics[key] = ui.label("-").classes("v")
+                            if key == "held":  # its step on a line of its own: together they do not fit the tile
+                                held_step = ui.label("").classes("rz-hint")
 
             with card("Memory", "memory", "Peak GPU memory against the limit set on the Train page."):
                 memory_box = ui.column().classes("w-full gap-1")
@@ -966,7 +968,9 @@ def build() -> None:
             held = last_held_out(status)
             metrics["loss"].set_text(fmt_num(st_.get("loss")))
             metrics["avg"].set_text(fmt_num(st_.get("avg_loss")))
-            metrics["held"].set_text(f"{held[1]:.4f} (step {held[0]})" if held else "-")
+            metrics["held"].set_text(f"{held[1]:.4f}" if held else "-")
+            held_step.set_text(f"at step {held[0]}" if held else "")
+            held_step.set_visibility(bool(held))
             metrics["lr"].set_text(fmt_lr(st_.get("lr")))
             metrics["grad"].set_text(fmt_num(st_.get("grad_norm"), 3))
             metrics["tps"].set_text(f"{float(st_['tokens_per_s']):.0f}" if st_.get("tokens_per_s") else "-")
@@ -1108,6 +1112,7 @@ def build() -> None:
             if view.get("banner_key") != banner_msgs:  # rebuilt only when a message changed, not every second
                 view["banner_key"] = banner_msgs
                 banner.clear()
+                banner.set_visibility(bool(banner_msgs))  # an empty column would still take a gap
                 with banner:
                     for msg in banner_msgs:
                         with ui.row().classes("rz-banner items-start gap-2 no-wrap w-full").style(
@@ -1118,6 +1123,7 @@ def build() -> None:
             if view.get("note_key") != (early, note_msgs):
                 view["note_key"] = (early, note_msgs)
                 note_box.clear()
+                note_box.set_visibility(bool(early or note_msgs))
                 with note_box:
                     if early:
                         with ui.row().classes("rz-banner info items-start gap-2 no-wrap w-full"):

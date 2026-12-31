@@ -431,7 +431,8 @@ class DuplicatesPage(QWidget):
                 self, "Move to the Recycle Bin",
                 f"Move {plural(len(requests), 'photo')} ({size_text(size)}) to the Recycle Bin? One photo of each "
                 f"group stays.\n\n{faces}\n\nUndo in RulZ doesn't cover this, and the steps before it can't be undone "
-                "any more. Until you empty the Recycle Bin you can restore the files from there.",
+                "any more. Until you empty the Recycle Bin you can restore "
+                f"{'the file' if len(requests) == 1 else 'the files'} from there.",
                 ok_text="Move to Recycle Bin", danger=True):
             return
         self.ctx.scanner.remove_duplicates(requests)

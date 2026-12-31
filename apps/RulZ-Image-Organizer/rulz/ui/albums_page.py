@@ -228,7 +228,8 @@ class AlbumPage(QWidget):
         if a is None:
             return
         if not dialogs.confirm(self, "Delete album",
-                               f"Delete the album “{a.name}”? Its {ctx_items(self.ctx, a.photo_count)} stay on your PC "
+                               f"Delete the album “{a.name}”? Its {ctx_items(self.ctx, a.photo_count)} "
+                               f"{'stays' if a.photo_count == 1 else 'stay'} on your PC "
                                "and in your library. Only the album is removed.", ok_text="Delete album",
                                danger=True):
             return
