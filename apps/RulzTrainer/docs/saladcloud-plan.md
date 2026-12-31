@@ -403,6 +403,8 @@ lasted 60 hours on average. Half of the new machines ran within 10 minutes, 90% 
 - **While the old instance is still listed as running, nothing says "not billed".** Two that run at once are both counted, also for
   the limit and for SaladCloud's planned end, and after 10 minutes that is an alert: this app cannot end only one of them. Time
   between two looks counts for both when either look showed two.
+- When SaladCloud does not take an *earlier* planned end (the limit is lower, the price is higher, or two machines run), that is an
+  alert too: with the PC off, the machine would run on past the limit until the old one.
 
 **Part 2, sends** (`rulz_salad_send.py`).
 - While the rental is `moving`, the send waits and says so. When `turn` is another one than the send's, everything that this app was
@@ -422,6 +424,8 @@ lasted 60 hours on average. Half of the new machines ran within 10 minutes, 90% 
 - **It does not go on, and its machine ends,** when the run had ended with an error or was stopped by the user, when no move is left, and
   when two moves in a row brought no newer state: then the time between two losses does not pay for the way there. A run that saves no
   states moves once at most, whatever the order says.
+- **A run that had ended before it was done** (killed there, or nobody knows how) does not go on either when that was more than 10
+  minutes before the loss. Up to then the machine's own end is taken for the reason: it ends its programs first.
 - **A run that was done:** when its final download had finished, the send is over, and says that the last comparison did not take
   place, and whether its newest state may be missing. When not, it goes on from the last state and saves its files again: the steps after
   that state are paid for twice, also when only one small file was missing. Without a state that can be used it is never trained again.
@@ -450,6 +454,10 @@ step, and from which one the run goes on. An alert goes to the notification chan
 - When the PC sleeps during the search, the time asleep may count as billed: rather too much than too little.
 - A run that had ended, was saved and renamed, and then goes on (its machine was lost before every file was here), is saved
   again after its real end, without that name.
+- While the PC is off, nobody sees two machines that run at once. The planned end was set for one of them, so both together can then cost
+  up to twice what the limit had left, and that time may be counted once.
+- Once the allowed moves are used up, the rental ends at the next loss without waiting for the old instance to come back.
+- The 6 hours are looked at while the app runs: a machine that came later, while the app was closed, is used all the same.
 - An older version of the app does not know a machine that is looked for. Do not go back to 5.37 while a run changes its machine.
 
 ## Tests

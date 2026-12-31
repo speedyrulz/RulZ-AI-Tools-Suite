@@ -36,6 +36,7 @@ from . import jobs
 from .jobs import JOB, JobState
 
 KINDS = ("local", "history", "fleet", "queue")
+SAVED_SALAD = "vast-salad_"  # its id as a saved run: history.VAST_PREFIX before the key
 SALAD_KEY = "salad_"  # a run on SaladCloud: rulz_fleet.run_key of `salad:<group>`; a vast.ai run's begins with a number
 TOKEN_HEX = 24
 ID_PART = re.compile(r"^[A-Za-z0-9._-]{1,255}$")  # history ids and fleet keys are made of these (and local tokens)
@@ -727,7 +728,10 @@ class Resolver:
         index = self.history_index()
         rec = index.by_id.get(rid)
         if rec is None:
-            return None
+            # Saved when it had ended, and then it went on on another machine: the run there is saved later, or was.
+            key = rid.removeprefix(SAVED_SALAD)
+            live = self._fleet_record(SALAD_KEY + key)[0] if key != rid else None
+            return self._fleet_run(f"fleet:{live['key']}", live["key"]) if live and live["key"] != SALAD_KEY + key else None
         folder = None
         if self.history_job_dir is not None and not record_folder_unsafe(rec):  # (a network job_dir: never looked up)
             try:

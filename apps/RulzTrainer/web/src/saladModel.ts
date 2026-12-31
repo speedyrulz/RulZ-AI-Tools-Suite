@@ -89,6 +89,8 @@ export interface SaladMachine {
   want: 'run' | 'stop' | 'gone' | null
   /** It is billed now. */
   on: boolean
+  /** How many run now: the one before can still be there beside its replacement, and both are billed. */
+  running: number
   open: boolean
   ours: boolean
   send: string | null
@@ -359,11 +361,14 @@ export function machineLook(m: SaladMachine): Look {
   return { label: look.label.replace(' (not billed)', ''), tone: m.alert ? 'danger' : look.tone } // (it may have begun since the last look)
 }
 
+/** What it costs per hour now: two that run at once are both billed. */
+export const burn = (m: SaladMachine): number => (m.price ?? 0) * Math.max(1, m.running)
+
 export function machineMoney(m: SaladMachine): string {
-  const bits = [perHour(m.price)]
+  const bits = [m.running > 1 ? `${perHour(burn(m))} for ${m.running} machines` : perHour(m.price)]
   if (m.limit != null && m.spent != null) {
     bits.push(`${usd(m.spent)} of ${usd(m.limit)} spent`)
-    if (m.on && m.price && m.want === 'run') bits.push(`about ${hoursText(Math.max(0, m.limit - m.spent) / m.price)} left`)
+    if (m.on && m.price && m.want === 'run') bits.push(`about ${hoursText(Math.max(0, m.limit - m.spent) / burn(m))} left`)
   }
   return bits.join(' · ')
 }
@@ -378,7 +383,7 @@ export function machineMoves(m: SaladMachine): string {
 
 /** What a stop of this machine does, before it is confirmed. */
 export function stopText(m: SaladMachine, canStopRun: boolean): string {
-  if (m.state === 'moving') return 'The search for another machine ends, and the run does not go on. What is on this PC stays here.'
+  if (m.state === 'moving') return `The search for another machine ends, and the run does not go on. ${m.on ? 'The old machine is still listed as running: it ends too, and what is not on this PC yet is lost.' : 'What is on this PC stays here.'}`
   return `It ends at once, and its disk is deleted. What is not on this PC yet is lost.${m.job && canStopRun ? ` To keep the files of ${m.job}, use Stop the run instead.` : ''}`
 }
 

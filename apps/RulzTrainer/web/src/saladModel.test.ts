@@ -188,6 +188,7 @@ describe('a machine', () => {
     expect(machineMoney(saladMachine())).toBe('$0.250/h · $1.25 of $5.00 spent · about 15.0 h left')
     expect(machineMoney(saladMachine({ on: false, spent: 0, state: 'preparing' }))).toBe('$0.250/h · $0.00 of $5.00 spent')
     expect(machineMoney(saladMachine({ limit: null, spent: null }))).toBe('$0.250/h')
+    expect(machineMoney(saladMachine({ running: 2 }))).toBe('$0.500/h for 2 machines · $1.25 of $5.00 spent · about 7.5 h left')
     expect(machineMoney(saladMachine({ want: 'gone', state: 'stopping' }))).toBe('$0.250/h · $1.25 of $5.00 spent')
   })
   it('offers a stop anywhere, another limit on this PC, and "leave alone" only when it cannot be seen', () => {
@@ -212,7 +213,8 @@ describe('a machine', () => {
     expect(says({ moves: 2, want: 'stop', state: 'stopping' })).toBe('SaladCloud took the machine away 2 times.')
   })
   it('a stop while there is no machine loses nothing that is here', () => {
-    expect(stopText(saladMachine({ state: 'moving' }), true)).toBe('The search for another machine ends, and the run does not go on. What is on this PC stays here.')
+    expect(stopText(saladMachine({ state: 'moving', on: false }), true)).toBe('The search for another machine ends, and the run does not go on. What is on this PC stays here.')
+    expect(stopText(saladMachine({ state: 'moving', on: true }), true)).toBe('The search for another machine ends, and the run does not go on. The old machine is still listed as running: it ends too, and what is not on this PC yet is lost.')
     expect(stopText(saladMachine(), true)).toContain('To keep the files of my-lora, use Stop the run instead.')
     expect(stopText(saladMachine(), false)).toBe('It ends at once, and its disk is deleted. What is not on this PC yet is lost.')
   })
