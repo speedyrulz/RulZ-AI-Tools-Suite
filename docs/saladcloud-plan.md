@@ -337,7 +337,9 @@ screens, the runs in the Runs list. Facts about the API read again on 2026-12-31
   from here, but it is not removed.
 - **Two projects may have a group of the same name.** So each machine carries `project`, a short mark of its organization and project
   without their names, and a click on it sends that back. A click that means neither a record of the app nor the project in Settings is
-  refused. (Codex, 2026-12-31: a stop could reach the group of the other project.)
+  refused. (Codex, 2026-12-31: a stop could reach the group of the other project.) Two such stops at the same moment do not take each
+  other's record. While `rentals.json` cannot be read, *Stop the machine* is sent all the same, to the project that was read last, and
+  the answer says that nobody looks after it.
 - **A run's name** must be one that Windows can store (no `< > : " | ? *`, no device name such as `nul`), also when this PC is no Windows
   PC: else its files could not come here, and the disk goes with the machine. vast.ai's sends are as they were: the disk stays there.
 - **The key** is a fourth store on Settings (`~/.rulz_salad/api_key`, owner only); organization and project are in `account.json` beside
