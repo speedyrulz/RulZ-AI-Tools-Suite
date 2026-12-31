@@ -26,6 +26,7 @@ const api: Api = {
   pickFolder: call('pickFolder'),
   clearFolder: call('clearFolder'),
   agree: call('agree'),
+  agreeH3: call('agreeH3'),
 
   openDialog: call('openDialog'),
   openDropped: (file) => call<never>('openDropped')(webUtils.getPathForFile(file)),

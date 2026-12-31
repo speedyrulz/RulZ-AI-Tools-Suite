@@ -1,7 +1,7 @@
 // The pages as React draws them, without layout: what they say and which keys they know.
 import { act } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { AppState, Project } from '@shared/types'
+import { NO_TAOMATE, type AppState, type Project } from '@shared/types'
 import type { Store as StoreType } from '@renderer/store'
 import { app, box, fakeApi, info, job, project, result, source, type FakeApi } from './make'
 import { miniDom, type MiniNode } from './miniDom'
@@ -69,6 +69,56 @@ describe('staying true to the clip', () => {
     expect(text('.vu-panel')).toContain('Stay true to the clip is on')
     await act(async () => store.choose({ faithful: false }))
     expect(text('.vu-panel')).not.toContain('Stay true to the clip is on')
+  })
+})
+
+describe('TaoMate', () => {
+  const photo = { id: 'p1', name: 'Ana.png', url: 'photo://p1' }
+  const add = (): Promise<void> => act(async () => { root.querySelector('.vu-photo--empty')!.click(); for (let i = 0; i < 12; i++) await Promise.resolve() })
+  it('takes photos and says for which shot they are', async () => {
+    await open(app({ source: source({ project: project({ mode: 'taomate' }) }) }))
+    fake.answers['pickPhoto'] = () => Promise.resolve({ ok: true, value: photo })
+    expect(text('.vu-panel')).toContain('MiniMax H3')
+    expect(text('.vu-sum')).toBe('3 shots, no photos, 1920 x 1080')
+    await add()
+    await act(async () => store.patchTaomatePhoto('t1', { text: 'Ana', shot: 60 }))
+    expect(store.getState().project!.taomate.photos).toEqual([{ id: 't1', photo, text: 'Ana', shot: 60 }])
+    expect([text('.vu-sum'), text('.vu-taophoto select')]).toEqual(['3 shots, 1 photo, 1920 x 1080', 'In every shotOnly in shot 1Only in shot 2Only in shot 3'])
+    await act(async () => store.toggleShot(60))
+    expect(text('.vu-sum')).toBe('2 shots, no photos, 1920 x 1080')
+    await act(async () => store.toggleShot(60))
+    for (let i = 0; i < 5; i++) await add()
+    expect(store.getState().project!.taomate.photos).toHaveLength(6)
+    expect(root.querySelector('.vu-photo--empty')).toBeNull()
+    await act(async () => store.removeTaomatePhoto('t2'))
+    await add()
+    expect(store.getState().project!.taomate.photos.map((p) => p.id)).toEqual(['t1', 't3', 't4', 't5', 't6', 't7'])
+    await act(async () => store.undo())
+    expect(store.getState().project!.taomate.photos).toHaveLength(5)
+  })
+  it('changes a photo in its place', async () => {
+    const first = { id: 't1', photo, text: 'Ana', shot: 60 }
+    await open(app({ source: source({ project: project({ mode: 'taomate', taomate: { ...NO_TAOMATE, photos: [first] } }) }) }))
+    const other = { ...photo, id: 'p2' }
+    fake.answers['dropPhoto'] = () => Promise.resolve({ ok: true, value: other })
+    await act(async () => store.replaceTaomatePhoto('t1', {} as File))
+    expect(store.getState().project!.taomate.photos).toEqual([{ ...first, photo: other }])
+  })
+  it('is not offered for a picture or an HDR video', async () => {
+    await open(app({ source: source({ info: info({ hdr: true }) }) }))
+    expect(root.querySelector('[data-value="taomate"]')!.getAttribute('aria-disabled')).toBe('true')
+    expect(text('.vu-panel')).toContain('TaoMate does not take HDR videos')
+  })
+  it('names MiniMax H3 beside its results, and where to report forbidden use', async () => {
+    await open(app({ results: [result({ mode: 'taomate' }), result({ id: 'r2' })] }))
+    await act(async () => store.go('results'))
+    expect(text('.vu-card')).toContain('made by AI with MiniMax H3')
+    await act(async () => store.compare('r1'))
+    expect(text('.vu-cmp__notes')).toContain('Made by AI with MiniMax H3.')
+    await act(async () => root.querySelectorAll('button').find((b) => b.textContent.includes('Report forbidden use'))!.click())
+    expect(fake.calls.at(-1)).toEqual(['openLink', 'h3-report'])
+    await act(async () => store.compare('r2'))
+    expect(text('.vu-cmp__notes')).not.toContain('MiniMax')
   })
 })
 

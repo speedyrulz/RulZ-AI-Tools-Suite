@@ -51,6 +51,36 @@ def test_loras_the_person_has_are_lent_to_the_own_folder(tmp_path, monkeypatch):
     assert copied.read_text() == recipes.HDR_LORA and os.listdir(ours / "ltx2").count(copied.name) == 1 and len(os.listdir(ours / "ltx2")) == 2
 
 
+def test_one_model_makes_way_for_the_other():
+    link, held = wangp.Wangp(), []
+    link.wgp = SimpleNamespace(wan_model=None, offload_registry=SimpleNamespace(registered_names=lambda: held))
+    link.release = lambda: gone.append(True)
+    gone = []
+    assert not link.held
+    link._make_way(True), link._make_way(False)
+    assert not gone
+    held.append("TaoMate-RefVSR")
+    link._make_way(True)
+    assert link.held and not gone
+    link._make_way(False)
+    assert len(gone) == 1
+    held.clear()
+    link.wgp.wan_model = object()
+    link._make_way(False)
+    assert link.held and len(gone) == 1
+    link._make_way(True)
+    assert len(gone) == 2
+
+
+def test_a_wangp_without_taomate_says_so(monkeypatch):
+    link = wangp.Wangp()
+    link.version, link.wgp = "24.10", SimpleNamespace(get_model_def=lambda name: None)
+    monkeypatch.setattr(link, "_modules", lambda names: {})
+    with pytest.raises(UserError, match="has no TaoMate that fits"):
+        link._taomate()
+    assert link._taomate_files(None) is None
+
+
 def test_folders_of_others_are_only_read(tmp_path):
     """In its own process, because the protection stays on."""
     theirs, ours = tmp_path / "theirs", tmp_path / "ours"

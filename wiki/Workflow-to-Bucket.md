@@ -22,6 +22,10 @@ It runs on Windows and you use it in your browser. A ComfyUI inside WSL works to
 - **0.2.7**: models in any repository of **Comfy-Org** are found by their file name, also when the repository has a quite
   different name (such as those in `Comfy-Org/MiniMax-H3`), so they are copied on Hugging Face instead of uploaded from
   your PC. The packs that an H3 Music Video or Nexus node has switched on, such as Spectrum, are in the pack list.
+
+<details>
+<summary>Versions 0.1.0 to 0.2.6</summary>
+
 - **0.2.6**: the models of the **H3 Music Video** and **H3 Motion Context Nexus** nodes are listed. Before, a workflow with
   only such a node showed no models. When the project of a music video is not in the ComfyUI folder, the page says so.
 - **0.2.5**: one unreadable entry in the model list of ComfyUI-Manager is passed over. Since 0.2.3 the entries after it were
@@ -46,6 +50,8 @@ It runs on Windows and you use it in your browser. A ComfyUI inside WSL works to
   `RULZ_BACKGROUND=1`, and the app then opens no browser tab by itself.
 - **0.1.0**: first release in the suite (launcher 1.38.0). It is in the launcher's **ComfyUI** category,
   installed from source.
+
+</details>
 
 ## Install and start
 

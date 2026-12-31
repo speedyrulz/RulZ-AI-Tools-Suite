@@ -39,9 +39,16 @@ All pages are listed in the sidebar. [Keyboard Shortcuts](LLM-Suite-Keyboard-Sho
 
 | Version | Highlights |
 | --- | --- |
+| **0.113.0** | **Function triage** reads long string lists: with REA 7.2, the address lookup of 0.112.0 found nothing in programs with more than about 300 strings. It now reads the list page by page, and reads lists it saved empty again. In a trial, a licence check in a program with the C runtime linked in moved from 198th to 1st. |
 | **0.112.0** | **Function triage** finds more: strings that Ghidra shows only as an address are looked up in REA's string list, Ghidra's own library matches, import stubs and `__` runtime names rank last, comments are no longer read as calls, and "read" in a goal no longer turns on the files rules. It now asks REA which program is open in a way that works with Ghidra, and says when REA is too old (6.8.0 or newer is needed). |
 | **0.111.0** | **Function triage** in [Reverse Engineering](LLM-Suite-Reverse-Engineering#function-triage) sessions: the model can rank the program's functions for its goal before reading them. REA decompiles every function once; rules for licence checks, crypto constants, network, config and other topics, plus an optional embedding model, put the likely ones first and library code last. Batch runs have a switch to compare runs with and without it. |
 | **0.110.0** | **Faster repeated text** for [Basalt](LLM-Suite-Basalt) models. Basalt already copied repeated passages from the chat by itself; the load settings now show the switch and can turn it off, the load-settings benchmark can compare it on and off, and the API server's `ngramSuffix` setting works for Basalt models too. |
+
+<details>
+<summary>Versions 0.104.0 to 0.109.4</summary>
+
+| Version | Highlights |
+| --- | --- |
 | **0.109.4** | The memory meters in the top bar are easier to read: the text is larger and the unit is written once (*8.8 / 16 GB*). Headings and labels are in normal letters instead of capitals. |
 | **0.109.3** | In a small window the model box in the top bar no longer slides under the vast.ai cost and OpenRouter labels, and **Eject** can be reached again in most cases. Long model names are cut short there; point at one to see the whole name. At the smallest width with OpenRouter connected, **Eject** still needs a sideways scroll. |
 | **0.109.2** | Fixes from a second audit of the screens. A second turn in **Compare** no longer crashes the page. Editing an adventure passage asks before your changes are thrown away, and forgetting a saved key asks first. In a small window the rent offers, My Models and the vast.ai machine lists no longer squeeze columns or buttons out of sight. The keyboard focus stays put after the model picker, label editing and the Settings section buttons. Green words, small table text and coloured messages are easier to read, and screen readers hear names for the benchmark settings, sort buttons and grades. |
@@ -59,6 +66,8 @@ All pages are listed in the sidebar. [Keyboard Shortcuts](LLM-Suite-Keyboard-Sho
 | **0.106.0** | **[Page previews](LLM-Suite-Chat#page-previews)**: open HTML and SVG code blocks in a shut-in window. |
 | **0.105.0** | **[Diagrams](LLM-Suite-Chat#diagrams)**: draw Mermaid code blocks in the chat. |
 | **0.104.0** | **[Project folders](LLM-Suite-Chat#project-folders)**: a chat folder with its own instructions, preset, documents and model. |
+
+</details>
 
 <details>
 <summary>Versions 0.90 to 0.109 in full</summary>
@@ -84,15 +93,18 @@ All pages are listed in the sidebar. [Keyboard Shortcuts](LLM-Suite-Keyboard-Sho
 - **0.107.3** — **[Memory options and recent llama.cpp builds](LLM-Suite-Loading-Models).** llama.cpp b10876 dropped the two
   options behind **Memory-map the model file** and **Keep model in RAM**, so a model with either one changed did not load.
   The app now asks the build which form it takes, and older builds keep working. Rentals follow their llama.cpp release.
-- **0.107.2** — **Fixes from an audit.** Chat: the installed app is allowed to play **Read aloud**, and says so when it can't.
-  A half-written message and its files stay in the box when you change pages. Two prices or `$VARIABLES` in a paragraph
-  are no longer drawn as maths. Long tables, and replies that loop on dots, no longer freeze the window. A message that
-  waits more than 5 minutes for a busy model no longer fails. Cloud models: long replies in Russian, Greek, Arabic and
-  similar are no longer cut off while still within the limit. Files: more Word files and older text files can be read,
-  also in document folders, and the AI can read and extend Windows files such as `.reg`. Local server: web pages built
-  with the official OpenAI or Anthropic package can use it. Writing: Chinese, Japanese and Korean names are found in the
-  story bible, and **Stop** works while the model still loads. Tables you import keep every column. The phone gets big
-  stories about 4 times smaller.
+- **0.107.2** — **Fixes from an audit.** Chat: the installed app is allowed to play **Read aloud**, and says so when it
+  can't. A half-written message and its files stay in the box when you change pages. Two prices or `$VARIABLES` in a
+  paragraph are no longer drawn as maths.
+
+  Long tables, and replies that loop on dots, no longer freeze the window. A message that waits more than 5 minutes for
+  a busy model no longer fails. Cloud models: long replies in Russian, Greek, Arabic and similar are no longer cut off
+  while still within the limit.
+
+  Files: more Word files and older text files can be read, also in document folders, and the AI can read and extend
+  Windows files such as `.reg`. Local server: web pages built with the official OpenAI or Anthropic package can use it.
+  Writing: Chinese, Japanese and Korean names are found in the story bible, and **Stop** works while the model still
+  loads. Tables you import keep every column. The phone gets big stories about 4 times smaller.
 - **0.107.1** — **Practice exports name the program.** Training data from [Reverse Engineering](LLM-Suite-Reverse-Engineering#recording-and-exporting-training-data) has each practice task's set and fingerprint, so the training kit keeps sessions of the same program together.
   - The message about a missing practice program gives the kit's `--rebuild` command, which [builds it again](LLM-Suite-Troubleshooting#practice-task--cannot-start-the-kits-copy-of-its-binary-is-missing) from the set's own sources.
 - **0.107.0** — **Fairer grading in [Reverse Engineering](LLM-Suite-Reverse-Engineering#what-counts-as-a-right-answer).** Right practice answers written in bold, or with quotes or backticks around each part, no longer fail. Tasks can also list other names for an algorithm.

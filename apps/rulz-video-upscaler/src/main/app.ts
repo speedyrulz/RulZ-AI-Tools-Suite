@@ -3,7 +3,7 @@
 // window.
 import { promises as fs } from 'node:fs'
 import { join } from 'node:path'
-import { LICENCES, type Answer, type AppState, type FolderKind, type Job, type Settings } from '@shared/types'
+import { H3_BASES, H3_LICENCE, LICENCES, type Answer, type AppState, type FolderKind, type Job, type Settings } from '@shared/types'
 import { EMPTY_ENGINE, EngineControl } from './engine/control'
 import { EngineHost, type HostDeps } from './engine/host'
 import { answer, fileProblem, sentence, UserError } from './errors'
@@ -280,6 +280,7 @@ export class App {
         const which = oneOf(['ltx', 'wangp'] as const, licence)
         return this.change({ licences: { ...this.settings.get().licences, [which]: LICENCES[which] } })
       }),
+      agreeH3: call((basis) => this.change({ h3Licence: { version: H3_LICENCE, basis: oneOf(H3_BASES, basis) } })),
 
       openDialog: call(async () => {
         const path = await system.pickFile('Open a video or a picture', FILTERS)

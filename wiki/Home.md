@@ -5,14 +5,16 @@ click, keep it up to date and start it, all from one window.
 
 ![The launcher's home page](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/docs/screenshots/home-dark.png)
 
-**Latest version: 1.66.2**. Since 1.66.0 it has [RulZ Video Upscaler](Video-Upscaler), which makes videos and pictures bigger and sharper. Since 1.65.1 it has fixes from an audit of its screens and keyboard use. Since 1.65.0 [Workflows](Workflows) is on for everyone: its button is in the top bar. Since 1.64.0 a workflow can also write the captions on a rented vast.ai machine. Since 1.63.0 a workflow whose training you stopped shows the LoRA files it saved until then. Since 1.62.6 it has speed fixes from an audit. Since 1.62.3 it has fixes from an audit of its screens. Since 1.62.1 the health check also reads the CUDA version of newer NVIDIA drivers. Since 1.62.0 Workflows (preview) can train and test on a rented vast.ai machine, within a spending limit you type. It needs RulZ AI Trainer 5.26.0. 1.61.0 can update an app that is open, install the apps of a settings backup, warn about vast.ai credit and keep the PC awake during jobs.
+**Latest version: 1.66.3**. Since 1.66.2 the guides are easier to scan. Since 1.66.0 the launcher has [RulZ Video Upscaler](Video-Upscaler), which
+makes videos and pictures bigger and sharper.
 
 What changed in every version is in the [release history](Settings-and-Launcher-Updates#release-history).
 
 <details>
 <summary>What changed in recent launcher versions</summary>
 
-- **1.66.2**: new pictures on the pages of seven apps.
+- **1.66.3**: new pictures on the pages of eight apps.
+- **1.66.2**: long guides and version lists fold into boxes, on the pages of the apps too.
 - **1.66.1**: new pictures on the pages of eleven apps.
 - **1.66.0**: adds [RulZ Video Upscaler](Video-Upscaler), which makes videos and pictures bigger and sharper on your NVIDIA card.
 - **1.65.7**: new pictures on the pages of the launcher and eleven apps.
@@ -109,9 +111,10 @@ What changed in every version is in the [release history](Settings-and-Launcher-
   with **Repair** where it helps. **Disk use** splits each app into program, Python environment, models and outputs,
   plus the shared caches. **Clean up** moves only the launcher's own unfinished-update folders and the pip cache to the
   Recycle Bin; a kept previous version is only listed, for you to check.
-- **1.39.0** shows a green **Running** dot on apps that are running and adds **Stop**. A browser app (AI Trainer,
-  Music Trainer, LLM Trainer, Trainer Optimizer, Model Library, Huggingface Manager, Image Crawler) is asked to quit
-  through its own tray icon, which asks you first if a job is running; this needs the app versions released with 1.39.0.
+- **1.39.0** shows a green **Running** dot on apps that are running and adds **Stop**. A browser app (AI Trainer, Music
+  Trainer, LLM Trainer, Trainer Optimizer, Model Library, Huggingface Manager, Image Crawler) is asked to quit through
+  its own tray icon, which asks you first if a job is running; this needs the app versions released with 1.39.0.
+
   Apps started from an .exe close cleanly, with **Force stop** if they don't; Python window apps close cleanly only.
   **Open in browser** opens a running browser app's page, and the **Graphics cards** panel shows each card's memory and
   load.

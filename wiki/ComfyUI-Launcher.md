@@ -111,6 +111,9 @@ easier to read. Running instances are now called servers.
 **Fixes from an audit of the screens.** Tab leaves the table of environment variables, and tick boxes, arrows and settings
 fields have names for screen readers.
 
+<details>
+<summary>Versions 2.9.0 to 2.9.1</summary>
+
 ### 2.9.1
 
 **Fixes from an audit.**
@@ -126,6 +129,8 @@ fields have names for screen readers.
 - When **Restart** asks, **Now, and queue the jobs again** saves the waiting jobs, restarts the server and queues them again in the same order; a tick box adds the running job.
 - If the restart fails or the launcher is closed, the header offers the saved jobs with **Queue again** and **Discard**.
 - Jobs from RulZ Render, merges from RulZ Model Merger and paid API jobs cannot be saved; the box counts them first.
+
+</details>
 
 ### Earlier versions
 

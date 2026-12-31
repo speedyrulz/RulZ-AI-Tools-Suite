@@ -12,8 +12,8 @@ import traceback
 from pathlib import Path
 
 from . import media
-from .errors import Stopped, UserError
-from .refine import ltx_tiled, recipes
+from .errors import CardFull, Stopped, UserError
+from .refine import ltx_tiled, recipes, taomate
 
 TESTED = "24.11"
 VIDEOS = (".mp4", ".mkv", ".mov", ".webm")
@@ -40,6 +40,13 @@ NEEDED = {
         "euler_denoising_loop", "guide_to_float", "image_conditionings_by_replacing_latent", "sdr_to_vae_range", "seam_pixel_frames",
         "simple_denoising_func", "update_loras_slists", "vae_decode_video_to_tensor", "vae_encode_video"),
     "wgp": ("server_config", "release_model", "offload_registry", "get_lora_dir", "get_lora_local_path", "validate_task", "generate_media"),
+}
+# The same for TaoMate. Looked at when a TaoMate render starts: a WanGP without it still does everything else.
+NEEDED_TAOMATE = {
+    "models.minimax_h3.refvsr": ("restore", "_resize"),
+    "models.minimax_h3.refvsr_bridge": tuple(f"TaoMateRefVSR.{name}" for name in ("normalize_config_section", "query_chunking", "load_upsampler", "upscale", "download")),
+    "postprocessing.spatial_upsamplers": ("require_upsampler_by_method",),
+    "wgp": ("get_model_def", "process_files_def"),
 }
 # generate_media's own variables that ltx_tiled reads to keep the last frames of a clip.
 NEEDED_LOCALS = ("base_model_type", "control_video_trim", "sliding_window", "dont_cat_preguide", "keep_frames_parsed", "current_video_length",
@@ -121,16 +128,21 @@ def protect(folders, own=()):
         guard(owner, name, paths)
 
 
-def problems(modules):
-    """Names of WanGP that the engine needs and does not find."""
+def not_there(modules, needed):
     missing = []
-    for module_name, names in NEEDED.items():
+    for module_name, names in needed.items():
         for name in names:
             thing = modules.get(module_name)
             for step in name.split("."):
                 thing = getattr(thing, step, None)
             if thing is None:
                 missing.append(f"{module_name}.{name}")
+    return missing
+
+
+def problems(modules):
+    """Names of WanGP that the engine needs and does not find."""
+    missing = not_there(modules, NEEDED)
     make = getattr(modules.get("wgp"), "generate_media", None)
     while hasattr(make, "__wrapped__"):
         make = make.__wrapped__
@@ -161,7 +173,16 @@ class Wangp:
 
     @property
     def held(self):
+        return self._ltx_held or self._taomate_held
+
+    @property
+    def _ltx_held(self):
         return bool(self.wgp is not None and getattr(self.wgp, "wan_model", None) is not None)
+
+    @property
+    def _taomate_held(self):
+        """WanGP keeps TaoMate's model apart from its main one, in a list of its extensions."""
+        return bool(self.wgp is not None and self.wgp.offload_registry.registered_names())
 
     def _write_config(self):
         file = self.config / "wgp_config.json"
@@ -233,15 +254,8 @@ class Wangp:
         session = WanGPSession(root=self.folder, config_path=file, output_dir=self.output, console_output=False, console_isatty=False)
         session.ensure_ready()
         import wgp
-        import importlib
         wgp.loras_cache_file = str(self.config / "loras_url_cache_v2.json")  # it writes that file, and the folder may be the person's own WanGP
-        modules = {}
-        for name in NEEDED:
-            try:
-                modules[name] = importlib.import_module(name)
-            except ImportError as error:
-                print(f"[engine] {name}: {error}")
-        missing = problems(modules)
+        missing = problems(self._modules(NEEDED))
         if missing:
             print(f"[engine] not found in this WanGP: {', '.join(missing)}")
             raise UserError(f"This WanGP ({self.version}) does not fit RulZ Video Upscaler, which was made for {TESTED}. "
@@ -249,12 +263,36 @@ class Wangp:
         ltx_tiled.apply_patches()
         self.session, self.wgp = session, wgp
 
+    @staticmethod
+    def _modules(names):
+        import importlib
+        modules = {}
+        for name in names:
+            try:
+                modules[name] = importlib.import_module(name)
+            except ImportError as error:
+                print(f"[engine] {name}: {error}")
+        return modules
+
+    def _taomate(self):
+        """WanGP's TaoMate, ready for the app's jobs. Throws a sentence when this WanGP has none that fits."""
+        missing = not_there(self._modules(NEEDED_TAOMATE), NEEDED_TAOMATE)
+        if not missing and not (self.wgp.get_model_def(taomate.MODEL) or {}).get(taomate.LORA_KEY):
+            missing = [f"{taomate.MODEL}: {taomate.LORA_KEY}"]
+        if missing:
+            print(f"[engine] not found in this WanGP: {', '.join(missing)}")
+            raise UserError(f"This WanGP ({self.version}) has no TaoMate that fits RulZ Video Upscaler, which was made for {TESTED}. "
+                            "Let the app install its own on the Engine page, or choose Upscale.")
+        taomate.apply_patches()
+        from postprocessing.spatial_upsamplers import require_upsampler_by_method
+        return require_upsampler_by_method(taomate.METHOD)
+
     # ---- models ----
 
-    def _lora_file(self, url):
+    def _lora_file(self, url, model=recipes.MODEL):
         """Where a LoRA belongs in the app's own folder. One that the person has already is lent to it from there: WanGP writes
         next to the LoRAs it uses, so it is never given a folder that is not the app's."""
-        own = Path(self.wgp.get_lora_local_path(self.wgp.get_lora_dir(recipes.MODEL), url)).resolve()
+        own = Path(self.wgp.get_lora_local_path(self.wgp.get_lora_dir(model), url)).resolve()
         if own.is_file() or not self.shared_loras or not own.is_relative_to(self.loras):
             return own
         theirs = self.shared_loras / own.relative_to(self.loras)
@@ -272,7 +310,8 @@ class Wangp:
         return own
 
     def missing_models(self):
-        """-> two lists of (name, bytes or None): what every render would download, and what only HDR needs."""
+        """-> three lists of (name, bytes or None): what every render with LTX would download, what only HDR needs, and what TaoMate
+        needs, which is None when this WanGP has no TaoMate that fits."""
         self.load()
         from shared.utils import download_space
         wanted = {"model_type": recipes.MODEL, "config": recipes.DECODER, "overrides": ""}
@@ -284,9 +323,12 @@ class Wangp:
         for url, where in ((recipes.REFINE_LORA, files), (recipes.HDR_LORA, only_hdr)):
             lora = str(self._lora_file(url))
             where[os.path.normcase(lora)] = download_space.File.source(url, lora)
-        files, only_hdr = ([file for file in some.values() if not os.path.isfile(file.path)] for some in (files, only_hdr))
+        for_taomate = self._taomate_files(download_space)
+        files, only_hdr, for_taomate = ([file for file in some.values() if not os.path.isfile(file.path)] if some is not None else None
+                                        for some in (files, only_hdr, for_taomate))
         try:
-            sizes = download_space._metadata(files + only_hdr, None) if files or only_hdr else {}
+            wanted = files + only_hdr + (for_taomate or [])
+            sizes = download_space._metadata(wanted, None) if wanted else {}
         except Exception as error:  # no internet: the names are enough
             print(f"[engine] sizes of the model files: {error}")
             sizes = {}
@@ -294,7 +336,33 @@ class Wangp:
         def said(file):
             size = sizes.get((file.repo, file.remote) if file.repo else file.url)
             return os.path.basename(file.path), size[0] if size else None
-        return [said(file) for file in files], [said(file) for file in only_hdr]
+        return [said(file) for file in files], [said(file) for file in only_hdr], None if for_taomate is None else [said(file) for file in for_taomate]
+
+    def _taomate_files(self, download_space):
+        """What WanGP would fetch for TaoMate, by its own way of fetching it: while a plan is collecting, nothing is downloaded."""
+        try:
+            handler = self._taomate()
+        except UserError:
+            return None
+        self._lora_file(self.wgp.get_model_def(taomate.MODEL)[taomate.LORA_KEY], taomate.MODEL)
+        with download_space.scope() as plan:
+            plan.collecting = []
+            handler.download(self.wgp.process_files_def, spatial_upsampling=f"{taomate.METHOD}*2")
+            return {os.path.normcase(os.path.abspath(file.path)): file for file in plan.collecting}
+
+    def _room_for_taomate(self):
+        """WanGP looks at the space for these files one by one, so the disk could be full after most of them were downloaded."""
+        from shared.utils import download_space
+        from shared.utils.download import DownloadError
+        try:
+            download_space.check((self._taomate_files(download_space) or {}).values())
+        except DownloadError as error:
+            raise UserError(plain_error(str(error))) from None
+
+    def _make_way(self, for_taomate):
+        """Both models at once are too much for most PCs, so the one that is not needed goes first."""
+        if self._ltx_held if for_taomate else self._taomate_held:
+            self.release()
 
     def release(self):
         """Give the graphics memory back."""
@@ -311,9 +379,14 @@ class Wangp:
     def render(self, settings, how, on_status, on_download, stopping):
         """Run one recipe -> the finished video file. how: what ltx_tiled has to know (`own_job`). stopping() -> True ends it."""
         self.load()
-        for lora in (*settings["activated_loras"], *((recipes.HDR_LORA,) if "&" in settings["video_prompt_type"] else ())):
+        with_taomate, hdr = how["kind"] == "taomate", "&" in settings.get("video_prompt_type", "")
+        if with_taomate:
+            self._taomate()
+            self._lora_file(self.wgp.get_model_def(taomate.MODEL)[taomate.LORA_KEY], taomate.MODEL)
+            self._room_for_taomate()
+        for lora in (*settings.get("activated_loras", ()), *((recipes.HDR_LORA,) if hdr else ())):
             self._lora_file(lora)
-        last = {"error": None}
+        self._make_way(with_taomate)
 
         def careful(function):
             def call(*args):
@@ -344,6 +417,7 @@ class Wangp:
                     if stopping():
                         job.cancel()
         finally:
+            problem = ltx_tiled.own_job.get("problem")
             ltx_tiled.own_renders["count"] -= 1
             ltx_tiled.own_job.clear()
             gen.pop("download_progress_callback", None)
@@ -354,8 +428,8 @@ class Wangp:
         if result.success and files and os.path.isfile(files[-1]):
             return files[-1]
         errors = list(result.errors or [])
-        last["error"] = str(getattr(errors[0], "message", errors[0])) if errors else "WanGP returned no video."
-        raise UserError(plain_error(last["error"], hdr="&" in settings["video_prompt_type"]))
+        said = plain_error(problem or (str(getattr(errors[0], "message", errors[0])) if errors else "WanGP returned no video."), hdr)
+        raise CardFull(said) if said in (OUT_OF_MEMORY, OUT_OF_MEMORY_HDR) else UserError(said)
 
 
 def plain_error(text, hdr=False):
@@ -364,7 +438,7 @@ def plain_error(text, hdr=False):
     low = text.lower()
     if "vram" in low or "out of memory" in low or "outofmemory" in low:
         return OUT_OF_MEMORY_HDR if hdr else OUT_OF_MEMORY
-    if "perc_reserved_mem_max" in low or "ram" in low.split() or any(words in low for words in ("not enough memory", "unable to allocate", "memoryerror", "winerror 1455")):
+    if "perc_reserved_mem_max" in low or "ram" in low.split() or any(words in low for words in ("not enough memory", "unable to allocate", "memoryerror", "winerror 1455", "os error 1455")):
         return f"The PC ran out of memory (RAM). Close other programs or use a shorter {'video' if hdr else 'shot'}, then start again. Finished parts are kept."
     if "insufficient space" in low:
         return f"There is not enough space for the models. {text.split('. ', 1)[-1]}"

@@ -225,13 +225,13 @@ video file is refused. Open the video itself.
 
 ## Loop
 
-The **Loop** button beside the speaker button (P) plays a range over and over,
-and is remembered between runs. With Fixed length on it loops the clip box;
-otherwise from In to Out (In alone runs to the end, Out alone from the start);
-with nothing marked, the whole video. The last frame shown is the last frame of
-the clip, as Out is exclusive. Play starts at the start of the range if the
-playhead is outside it or on its last frame. Moving the box or the marks while
-it plays counts at once. A range of one frame does not loop.
+The **Loop** button beside the speaker button (P) plays a range over and over, and is remembered between runs. With
+Fixed length on it loops the clip box; otherwise from In to Out (In alone runs to the end, Out alone from the start);
+with nothing marked, the whole video.
+
+The last frame shown is the last frame of the clip, as Out is exclusive. Play starts at the start of the range if the
+playhead is outside it or on its last frame. Moving the box or the marks while it plays counts at once. A range of one
+frame does not loop.
 
 ## Next and previous video
 
@@ -419,14 +419,13 @@ resize it (right and down make it larger); hold a key down to go faster.
 - The filter order on export is rotate, flip, crop, colour match, scale, then
   frame-rate change. A lower frame rate runs right after the crop instead, so
   the later steps see fewer frames.
-- **Settings → Keep crop and length for the next video** (off by default,
-  remembered) carries the crop box with its Aspect choice, the "Scale to" size
-  and Fixed length to the next video you open, also after Close video. It does
-  not carry rotation, flip, colour match or distortion repair. Another frame
-  size gets a box of the same shape, about as large for that frame and at the
-  same place in it. The crop is not carried if the picture was rotated, flipped
-  or repaired; the status bar says so. No crop or Fixed length setup is kept
-  when you quit the app.
+- **Settings → Keep crop and length for the next video** (off by default, remembered) carries the crop box with its
+  Aspect choice, the "Scale to" size and Fixed length to the next video you open, also after Close video. It does not
+  carry rotation, flip, colour match or distortion repair.
+
+  Another frame size gets a box of the same shape, about as large for that frame and at the same place in it. The crop
+  is not carried if the picture was rotated, flipped or repaired; the status bar says so. No crop or Fixed length setup
+  is kept when you quit the app.
 
 </details>
 

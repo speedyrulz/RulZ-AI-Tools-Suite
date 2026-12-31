@@ -6,12 +6,15 @@ press Start, then compare before and after. Nothing is uploaded: the work is don
 **What to expect:** it was tested with real renders on one clip and one card, an RTX 4060 Ti with 16 GB. Scenery and things that
 move slowly came out a little crisper than with plain enlarging. The gain is modest, and the real Full HD version of that clip still
 looked clearly better. Small faces that move fast gained nothing: the model redraws them wrong, so the app keeps your clip there and
-they are only enlarged. HDR, 2K and still pictures were not tried on a card yet.
+they are only enlarged. TaoMate was tried on two close-ups of faces, on an RTX 4060 Ti and an RTX 5070 Ti: hair, eyes and skin came out clearly sharper and the
+people stayed themselves, but some skin marks were made up. HDR, 2K and still pictures were not tried on a card yet.
 
 ![A clip with a box around a subject, the choices beside it and the shots below](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/catalog/rulz-video-upscaler/screenshots/01-upscale.png)
 
 ## Recent versions
 
+- **0.2.0**: adds TaoMate, which redraws a video with real detail from up to 6 photos of the people and things in it. It draws with
+  MiniMax H3, has license rules of its own and downloads about 42 GB on its first render (`RulZ-Video-Upscaler-Setup-0.2.0.exe`).
 - **0.1.0**: the first version. Upscales a clip or a picture to Full HD or 2K, with boxes for faces and objects, a mode that
   redraws only the boxes, and an experimental HDR mode. It keeps your clip where the model gets it wrong, finds hard cuts, keeps finished parts, compares before and after,
   and sets up its engine itself or uses the WanGP you have (`RulZ-Video-Upscaler-Setup-0.1.0.exe`).
@@ -23,7 +26,7 @@ they are only enlarged. HDR, 2K and still pictures were not tried on a card yet.
 | Windows | 10 or 11, 64-bit |
 | Graphics card | NVIDIA RTX with driver 580 or newer. Tested on an RTX 4060 Ti with 16 GB, where a Full HD render left more than half of it free |
 | Main memory | About 45 GB were in use on the test PC during a render. PCs with 32 GB or less were not tried |
-| Free disk space | About 55 GB: about 10 GB for WanGP and its Python, about 43 GB for the models |
+| Free disk space | About 55 GB: about 10 GB for WanGP and its Python, about 43 GB for the models. TaoMate needs about 42 GB more |
 | Internet | For the setup only |
 
 ## Install
@@ -54,6 +57,8 @@ they are only enlarged. HDR, 2K and still pictures were not tried on a card yet.
 - **Refine objects:** only what is inside your boxes is redrawn. The rest of the picture and its size stay as they are.
 - **HDR (experimental):** turns a normal video into HDR10. It always takes the whole video, 17 to 2993 frames, without boxes
   and shots.
+- **TaoMate (experimental):** redraws a video with real detail taken from up to 6 photos of the people in it. It draws with
+  **MiniMax H3** and has rules of its own, see below.
 - **Fast or Full:** Fast starts from your clip and does the last 3 of the model's 8 steps, so it stays closest to what is
   there. Full does all 8 steps, redraws more and takes 2 to 3 times as long. Boxes always get all 8 steps. On the RTX 4060 Ti, 78
   frames from 854 x 480 to Full HD with one box took about 10 minutes with Fast and 20 with Full.
@@ -68,6 +73,25 @@ they are only enlarged. HDR, 2K and still pictures were not tried on a card yet.
 
 <sub>The screenshots show a small clip drawn for them, and a made-up PC. The sharper side was drawn too: it is not a result of the
 model.</sub>
+
+<details>
+<summary>TaoMate: real detail from photos, drawn with MiniMax H3</summary>
+
+- **Photos:** add up to 6 sharp ones and say in a few words who or what is on each. A photo can count for every shot or for one.
+  Use only photos of people who agreed. It also works without any.
+- **How much it redraws:** more gives more new detail, and can change a face more. The light and the colors always come from
+  your clip.
+- **Who may use it:** the license of MiniMax H3 is written for everywhere but the US, the EU, the UK and South Korea, also for
+  what you make with it. In the US you can use it here for personal, non-commercial purposes only. For anything else in these places
+  you need [permission from MiniMax](https://platform.minimax.io/h3-license) first. TaoMate's own files are for academic research and
+  demonstration only, wherever you are. The app asks which case is yours before the first render.
+- Say clearly that your results were made with AI when you show them in public. Forbidden use can be reported on the
+  [issues page](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/issues).
+- On an RTX 4060 Ti a shot of 2.5 seconds took about 6 minutes, with about 5 GB of the card in use. Small skin marks can be made up, more
+  of them without a photo.
+- The first render downloads its models, about 42 GB. It works with videos only, and none that are HDR.
+
+</details>
 
 <details>
 <summary>Boxes: extra care for faces, signs and objects</summary>
@@ -154,7 +178,8 @@ In the comparison:
 - It uses one graphics card at a time.
 - Small faces that move fast do not get better, they are only enlarged.
 - HDR is experimental and for videos only.
-- The TaoMate engine for shots with a lot of movement, DLSS, Real skin and Fast HDR were left out. The
+- TaoMate is experimental and for videos only.
+- DLSS, Real skin and Fast HDR were left out. The
   [README](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/blob/main/apps/rulz-video-upscaler/README.md#what-it-cannot-do-yet)
   says why.
 
@@ -168,6 +193,9 @@ In the comparison:
   [LTX-2.x Community License](https://github.com/Lightricks/LTX-2/blob/main/LICENSE-2_x): free for people and for companies
   with less than $10 million yearly revenue. Say that your results are made with AI, and make no pictures of real people
   without their consent.
+- TaoMate draws with [MiniMax H3](https://huggingface.co/MiniMaxAI/MiniMax-H3) by MiniMax, under the
+  [MiniMax H3 Community License](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE), and
+  [TaoMate-RefVSR](https://huggingface.co/TaoLiveAIGC/TaoMate-RefVSR) by TaoLiveAIGC, for academic research and demonstration only.
 - WanGP and the models are not part of the app. They are downloaded to your PC after you accepted their licenses. Neither
   their makers nor Crisálida Pictures made this app or endorse it.
 

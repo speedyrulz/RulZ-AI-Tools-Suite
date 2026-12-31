@@ -89,6 +89,12 @@ It runs on your own computer and listens only to your own computer by default.
 | **0.48.4** | After you answer a question with the keyboard, the focus is back on the button that asked it instead of at the top of the page. |
 | **0.48.3** | **Easier to read and to use without a mouse, from an audit of the screens.** Findings and fixes have plain names ("Copies training photos", `learning_rate × 0.5`) instead of ids, scores have one decimal, and the help that was cut off inside long field labels is printed under the field. **Knowledge** opens on the model you picked on **Recommend** and prints what the ratings mean. A tab opens at its top. **Find runs** keeps the keyboard inside the panel and closes with Esc from every field. A screen reader hears names for dialogs, checkboxes, headings and the likeness chart. In the new look a long model summary is cut with **More**, and **Save settings** stands above **Appearance**, which it does not save. |
 | **0.48.2** | **Speed fix from an audit.** The **Recommend** tab reads the saved dataset checks of several folders at the same time and shows each one when it is there. |
+
+<details>
+<summary>Versions 0.38.0 to 0.48.1</summary>
+
+| Version | Highlights |
+| --- | --- |
 | **0.48.1** | **Fixes from an audit of the screens.** Without a scanned dataset the recommendation says that it uses defaults for the dataset size. The first question about dark or light works with the keyboard. |
 | **0.48.0** | **Recommends Fizgig's preview recipe** when your RulZ AI Trainer is 5.32.0 or newer: samples and likeness probes render with the models, LoRAs, steps and CFG of Fizgig's previews. An older Trainer gets the recommendations it had. A run's own next settings keep that run's recipe. See [Recommendations](Trainer-Optimizer-Recommendations) |
 | **0.47.1** | **Fixes from an audit.** A run that was resumed, or restarted after a GPU memory error, is read with its earlier logs. RulZ AI Trainer's own best LoRA is offered under best checkpoints. **Propose fixes** no longer offers changes the Trainer would refuse with the run's other settings. Race runs and the time estimate open faster, and the app starts faster on Windows. |
@@ -110,6 +116,8 @@ It runs on your own computer and listens only to your own computer by default.
 | **0.38.2** | **Faster and lighter.** The app starts about a second sooner, because the check at every start no longer loads its largest library only to throw it away. **Runs**: a run opens faster, runs you looked at earlier no longer stay in memory until the page is reloaded, and finding the run a config came from is quick even when its folder was moved. **Recommend**: the first time estimate after a start comes several times sooner. Results and settings are unchanged. |
 | **0.38.1** | A program on the app's port that is not a web server no longer stops the tray icon with an error: the start now says that the port is in use. |
 | **0.38.0** | **Fixes from an audit: 65 bugs.** **Recommend**: MiniMax-H3 with video clips no longer gives a config the trainer refuses; a base config keeps `compile_model`, both Wan files and the linked model, and is checked against the chosen variant; clips count toward the steps only in recipes that train them; captions saved as UTF-16, with a byte order mark or in the Windows encoding are read, as are JSON captions, video captions, `.avif`, `.avi` and `.m4v`; phone photos are measured the way they are shown; a trigger of several words no longer gives a false warning; the time estimate compares the resolution really trained; the job name follows the model, so a new recommendation no longer saves over the earlier config. **Runs**: the checkpoints of Wan 2.2 14B's two experts and images of runs with several people are found; a resumed run shows only the kept part; a race is compared over equal steps only, without rows that were dropped, and each racer is read on its own; a crashed run says so. **Queue on vast.ai** asks before it uploads files outside the dataset folders and refuses missing datasets. **Start**: Python 3.11 or newer is needed, outdated packages are updated, an HTTP proxy no longer confuses the start, and a damaged or read-only settings file no longer stops the page. |
+
+</details>
 
 <details>
 <summary>Older versions</summary>

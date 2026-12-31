@@ -74,6 +74,12 @@ your own graphics card and keeps only the ones that match. Nothing is uploaded a
 | 1.22.5 | **Fixes from an audit of the screens.** **Remove** and **Generate checklist** ask before they drop a checklist you edited, and the export window keeps what you typed. A note explains why the settings are locked after a search, with a **New search** button. An export of one search lists the pictures it left out and why. The keyboard stays where you are after buttons such as **Suggest** and **Start export**. Confidence is shown as 0 to 1 everywhere, and status words are easier to read in the light theme. |
 | 1.22.4 | **Speed fixes from an audit.** **Review** of a search with thousands of pictures opens more than twice as fast. The page opens without waiting until Chromium has started; a website search still waits for it. |
 | 1.22.3 | **Speed fixes from an audit.** **Review** opens faster after a search, because it shows the thumbnails that are already on the page: before, 40 photos of 12 megapixels took 1.9 s of processor time again (measured on a Linux server's processor). A past search opened again after a reload does not make its thumbnails again either. The confidence slider follows the mouse better in searches with many matches. |
+
+<details>
+<summary>Versions 1.17.5 to 1.22.2</summary>
+
+| Version | What changed |
+| --- | --- |
 | 1.22.2 | **Fixes from an audit of the screens.** Used with the keyboard, the page keeps your place when you start, pause or finish a search, mark a picture right or wrong, or cancel a question about a saved checklist, and Esc closes those questions. When the app itself has stopped, the message says how to start the app instead of showing the command for the model. |
 | 1.22.1 | **Fixes from an audit.** Pages with **Press Load more** are read about a third faster and no longer freeze the app. The app now opens when Chromium can't be started, and says so only for a website search. A search whose Chromium stops halfway ends as **Failed** with a clear message instead of **Done** with most pictures missing. **Download zip** works for pictures with very old file dates. The app also starts faster on Windows. |
 | 1.22.0 | **Galleries with a Load more button.** Tick the new **Press Load more and collect while scrolling** box and a website search presses buttons such as "Load more" or "Show more photos", up to 20 times a page, and keeps what appears, also on pages that drop the pictures you have scrolled past. It is off by default and never used with a saved sign-in. Two workflow searches started at the same moment can no longer end up on the same model server. |
@@ -86,6 +92,8 @@ your own graphics card and keeps only the ones that match. Nothing is uploaded a
 | 1.17.7 | **Lighter on memory, from an audit.** Same results. The cards of a search with large JPEG photos show small previews, so the browser tab needs about half the memory (80 photos of 12 MP: about 510 MB instead of 1,040 MB); a click and **Download** still give the original. Very large PNG and WebP pictures are no longer all unpacked at the same moment, and looking for near-duplicates and the training export need up to 45% less memory for them. Downloading a zip, saving a search with thousands of matches and opening many big past searches one after another take much less memory too. |
 | 1.17.6 | **Searches with two or more descriptions are a little faster.** The model now answers all questions about a picture while it still has that picture in memory, so it reads each picture about once instead of about twice. Measured on an RTX 3090: 7 to 10% more pictures per minute with two or three descriptions, with the same yes/no answers. A search with one description is as fast as before. |
 | 1.17.5 | **Faster searches, from an audit.** Same results. A picture host that is slow, down or asks for a pause no longer holds up the pictures of all other hosts. Folder searches and re-checks look for near-duplicates in several pictures at once: a folder of PNG or WebP pictures that was searched before is done about three times sooner. With **Respect robots.txt** on, the hosts of a page's pictures are asked at the same time. Searches with thousands of matches open, scroll and switch tabs faster, and a zip of many small pictures downloads several times faster. |
+
+</details>
 
 <details>
 <summary>Older versions</summary>

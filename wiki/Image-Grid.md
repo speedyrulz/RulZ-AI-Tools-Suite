@@ -67,6 +67,12 @@ it, and you can label the rows and columns ("Step 500", "Step 1000", "CFG 4"…)
 | **1.14.4** | Fixes from an audit of the screens. Pictures can be moved with the keyboard: **Alt+arrow keys**, or *Move* in the right-click menu. The new look fits its smallest window: the title, the zoom and **Add images** are no longer cut off. Hold the mouse over the status line to read all of it. Screen readers say the look choices, the text box of the edit dialogs and the title of each question. |
 | **1.14.3** | Internal clean-up from an audit: unused code removed. Nothing looks or works differently. |
 | **1.14.2** | Fixes from an audit of the screens. Pictures can be selected with the arrow keys, Home and End, and the Menu key or Shift+F10 opens their menu. In the old look every toolbar button stays in view in a narrow window, **Remove** is off until a picture is selected, and drop-downs show when they have the keyboard. Fields have names for screen readers. |
+
+<details>
+<summary>Versions 1.6.4 to 1.14.1</summary>
+
+| Version | Highlights |
+| --- | --- |
 | **1.14.1** | Fixes from an audit: with two windows open, each keeps the options you changed in the other one. **From folders** no longer makes a grid that is too big to save, and says what to choose instead. Large grids with several lines of text react faster. |
 | **1.14.0** | **Mark a detail…** shows the same area of every picture enlarged. |
 | **1.13.0** | Rows that are only as high as their own pictures, and **Crop to shape**. |
@@ -79,6 +85,8 @@ it, and you can label the rows and columns ("Step 500", "Step 1000", "CFG 4"…)
 | **1.6.6** | Fixes from a review of the app: pictures you edit after adding them are no longer saved stretched or turned twice, and your own pictures are better protected when you save. |
 | **1.6.5** | Uses less memory, above all while saving a grid of same-size pictures. |
 | **1.6.4** | Faster saving, and big grids respond faster. |
+
+</details>
 
 <details>
 <summary>Every version in detail</summary>

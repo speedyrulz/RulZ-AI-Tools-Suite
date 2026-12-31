@@ -173,6 +173,8 @@ ul { padding: 0; list-style: none; }
 .vu-photo__name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
 .vu-photo .rz-btn { padding: 0 var(--space-2); }
 .vu-photo--empty { justify-content: center; border: 1px dashed var(--border-strong); cursor: pointer; }
+.vu-taophotos { display: flex; flex-direction: column; gap: var(--space-4); }
+.vu-taophoto { display: flex; flex-direction: column; gap: var(--space-2); }
 .vu-photo--empty:hover, .vu-photo.is-over { color: var(--text); border-color: var(--accent); background: var(--accent-soft); }
 .vu-keys { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .vu-keychip { display: inline-flex; align-items: center; border: 1px solid var(--border-strong); border-radius: var(--radius-full); color: var(--body); }
@@ -302,6 +304,10 @@ ul { padding: 0; list-style: none; }
 .vu-list li::marker { color: var(--accent); }
 .vu-list .vu-link, .vu-p .vu-link { display: inline; }
 .vu-list .vu-link .rz-icon, .vu-p .vu-link .rz-icon { display: inline-block; margin-left: var(--space-1); vertical-align: -2px; }
+.vu-choices { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; margin: 0; padding: 0; border: 0; }
+.vu-choices legend { margin-bottom: var(--space-2); padding: 0; }
+.vu-choice { display: flex; align-items: flex-start; gap: var(--space-3); font: var(--text-body); color: var(--body); cursor: pointer; }
+.vu-choice input { flex: none; margin-top: 3px; accent-color: var(--accent); }
 .vu-set { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); }
 .vu-set + .vu-set { padding-top: var(--space-4); border-top: 1px solid var(--border); }
 .vu-set .vu-folder { width: 100%; }

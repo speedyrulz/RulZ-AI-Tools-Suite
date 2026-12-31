@@ -27,9 +27,19 @@ Open Settings with the gear button in the top bar. Most people never need to cha
 <summary>More about the tray, the shortcut, the GitHub token and the keys</summary>
 
 - **Tray:** Closing the window keeps the launcher running next to the clock. Its menu has **Recently used** and **My apps** (the same apps as the taskbar jump list), **Open launcher**, **Check for updates** and **Quit**; clicking the icon opens the launcher. The tooltip says how many updates there are, and while the launcher sits there it looks for them every 6 hours (when the update check at start is on). **Quit** asks first while an app is installing. Uses about 200 MB of memory.
-- **Quick-launch shortcut:** Click the field and press a key combination with Ctrl, Alt or the Windows key (Ctrl+Alt+Space is suggested); **Clear** removes it. The combination opens a search box over any program: type, press Enter to start the highlighted app (the top one unless you move with the arrow keys), Esc closes it. Only installed apps are listed; empty, it shows the ones you used last. An app that needs setup or repair opens its page in the launcher instead. If another program already uses the combination, Settings says so and keeps the old one.
-- **GitHub token:** Optional. Without a token the launcher can ask GitHub 60 times an hour, and that allowance is shared by everything on your internet connection; with one, 5,000. Paste a token and press **Save**: the launcher checks it with GitHub first, then keeps it encrypted on this PC. It is sent only to GitHub's API, never with downloads. **Check** shows whose token it is and how many requests are left this hour (without a token, how many of the 60 are left); **Remove** deletes it, after asking. **Create a token on GitHub** opens GitHub's page for a new fine-grained token: read-only access to public repositories is enough, with no other permissions. If GitHub stops accepting the token (it expired or was revoked), the launcher carries on without it and Settings says so.
-- **Keys:** The Hugging Face token, the vast.ai API key and the Civitai token, for the apps that use them. Each shows where it comes from; **Save** stores a new one and **Remove** deletes the saved one after asking. They are saved as plain text files in your user profile, the same ones `hf auth login`, the vastai CLI and RulZ AI Trainer use, so removing one here removes it for them too. A key set as an environment variable wins and can't be removed here. Keys are never shown again and are not checked online. The Training Captioner doesn't use the Hugging Face token from here, because it sends its token to the rented machine: type one there if you need it. RulZ Model Quantization Optimizer uses all three on your PC, but sends a Hugging Face or Civitai token to a rented machine only from its own `.env` file.
+- **Quick-launch shortcut:** Click the field and press a key combination with Ctrl, Alt or the Windows key (Ctrl+Alt+Space is suggested); **Clear** removes it. The combination opens a search box over any program: type, press Enter to start the highlighted app (the top one unless you move with the arrow keys), Esc closes it.
+
+  Only installed apps are listed; empty, it shows the ones you used last. An app that needs setup or repair opens its page in the launcher instead. If another program already uses the combination, Settings says so and keeps the old one.
+- **GitHub token:** Optional. Without a token the launcher can ask GitHub 60 times an hour, and that allowance is shared by everything on your internet connection; with one, 5,000. Paste a token and press **Save**: the launcher checks it with GitHub first, then keeps it encrypted on this PC.
+
+  It is sent only to GitHub's API, never with downloads. **Check** shows whose token it is and how many requests are left this hour (without a token, how many of the 60 are left); **Remove** deletes it, after asking. **Create a token on GitHub** opens GitHub's page for a new fine-grained token: read-only access to public repositories is enough, with no other permissions.
+
+  If GitHub stops accepting the token (it expired or was revoked), the launcher carries on without it and Settings says so.
+- **Keys:** The Hugging Face token, the vast.ai API key and the Civitai token, for the apps that use them. Each shows where it comes from; **Save** stores a new one and **Remove** deletes the saved one after asking. They are saved as plain text files in your user profile, the same ones `hf auth login`, the vastai CLI and RulZ AI Trainer use, so removing one here removes it for them too.
+
+  A key set as an environment variable wins and can't be removed here. Keys are never shown again and are not checked online. The Training Captioner doesn't use the Hugging Face token from here, because it sends its token to the rented machine: type one there if you need it.
+
+  RulZ Model Quantization Optimizer uses all three on your PC, but sends a Hugging Face or Civitai token to a rented machine only from its own `.env` file.
 
 </details>
 
@@ -256,12 +266,19 @@ At startup (if the update check is on) the launcher checks its own latest GitHub
 
 | Version | What changed |
 | --- | --- |
-| 1.66.2 | The pages of RulZ Image Crawler, Image Preparer, ComfyUI Launcher, LLM Trainer, Model Merger, Music Trainer and Clip Extractor have new pictures of their current versions. The launcher itself works as before. |
+| 1.66.3 | The pages of RulZ Image Crawler, Image Preparer, Pose and Body Match, ComfyUI Launcher, LLM Trainer, Model Merger, Music Trainer and Clip Extractor have new pictures of their current versions. The launcher itself works as before. |
+| 1.66.2 | The guides of the launcher and its apps are easier to scan: long sections and older versions fold into boxes. Corrects which Python [Prerequisites](Prerequisites) lists for RulZ Huggingface Manager, RulZ AI Trainer and RulZ Music Trainer. |
 | 1.66.1 | The pages of RulZ Image Organizer, Image Preparer, Pose and Body Match, ComfyUI Launcher, File Manager, Image Crawler, LLM Trainer, Model Merger, Music Trainer, Clip Extractor and Render have new pictures of their current versions. The launcher itself works as before. |
 | 1.66.0 | Adds [RulZ Video Upscaler](Video-Upscaler) to the **Video** category. [Job notifications](#job-notifications) tell you when one of its renders ends. |
 | 1.65.7 | The pictures of the launcher and eleven apps are new. The launcher itself works as before. |
 | 1.65.6 | Headings and labels are in normal letters instead of capitals. |
 | 1.65.5 | The page of RulZ Pose and Body Match has the updated description of its version 0.9.5. The launcher itself works as before. |
+
+<details>
+<summary>Versions 1.54.5 to 1.65.4</summary>
+
+| Version | What changed |
+| --- | --- |
 | 1.65.4 | The pages of RulZ Image Organizer, Image Crawler, Image Grid, Image Tournament, Pose and Body Match and Workflow to Bucket Helper have the updated descriptions of their new versions. The launcher itself works as before. |
 | 1.65.3 | The pages of RulZ Music Trainer, LLM Trainer, Training Captioner, Clip Extractor, Image Preparer, HF Manager, Model Library and ComfyUI Launcher have the updated descriptions of their new versions. The launcher itself works as before. |
 | 1.65.2 | The page of RulZ File Manager has the updated description of its version 0.7.6. The launcher itself works as before. |
@@ -306,6 +323,8 @@ At startup (if the update check is on) the launcher checks its own latest GitHub
 | 1.54.7 | Less work in the background: while its window can be seen, the launcher looks every 10 seconds which apps run. It started a new PowerShell for each look; now one stays open for this (about 100 MB of memory) and a look takes a small part of the processor time it did. It closes half a minute after the window is hidden, minimized or covered. **Running** shows as quickly as before. |
 | 1.54.6 | More speed-ups. **Start**: the launcher's program is kept in compiled form after the first start and its page is half the size, and the window no longer waits up to 3 seconds for an app on a drive or share that is slow or off (its card then turns to **Files missing** a moment later). **Installs**: an open log view stays quick with thousands of lines, and the moving progress bar takes less work. **Stop**: a window app that closes quickly is reported as stopped up to a second sooner. The green dot next to **Running** no longer pulses: it kept the whole window drawing for as long as an app ran. **Workflows (preview)**: looking back at pictures and captions no longer reads them all again every second while a later step works. |
 | 1.54.5 | Nothing new to see: a test of the job notifications that could, rarely, fail for no reason when a release was built is now reliable. The launcher itself works as before. |
+
+</details>
 
 <details>
 <summary>Versions 1.20.0 to 1.54.4</summary>

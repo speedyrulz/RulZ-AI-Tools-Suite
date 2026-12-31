@@ -673,10 +673,11 @@ is removed for good by a batch.
 
 - **The list** has the files that will move (name, path, size, and the kept copy for duplicates), the files left as they
   are with the reason, warnings (links that point at a file, workflows that use it) and the space it frees.
-- **Last copy** (0.21.0): a file of which no healthy copy would be left says so, and the top of the dialog says how
-  many there are. A copy counts only when it is another file (not a link to it or another path of it), stays where it
-  is, is in a source that is turned on, has a current hash and no problem, and is on disk as the last scan saw it. A file
-  without a current hash says that the app cannot tell. It is a warning: you can still move the files.
+- **Last copy** (0.21.0): a file of which no healthy copy would be left says so, and the top of the dialog says how many
+  there are. A copy counts only when it is another file (not a link to it or another path of it), stays where it is, is
+  in a source that is turned on, has a current hash and no problem, and is on disk as the last scan saw it.
+
+  A file without a current hash says that the app cannot tell. It is a warning: you can still move the files.
 - **Hard links:** a file that is a hard link of its kept copy frees no space, so it is unticked; tick it to move it
   anyway.
 - **Keep one copy of each** skips the groups you keep on purpose (0.20.0) and says so.

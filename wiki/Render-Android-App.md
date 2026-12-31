@@ -56,9 +56,17 @@ While phone access is on, closing RulZ Render's window hides it in the tray, so 
 | **0.1.11** (2026-12-30) | When you cancel a job or a batch with a keyboard, the focus goes on to the next job or to the heading of the batch instead of being lost. Not tried on a real phone. |
 | **0.1.10** (2026-12-30) | Fixes from an audit of the screens. The notice that the app is reconnecting no longer covers the Start button. **Use these settings** offers **Undo**, so a prompt you typed is not lost. Cancelling a job that has started asks first. Details show model names instead of internal ids, and a waiting job says why only once. Easier to read in the light theme, and clearer for screen readers and keyboards. Not tried on a real phone. |
 | **0.1.9** (2026-12-28) | Fixes from an audit. Sending or fetching a file on weak mobile data is no longer cut off. After a fast scroll the pictures you look at load first, and the gallery stays where it was after a reconnect. Without a connection the phone no longer retries many times a second, and new models appear without a restart. |
+
+<details>
+<summary>Versions 0.1.0 to 0.1.8</summary>
+
+| Version | Highlights |
+| --- | --- |
 | **0.1.8** (2026-12-27) | Fixes from an audit of the screens: **Forget this computer** in Settings asks first and says that the Create and Video settings saved on the phone are deleted too, a line says that a tap turns a trigger word off or on, and warnings are easier to read in the light theme. |
 | **0.1.4** (2026-12-20) | New name, nothing else changes. It installs over the old app and stays paired. |
 | **0.1.3** (2026-12-16) | Kept in step with RulZ Render 0.13.0. A rented card is neither shown nor usable on the phone. |
 | **0.1.2** (2026-12-16) | Kept in step with RulZ Render 0.12.0. Pictures made with a ComfyUI workflow show without their prompt or settings. |
 | **0.1.1** (2026-12-16) | Kept in step with RulZ Render 0.11.0. Nothing changes in how the app works. |
 | **0.1.0** (2026-12-13) | First release: Create, Video, Queue and Gallery, several computers, batch-finished notifications. Not yet tried on a real phone. |
+
+</details>

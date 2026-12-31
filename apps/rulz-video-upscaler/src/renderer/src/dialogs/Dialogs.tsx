@@ -1,7 +1,7 @@
 // Every dialog of the window. The store says which one is open.
 import { useLayoutEffect, useRef, useState } from 'react'
 import { Copy, ExternalLink, FolderOpen, Monitor, Moon, Sun } from 'lucide-react'
-import type { FolderKind, LinkId } from '@shared/types'
+import type { FolderKind, H3Basis, LinkId } from '@shared/types'
 import { bytesText } from '../lib/format'
 import type { DialogState, State, Store } from '../store'
 import { copyText } from '../ui/copy'
@@ -66,6 +66,48 @@ function LicenseDialog(props: { store: Store; which: 'ltx' | 'wangp'; busy: bool
   )
 }
 
+const H3_CHOICES: { value: H3Basis; label: string }[] = [
+  { value: 'outside', label: 'I am outside the US, the EU, the UK and South Korea, and use the results only there' },
+  { value: 'us-personal', label: 'I am in the US and use it only personally, not commercially' },
+  { value: 'permission', label: 'I have my own written permission from MiniMax for where I am' }
+]
+
+function H3Dialog(props: { store: Store; busy: boolean }): React.JSX.Element {
+  const { store, busy } = props
+  const [basis, setBasis] = useState<H3Basis | null>(null)
+  return (
+    <Dialog
+      id="vu-h3" title="The license of MiniMax H3" onClose={() => store.openDialog(null)}
+      foot={
+        <>
+          <button type="button" className="rz-btn rz-btn--ghost" data-autofocus onClick={() => store.openDialog(null)}>Not now</button>
+          <button type="button" className="rz-btn rz-btn--primary" disabled={busy || basis === null} onClick={() => { if (basis) void store.agreeH3(basis) }}>I agree, start</button>
+        </>
+      }
+    >
+      <p className="vu-p">TaoMate draws with MiniMax H3, a model by MiniMax. Neither is part of this app. What is not on this PC yet is downloaded now, up to about 42 GB.</p>
+      <p className="vu-p">In short:</p>
+      <ul className="vu-list">
+        <li>In the US you can use it here for personal, non-commercial purposes only. For anything commercial there, and for any use in the EU, the UK and South Korea, also of the results, you need permission from MiniMax first: <LinkButton store={store} link="h3-permission">Ask MiniMax</LinkButton></li>
+        <li>TaoMate's own files are for academic research and demonstration only, not for commercial use, wherever you are.</li>
+        <li>Say clearly that your results were made with AI when you show them in public.</li>
+        <li>Do not imitate a person without their consent, and do not harm, deceive or harass anyone. The full list is in Section V and Exhibit A of the license.</li>
+        <li>Do not use the results to improve other AI models.</li>
+      </ul>
+      <fieldset className="vu-choices">
+        <legend className="vu-field__label">Which is true for you?</legend>
+        {H3_CHOICES.map((c) => (
+          <label key={c.value} className="vu-choice">
+            <input type="radio" name="vu-h3-basis" value={c.value} checked={basis === c.value} onChange={() => setBasis(c.value)} />
+            <span>{c.label}</span>
+          </label>
+        ))}
+      </fieldset>
+      <p className="vu-p">The full text counts: <LinkButton store={store} link="h3-licence">MiniMax H3 Community License Agreement</LinkButton></p>
+    </Dialog>
+  )
+}
+
 export function FolderRow(props: { store: Store; label: string; hint: string; path: string | null; none?: string; kind: FolderKind; clear?: 'wangp' | 'models'; disabled?: boolean }): React.JSX.Element {
   const { store, label, hint, path, kind, clear, disabled } = props
   return (
@@ -103,6 +145,7 @@ function SettingsDialog(props: { store: Store; s: State }): React.JSX.Element {
           <li>The upscaling engine is taken from Morpho, a part of <LinkButton store={store} link="morpho">crisalida-studio</LinkButton> by Crisálida Pictures (MIT License).</li>
           <li>It runs on <LinkButton store={store} link="wangp">WanGP by DeepBeepMeep</LinkButton> (WanGP Community License 2.0). WanGP is installed separately. Its maker has nothing to do with this app and does not endorse it.</li>
           <li>The models are <LinkButton store={store} link="ltx">LTX-2.5 by Lightricks</LinkButton> (LTX-2.x Community License).</li>
+          <li><LinkButton store={store} link="taomate">TaoMate-RefVSR by TaoLiveAIGC</LinkButton> runs on <b>MiniMax H3</b> by MiniMax (<LinkButton store={store} link="h3-licence">MiniMax H3 Community License</LinkButton>). TaoMate&apos;s own files are for academic research and demonstration only, not for commercial use. <LinkButton store={store} link="h3-report">Report forbidden use</LinkButton></li>
         </ul>
         <p className="vu-p"><LinkButton store={store} link="wiki">Help for this app</LinkButton></p>
       </section>
@@ -186,6 +229,8 @@ export function Dialogs(props: { store: Store; s: State }): React.JSX.Element | 
   switch (d.kind) {
     case 'license':
       return <LicenseDialog store={store} which={d.which} busy={d.busy} />
+    case 'h3':
+      return <H3Dialog store={store} busy={d.busy} />
     case 'settings':
       return <SettingsDialog store={store} s={s} />
     case 'log':

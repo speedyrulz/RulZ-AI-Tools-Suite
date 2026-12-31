@@ -27,16 +27,26 @@ Double-click **start-windows.bat** (or start it from the RulZ AI Tools Suite lau
 window; jobs run with the Python of your ComfyUI venv (`C:\ai\ComfyUI\venv`, changeable in **Settings**).
 From a terminal: `python -m mqo app`.
 
+- **New job**: a guide that builds the job step by step, checks what is missing and shows the plan before it starts.
+
+<details>
+<summary>What the guide asks, and where job files are saved</summary>
+
 - **New job**: a guide that builds the job step by step. Choose the goal (make a model smaller, find removable blocks,
   remove blocks, fit a LoRA, build or verify a mix, or open an existing job), then the model, the ComfyUI workflow, the
-  test scenes with **Quick**, **Standard** or **Thorough**, and where it runs (this PC, a rented vast.ai machine, or
-  a vast.ai instance you already rent). It reads the workflow, says which files it
-  found, and names what is still missing. **Check the plan** shows the plan (for vast.ai the offer and the cost estimate,
-  without renting); **Start** runs it. **Advanced** in each step has every other setting, and any other `mqo` command.
+  test scenes with **Quick**, **Standard** or **Thorough**, and where it runs (this PC, a rented vast.ai machine, or a
+  vast.ai instance you already rent).
+
+  It reads the workflow, says which files it found, and names what is still missing. **Check the plan** shows the plan
+  (for vast.ai the offer and the cost estimate, without renting); **Start** runs it. **Advanced** in each step has every
+  other setting, and any other `mqo` command.
   - Job files are saved in `job-files` in the app's data folder (another folder can be chosen under **Advanced**). An
     example, or a file a job is using, is saved as a copy. Before a file is replaced, a backup goes to `job-backups`.
     Settings the page does not show are kept.
   - A finished block test offers **Remove blocks**, and that offers **Fit a LoRA**, with the fields filled in.
+
+</details>
+
 - **Mix**: open a run's `report.json` (or **Choose the mix** on its job) and pick the mix by error budget or VRAM
   target, layer by layer in **Layers** if you like; **Save recipe.json** puts it next to the report.
 - **Verify**: open a `verify.json` (or **Compare images** on its job); its images are found from it. Scores per model
@@ -45,21 +55,31 @@ From a terminal: `python -m mqo app`.
   and for vast.ai the GPU, instance and cost so far; the live log; and the result files in its run folder.
   Local jobs that use the GPU wait in a queue, one at a time (**Settings** can allow more); dry runs and vast.ai
   jobs start at once.
-- **Stop** stops a job as Ctrl+C would: a vast.ai run destroys its instance before it ends. **End at once** is for
-  a job that does not stop; for a vast.ai run the app then looks for the job's instance on your account for about
-  3 minutes and destroys it (the run's own reaper does too, once it has started). If you quit during that time, the
-  search goes on at the next start. A job on your own instance is different: both buttons end the job there and leave
-  the instance running.
+- **Stop** stops a job as Ctrl+C would: a vast.ai run destroys its instance before it ends. **End at once** is for a job
+  that does not stop; for a vast.ai run the app then looks for the job's instance on your account for about 3 minutes
+  and destroys it (the run's own reaper does too, once it has started).
+
+  If you quit during that time, the search goes on at the next start. A job on your own instance is different: both
+  buttons end the job there and leave the instance running.
 - Starting a vast.ai run, or running one again, asks first and shows its spend and time limits. The same job cannot
   run twice at once.
 - **vast.ai**: every instance on your account, the balance and what you are spending now, with the job each
   instance belongs to. **Destroy** removes an instance that was left behind.
 
-Jobs keep running when the window is closed, and show again when you open the app. The app runs in the background
-until you press **Quit** (the power button) or it has been idle for 30 minutes with nothing running. After an update,
-opening the app replaces an older version that still runs, and a window that was open offers **Restart now**. Only this PC
-can reach it, and only your own Windows account can use it: the page's key is handed over in the address the app
-opens, never served. If the page says the token is wrong (the app was restarted), open it again from its shortcut. Its job list, logs and settings are kept in `%LOCALAPPDATA%\RulZ Model Quantization Optimizer`.
+Jobs keep running when the window is closed, and show again when you open the app.
+
+<details>
+<summary>Closing the window, updates and who can reach the app</summary>
+
+Jobs keep running when the window is closed, and show again when you open the app. The app runs in the background until
+you press **Quit** (the power button) or it has been idle for 30 minutes with nothing running. After an update, opening
+the app replaces an older version that still runs, and a window that was open offers **Restart now**.
+
+Only this PC can reach it, and only your own Windows account can use it: the page's key is handed over in the address
+the app opens, never served. If the page says the token is wrong (the app was restarted), open it again from its
+shortcut. Its job list, logs and settings are kept in `%LOCALAPPDATA%\RulZ Model Quantization Optimizer`.
+
+</details>
 
 | New job | Light theme |
 | --- | --- |
@@ -98,6 +118,12 @@ Calibration keeps one copy of the model (and text encoder) in RAM for all its ru
 run really execute the sampler, and frees everything before `measure` and `verify`. These stop a
 run that still grows:
 
+- **RAM guard** (Windows and Linux): stops `mqo` with exit code **86** when it uses too much memory or the system runs low.
+- **`scripts/run-capped.sh`** (Linux only): the recommended way to run large models there, with a hard limit from the kernel.
+
+<details>
+<summary>What each one checks, and the settings</summary>
+
 - **RAM guard** (in `mqo`, local `calibrate`/`measure`/`verify`/`build`/`run`/`depth`, on Windows and
   Linux): checks once before loading and then every 0.25 s, and exits with code **86** and one
   line on stderr when
@@ -119,15 +145,18 @@ run that still grows:
   default 48G) and no swap, so the kernel kills only that process if it ever leaks. It refuses to
   run if `systemd-run --user` does not work.
 
+</details>
+
 The RAM guard is a Python thread, so a native call that holds the GIL, or a machine that is
 already swapping hard, can delay it. Windows has no second net behind it: before a large model,
 close other memory-heavy programs, or lower `local.max_ram_gb` in the job.
 
 ## Local runs
 
-`local.cuda_device` uses torch/ComfyUI numbering: on this PC **1 = RTX 5060 Ti** (the only
-local card with native nvfp4) and 0 = RTX 4060 Ti. Your live ComfyUI server also uses the 5060 Ti,
-so run local jobs when it is idle. Large models (20B+) offload to system RAM and are slow.
+- `local.cuda_device` picks the card, in torch/ComfyUI numbering. That can differ from the numbers `nvidia-smi` shows.
+- Fast nvfp4 needs an RTX 50-series card. On a PC with an RTX 4060 Ti as 0 and an RTX 5060 Ti as 1, use `1`.
+- If your ComfyUI server uses the same card, run local jobs when it is idle.
+- Large models (20B+) offload to system RAM and are slow.
 
 ## vast.ai runs
 
@@ -145,22 +174,28 @@ copies `HF_TOKEN` and `CIVITAI_TOKEN` from the environment or `.env` to the inst
 `vast.send_tokens` to `false`. A token saved only in the launcher is used on this PC but never sent to a rental, like
 in the suite's Training Captioner: to send one, put it in `.env`.
 
-The runner rents the cheapest matching offer (default RTX 5090, Blackwell only, under
-`max_dph`), clones `speedyrulz/ComfyUI` on it, downloads `hf:`/`civitai:` files directly on
-the instance, uploads local-only files, runs the job, downloads the results and the built model
-to your PC, and **always destroys the instance**: on success, on error, on Ctrl+C, and when
-`max_total_usd` or `max_hours` is reached. Two backups cover the rest: a small hidden program on
-your PC destroys the instance within seconds when the runner is closed or crashes (it is started
-again when it ends itself), and a watchdog on the instance destroys it after `max_hours` if your PC
-is off or loses the connection. Both can fail when vast.ai or the instance does not work, so look at
-the vast.ai console after a run that ended badly. Always try `--dry-run` first to see the offer and
-estimated cost.
+The runner rents the cheapest matching offer (default RTX 5090, Blackwell only, under `max_dph`), clones
+`speedyrulz/ComfyUI` on it, downloads `hf:`/`civitai:` files directly on the instance, uploads local-only files, runs
+the job, downloads the results and the built model to your PC, and **always destroys the instance**: on success, on
+error, on Ctrl+C, and when `max_total_usd` or `max_hours` is reached.
+
+Two backups cover the rest: a small hidden program on your PC destroys the instance within seconds when the runner is
+closed or crashes (it is started again when it ends itself), and a watchdog on the instance destroys it after
+`max_hours` if your PC is off or loses the connection.
+
+Both can fail when vast.ai or the instance does not work, so look at the vast.ai console after a run that ended badly.
+Always try `--dry-run` first to see the offer and estimated cost.
+
+<details>
+<summary>For a program that starts mqo</summary>
 
 For a program that starts `mqo`: `MQO_SSH_KEY` names the private key file `ssh` and `scp` use (default:
 their own choice; on Windows these are Windows' own programs when it has them, also in Git Bash),
 `vast.label` in the job sets the instance's exact label, and
 `MQO_REAPER_MUST_OUTLIVE=1` refuses a rental when Windows would end the backup on your PC together
 with that program.
+
+</details>
 
 ## Your own vast.ai instance
 
@@ -176,13 +211,15 @@ starts with `mqo-`), that a job here is using, or that is not running cannot be 
   whether that worked. It also ends by itself at its time limit.
 - It needs your vast.ai key (to list your instances) and the SSH key the instance accepts.
 
-## Comparing with an all-int8 model
-
-### Custom node packs on vast.ai
+## Custom node packs on vast.ai
 
 Run `python -m mqo node-packs --comfy-root C:/ai/ComfyUI --workflow workflow.json --check`
 to identify the packs used by an API workflow. Add the desired packs to the job as
 `"custom_node_packs": [{"name": "PackName", "source": "/absolute/path/PackName"}]`.
+
+<details>
+<summary>What is sent, the size limits and local jobs</summary>
+
 Only Git-tracked files, registry `.tracking` files, or a single Python file are sent;
 the allowlist excludes caches, outside symlinks and Git metadata, and rejects possible
 secrets in credential-named keys and non-placeholder string values, including nested JSON and configuration lines.
@@ -190,22 +227,37 @@ Each pack is limited to 400 MiB and all packs to 800 MiB. On the rental,
 requirements are installed and the workflow's node types are checked before model downloads.
 Vast jobs always load custom nodes, matching the preflight. Local jobs ignore `custom_node_packs` and use `local.load_custom_nodes` instead.
 
+</details>
+
+## Comparing with an all-int8 model
+
+Verify can also build and render a model with every layer in int8, so you see what your mix gains over it.
+
+<details>
+<summary>How to switch it on, and what it costs</summary>
+
 `verify.references: ["int8_convrot"]` (the example job has it, the box "Also compare with a model that is all int8"
 writes it) makes `mqo verify` and `mqo run` also build a model with every layer in that format
-(`<model>_mqo_all_int8_convrot.safetensors` next to the mixed model) and render it with the same seeds. The
-Verify tab then compares original, all-int8 and your mix: file size, step time, speed, sampling VRAM, SSIM and
-LPIPS against the original, with a Left/Right picker on every sample. Cost: disk about the size of the int8
-model, and one more render set per reference. Verify also reports `sampling_vram`, the diffusion model own
-VRAM while sampling (weights plus working memory), because the whole workflow peak includes the text encoder.
+(`<model>_mqo_all_int8_convrot.safetensors` next to the mixed model) and render it with the same seeds.
+
+The Verify tab then compares original, all-int8 and your mix: file size, step time, speed, sampling VRAM, SSIM and LPIPS
+against the original, with a Left/Right picker on every sample. Cost: disk about the size of the int8 model, and one
+more render set per reference.
+
+Verify also reports `sampling_vram`, the diffusion model own VRAM while sampling (weights plus working memory), because
+the whole workflow peak includes the text encoder.
+
+</details>
 
 ### Reading SSIM: the different-seed floor
 
-`verify.seed_floor: true` (the box "Also render the original with other seeds", on by default) makes the
-original model also render every verify prompt at `seed + 1000` (`verify.floor_seed_offset`), in the same loaded
-session. That image is scored against the original image of the first seed: the score of a completely different but
-valid picture. The Verify tab shows it as the row "Original, other seed (floor)" and as "(floor x)" next to the means.
-Close to 1.0 means the same picture; at or below the floor means the mix made a different take, which is not by
-itself worse quality: look at the images. Cost: one more image per verify seed.
+`verify.seed_floor: true` (the box "Also render the original with other seeds", on by default) makes the original model
+also render every verify prompt at `seed + 1000` (`verify.floor_seed_offset`), in the same loaded session. That image is
+scored against the original image of the first seed: the score of a completely different but valid picture.
+
+The Verify tab shows it as the row "Original, other seed (floor)" and as "(floor x)" next to the means. Close to 1.0
+means the same picture; at or below the floor means the mix made a different take, which is not by itself worse quality:
+look at the images. Cost: one more image per verify seed.
 
 ## w6a8
 
@@ -224,6 +276,9 @@ switch it off, untick w6a8 on the **New job** page (**Test scenes**, **Advanced*
 Measured with FLUX.2 klein 4B (1024x1024, 4 steps, RTX PRO 6000, 6 prompts, 12 images each). SSIM and LPIPS compare
 with the original's images; the original with other seeds scores 0.446 and 0.536.
 
+<details>
+<summary>The measured numbers</summary>
+
 | Model | File | Step | SSIM | LPIPS |
 | --- | --- | --- | --- | --- |
 | Original (bf16) | 7.75 GB | 110 ms | | |
@@ -238,6 +293,8 @@ with the original's images; the original with other seeds scores 0.446 and 0.536
 | Mix with w6a8, speed priority 25% (default) | 2.86 GB | 75 ms | 0.850 | 0.109 |
 | Mix int8 + nvfp4, speed priority 0% | 2.83 GB | 73 ms | 0.809 | 0.155 |
 | Mix with w6a8, speed priority 0% | 2.85 GB | 79 ms | 0.848 | 0.110 |
+
+</details>
 
 **Set Speed priority to 0% when quality matters more than speed**, above all for a size near the all-w6a8 one: any
 higher value makes the optimizer prefer the faster nvfp4. This is one model on one card; other models and cards differ.
@@ -254,15 +311,21 @@ step, run at the end of calibration with the model still loaded.
              "sensitivity": { "enabled": true, "granularity": "group", "steps": 4, "runs": 1 } }
 ```
 
+<details>
+<summary>Settings, and what the test costs and gains</summary>
+
 `group` measures each attention and each MLP of a block separately (`blocks.5.attn`, `double_blocks.0.img_mlp`);
-`linear` every layer alone (slow); `block` whole blocks. `--dry-run` shows the number of extra evaluations for a
-local model, and the vast.ai estimate includes them. When the report has model scores, the dashboard uses them by
-default ("Error score" switch in the Optimize card); each score has its own error budget, because the units differ.
-`build` targets of kind `vram_target` take `"metric": "auto" | "layer" | "model"` the same way. The Job Builder
-turns the test on by default since a check on FLUX.2 Klein 9B (2026-12-18, RTX 5060 Ti, 7 GB mixes, 12 seeds): the
-mix chosen with the model score was closer to the original than the layer score's mix on 10 of 12 seeds (mean SSIM
-0.832 against 0.804; LPIPS 0.100 against 0.122; the different-seed floor was 0.477), at the same size and speed. It
-costs time: its 640 extra evaluations took 33 minutes, so calibration took 44 minutes instead of about 11.
+`linear` every layer alone (slow); `block` whole blocks. `--dry-run` shows the number of extra evaluations for a local
+model, and the vast.ai estimate includes them. When the report has model scores, the dashboard uses them by default
+("Error score" switch in the Optimize card); each score has its own error budget, because the units differ.
+
+`build` targets of kind `vram_target` take `"metric": "auto" | "layer" | "model"` the same way. The Job Builder turns
+the test on by default since a check on FLUX.2 Klein 9B (2026-12-18, RTX 5060 Ti, 7 GB mixes, 12 seeds): the mix chosen
+with the model score was closer to the original than the layer score's mix on 10 of 12 seeds (mean SSIM 0.832 against
+0.804; LPIPS 0.100 against 0.122; the different-seed floor was 0.477), at the same size and speed. It costs time: its
+640 extra evaluations took 33 minutes, so calibration took 44 minutes instead of about 11.
+
+</details>
 
 Layers the workflow never ran during sampling (a text refiner that runs once per run, for example) are measured
 on made-up inputs (`error_source: "synthetic"`). The dashboard marks them with a dashed outline and `~`, and the
@@ -330,13 +393,14 @@ test it before you rely on this list.
 
 ## Comparing several models on video
 
-A job with a `compare` block (example: `examples/minimax-h3-ref2va/compare_job.json`) renders the same scenes
-with several models, one at a time, saves video, audio and three stills per clip, and measures every model
-against the first one (SSIM, PSNR, LPIPS, motion, sharpness, audio spectral distance), plus a noise floor from
-rendering one baseline scene twice (`repeat_baseline_scene`) and a different-seed floor from rendering one baseline
-scene at another seed (`floor_scene`, `floor_seed`). A 2-step trial of every model runs first so a broken model fails early.
-Results: `compare.json` (rewritten after each model) and `compare/<tag>/`; see `docs/CONTRACTS.md`. It does no
-calibration and writes no `report.json`.
+A job with a `compare` block (example: `examples/minimax-h3-ref2va/compare_job.json`) renders the same scenes with
+several models, one at a time, saves video, audio and three stills per clip, and measures every model against the first
+one (SSIM, PSNR, LPIPS, motion, sharpness, audio spectral distance), plus a noise floor from rendering one baseline
+scene twice (`repeat_baseline_scene`) and a different-seed floor from rendering one baseline scene at another seed
+(`floor_scene`, `floor_seed`).
+
+A 2-step trial of every model runs first so a broken model fails early. Results: `compare.json` (rewritten after each
+model) and `compare/<tag>/`; see `docs/CONTRACTS.md`. It does no calibration and writes no `report.json`.
 
 ## Tests
 

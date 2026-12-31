@@ -36,8 +36,10 @@ export function joinWithBefore(project: Project, index: number): Edit {
   const cuts = cutsOf(project)
   const start = cuts[index]
   if (index <= 0 || start === undefined) return { ok: false, message: 'This is the first shot, so there is no cut before it.' }
+  // A photo for this shot is now for the joined one, not for every shot.
+  const taomate = { ...project.taomate, photos: project.taomate.photos.map((p) => (p.shot === start ? { ...p, shot: cuts[index - 1] ?? null } : p)) }
   // The only shot there is shows no tick, so it cannot stay left out.
-  return { ok: true, project: { ...project, cuts: cuts.filter((c) => c !== start), skipped: cuts.length === 2 ? [] : project.skipped.filter((s) => s !== start) } }
+  return { ok: true, project: { ...project, taomate, cuts: cuts.filter((c) => c !== start), skipped: cuts.length === 2 ? [] : project.skipped.filter((s) => s !== start) } }
 }
 
 export function toggleShot(project: Project, start: number): Project {

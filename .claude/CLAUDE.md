@@ -5,7 +5,7 @@
 - Root: the **launcher** (Electron, React, TypeScript). `src/main`, `src/preload`, `src/renderer`, `src/shared`;
   `src/runner` runs workflows without a window. `catalog/` holds copies of the apps' READMEs and icons
   (`python tools/sync_catalog.py APP`): edit those in the app. `catalog/*/screenshots` is not copied.
-- `apps/`: 26 separate apps, each with its own version, tests and release. Folder names differ from app ids; the ids,
+- `apps/`: 27 separate apps, each with its own version, tests and release. Folder names differ from app ids; the ids,
   folders and version files are in `.claude/ship.json`.
 - `docs/*-contract.md`: file formats that several apps share. Read the contract before changing either side.
 

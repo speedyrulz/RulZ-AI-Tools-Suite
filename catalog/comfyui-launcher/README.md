@@ -72,18 +72,24 @@ environment, and several can run at the same time. Part of the RulZ AI Tools fam
   a row. It may only be busy loading a large model, so the launcher never stops it for this.
 - **Stop when idle** uses the normal stop (Ctrl+C first). One minute before, the log and the status bar warn you (not
   when it is set to 1 minute). It never stops a server that does not answer or whose state cannot be read.
-- **Queue finished and job failed.** While a server runs, the launcher reads the jobs ComfyUI has finished
-  (`/api/jobs`, or `/history` on an older ComfyUI). A job that ends with an error gives a message at once, with the
-  node and a short reason, at most one a minute for each server; those that fail within that minute are told together
-  when it is over ("2 more jobs failed."). When a queue is done (empty for at least 15 seconds, as for **Stop when
-  the queue is done**), a message gives the number of jobs, how many failed and how long it took, for example "Queue
-  finished: 6 jobs, 1 failed, 2 h 10 min". A queue that ran for less than a minute gives no message unless a job in
-  it failed, and one failed job does not give two. Cancelled jobs count neither as jobs nor as failures. A server
-  that crashes, is stopped or restarts gives no message for the queue it drops. Each finished job also gets a line in
-  the log. Jobs from RulZ Render count too, so both apps may show a message. Jobs that ended before the launcher
-  first looked are not reported, and the times are only as exact as the launcher's readings (5 seconds, 15 in the
-  tray). After very many jobs between two readings (about 10 on an old ComfyUI without `/api/jobs`), or when
-  ComfyUI's history is cleared, some are not counted.
+- **Queue finished and job failed.** While a server runs, the launcher reads the jobs ComfyUI has finished (`/api/jobs`,
+  or `/history` on an older ComfyUI). A job that ends with an error gives a message at once, with the node and a short
+  reason, at most one a minute for each server; those that fail within that minute are told together when it is over ("2
+  more jobs failed.").
+
+  When a queue is done (empty for at least 15 seconds, as for **Stop when the queue is done**), a message gives the
+  number of jobs, how many failed and how long it took, for example "Queue finished: 6 jobs, 1 failed, 2 h 10 min".
+
+  A queue that ran for less than a minute gives no message unless a job in it failed, and one failed job does not give
+  two. Cancelled jobs count neither as jobs nor as failures. A server that crashes, is stopped or restarts gives no
+  message for the queue it drops.
+
+  Each finished job also gets a line in the log. Jobs from RulZ Render count too, so both apps may show a message. Jobs
+  that ended before the launcher first looked are not reported, and the times are only as exact as the launcher's
+  readings (5 seconds, 15 in the tray).
+
+  After very many jobs between two readings (about 10 on an old ComfyUI without `/api/jobs`), or when ComfyUI's history
+  is cleared, some are not counted.
 - **Phone alerts.** A message on your phone or in a chat when a server crashes, is not restarted again, stops
   answering, a job fails or a queue has finished, through ntfy, a Discord webhook, a JSON webhook or a command of your
   own. Off by default. See "Phone alerts" below.
@@ -232,11 +238,13 @@ switch each off without removing it.
 An address starts with `https://`. Plain `http://` is accepted only for this PC (`localhost`) and private network
 addresses such as `192.168.1.5`.
 
-**What is sent:** the server's name, the number of jobs and failures, how long a queue took, the type of the node and
-of the error, the exit code and the number of restart tries. **Never sent:** prompts, file paths, addresses or the
-text of an error. Addresses, tokens and commands are kept in `config.alerts.json` next to the config file, readable
-only by your Windows user, and never in `config.json` or a log. If that file is damaged, the dialog says so and keeps
-a copy when you save over it.
+**What is sent:** the server's name, the number of jobs and failures, how long a queue took, the type of the node and of
+the error, the exit code and the number of restart tries. **Never sent:** prompts, file paths, addresses or the text of
+an error.
+
+Addresses, tokens and commands are kept in `config.alerts.json` next to the config file, readable only by your Windows
+user, and never in `config.json` or a log. If that file is damaged, the dialog says so and keeps a copy when you save
+over it.
 
 <details>
 <summary>When alerts are sent</summary>
@@ -483,10 +491,11 @@ the launcher's other servers do not use. The log says which card and why.
 ### Stopping when the queue is done
 
 - **When it asks.** Stop, Restart and Stop all ask when a server is rendering or has jobs waiting. A server that was
-  rendering and does not answer now counts as rendering. When the last reading was idle, the launcher takes one
-  quick look (about a second at most) before it stops the server. A server that is still starting is stopped at once,
-  and Force stop never asks. While a question about a server is open, nothing that waits for its queue is carried
-  out, and neither is an idle stop.
+  rendering and does not answer now counts as rendering. When the last reading was idle, the launcher takes one quick
+  look (about a second at most) before it stops the server.
+
+  A server that is still starting is stopped at once, and Force stop never asks. While a question about a server is
+  open, nothing that waits for its queue is carried out, and neither is an idle stop.
 - **When the queue counts as done.** After at least two readings in a row with an empty queue, at least 15 seconds
   apart, and one more look right before. A new job, or a reading without an answer, starts the wait again.
 

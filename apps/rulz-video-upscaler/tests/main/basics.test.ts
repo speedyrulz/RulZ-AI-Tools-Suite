@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from 'node:fs'
+import { promises, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import type { AppState, Job } from '@shared/types'
@@ -68,6 +68,21 @@ describe('files', () => {
     expect(readFileSync(`${path}.bak`, 'utf8')).toBe('{"half":')
     await Promise.all([file.write({ n: 1 }), file.write({ n: 2 })])
     expect(new JsonFile(path).read()).toEqual({ n: 2 })
+  })
+
+  it('writes only the newest of the changes that wait, and tells everyone when that does not work', async () => {
+    const folder = join(tempFolder(), 'data')
+    const path = join(folder, 'a.json')
+    const file = new JsonFile(path)
+    writeFileSync(folder, '') // a file where the folder should be
+    const both = await Promise.allSettled([file.write({ n: 1 }), file.write({ n: 2 })])
+    expect(both.map((b) => b.status)).toEqual(['rejected', 'rejected'])
+    rmSync(folder)
+    const write = vi.spyOn(promises, 'writeFile')
+    await Promise.all(Array.from({ length: 50 }, (_v, n) => file.write({ n })))
+    expect(new JsonFile(path).read()).toEqual({ n: 49 })
+    expect(write).toHaveBeenCalledTimes(1)
+    write.mockRestore()
   })
 
   it('knows full paths and what is inside a folder', () => {

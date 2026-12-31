@@ -1,5 +1,5 @@
 // The boxes of the shot on the stage: the list, and everything one box can be told.
-import { useEffect, useRef, useState, type DragEvent } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ChevronDown, Copy, ImagePlus, Trash2, X } from 'lucide-react'
 import type { Shot } from '@shared/geometry'
 import type { Box, OpenSource, Project } from '@shared/types'
@@ -9,32 +9,14 @@ import { shotAt } from '../lib/shots'
 import { maxBox, MIN_BOX } from '../lib/stage'
 import type { Store } from '../store'
 import { Slider, Switch } from '../ui/parts'
+import { usePhotoDrop } from './photodrop'
 import { AddBoxButton } from './Transport'
 
 const trustText = (trust: number): string => (trust >= 0.975 ? 'Closest' : trust >= 0.8 ? 'Close' : trust >= 0.6 ? 'Freer' : 'Freest')
 
 function PhotoField(props: { store: Store; box: Box }): React.JSX.Element {
   const { store, box } = props
-  const [over, setOver] = useState(false)
-  const drop = {
-    onDragOver: (e: DragEvent) => {
-      if (!e.dataTransfer.types.includes('Files')) return
-      e.preventDefault()
-      e.stopPropagation()
-      e.dataTransfer.dropEffect = 'copy'
-      setOver(true)
-      store.setDropping(false)
-    },
-    onDragLeave: () => setOver(false),
-    onDrop: (e: DragEvent) => {
-      e.preventDefault()
-      e.stopPropagation()
-      setOver(false)
-      store.setDropping(false)
-      const file = e.dataTransfer.files[0]
-      if (file) void store.dropPhoto(box.id, file)
-    }
-  }
+  const { over, drop } = usePhotoDrop(store, (file) => void store.dropPhoto(box.id, file))
   return (
     <div className="vu-field">
       <span className="vu-field__label" id={`photo-${box.id}`}>A photo of it</span>

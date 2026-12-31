@@ -1,28 +1,38 @@
 # RulZ Model Quantization Optimizer
 
-Finds, layer by layer, which parts of a ComfyUI image or video model can go to **nvfp4** (smallest, and fastest on
-RTX 50 cards) or **w6a8** (between nvfp4 and int8 in size) and which should stay at **int8** or bf16. It then builds one mixed `.safetensors` file that ComfyUI's own
-loader opens, and checks it against the original on your own workflow (SSIM and LPIPS). The app starts these jobs on
-this PC or on a rented vast.ai GPU and follows each one live. It also has the pages to write a job, choose the mix
-from a measurement and compare the result with the original.
+Finds, layer by layer, which parts of a ComfyUI image or video model can go to **nvfp4** (smallest, and fastest on RTX
+50 cards) or **w6a8** (between nvfp4 and int8 in size) and which should stay at **int8** or bf16. It then builds one
+mixed `.safetensors` file that ComfyUI's own loader opens, and checks it against the original on your own workflow (SSIM
+and LPIPS).
+
+The app starts these jobs on this PC or on a rented vast.ai GPU and follows each one live. It also has the pages to
+write a job, choose the mix from a measurement and compare the result with the original.
 
 ## Recent versions
 
 - **0.8.1**: Labels are in normal letters instead of capitals.
-- **0.8.0**: A job can run on a vast.ai instance you already rent: choose **My vast.ai instance** under **Where** in New job.
-  The instance is never stopped or destroyed, so it keeps costing money until you stop it on vast.ai. The job works in a
-  folder of its own there, which is deleted once all results are on your PC. The spend and time limits end the job, not
-  the instance. It needs an RTX 50 card or an RTX PRO 6000 and at least 60 GB of free disk space.
+- **0.8.0**: A job can run on a vast.ai instance you already rent: choose **My vast.ai instance** under **Where** in New
+  job. The instance is never stopped or destroyed, so it keeps costing money until you stop it on vast.ai. The job works
+  in a folder of its own there, which is deleted once all results are on your PC.
+
+  The spend and time limits end the job, not the instance. It needs an RTX 50 card or an RTX PRO 6000 and at least 60 GB
+  of free disk space.
   - The job page lists the steps, with progress of uploads and copies, and the time and cost against your limits.
   - New job warns when large files must be uploaded first, and the estimates follow a measured run.
   - Runs on vast.ai also connect when the engine is started from a Git Bash window.
 - **0.7.4**: In a narrow window the **Destroy** button on the vast.ai page stays in sight at the right edge of the table, so
   you no longer have to scroll sideways for it. Measuring and building are unchanged.
-- **0.7.3**: Fixes from an audit of the screens. The Jobs and vast.ai pages keep your keyboard place while they refresh, and
-  a dialog keeps Tab inside and gives the focus back. The bars of a calibration and a block test no longer look finished
-  while the last run is still going. Verify and Mix summary values are no longer cut off. Status words are easier to read
-  in the light theme. A job without a name takes you to the name field, and a job whose end was not seen says what to do.
-  Measuring and building are unchanged.
+
+<details>
+<summary>Versions 0.2.0 to 0.7.3</summary>
+
+- **0.7.3**: Fixes from an audit of the screens. The Jobs and vast.ai pages keep your keyboard place while they refresh,
+  and a dialog keeps Tab inside and gives the focus back. The bars of a calibration and a block test no longer look
+  finished while the last run is still going.
+
+  Verify and Mix summary values are no longer cut off. Status words are easier to read in the light theme. A job without
+  a name takes you to the name field, and a job whose end was not seen says what to do. Measuring and building are
+  unchanged.
 - **0.7.2**: Spaces or quotes picked up when copying a file address no longer make a job fail with "no such file in the
   repo". They are dropped when you paste and when a job runs, so jobs saved with them work as they are.
 - **0.7.1**: Opening the app after an update no longer reconnects to the old version that is still running in the
@@ -46,43 +56,49 @@ from a measurement and compare the result with the original.
   - The original model is never overwritten by a result with the same name and folder.
   - A mistake in a job or recipe is reported before the measuring starts. Folder names with any letters work.
 - **0.5.0**: Removing blocks. Many models are a stack of similar blocks, and some still work with fewer of them, which
-  makes the file smaller and every step faster. **New job** has three new choices: **Block test** finds the blocks a model
-  can best do without, **Remove blocks** writes the smaller file, and **Fit a LoRA** adapts a LoRA to it. With MiniMax H3,
-  8 of the 50 blocks could go without a visible loss in the test clips: 17.87 GB instead of 20.97 GB and 1.19 times the
-  speed per step (see [Removing blocks](#removing-blocks)). In a comparison of several models each model can now use its
-  own LoRA. The LPIPS score works again with torch 2.16, where it was missing from **Verify** and from comparisons.
+  makes the file smaller and every step faster. **New job** has three new choices: **Block test** finds the blocks a
+  model can best do without, **Remove blocks** writes the smaller file, and **Fit a LoRA** adapts a LoRA to it.
+
+  With MiniMax H3, 8 of the 50 blocks could go without a visible loss in the test clips: 17.87 GB instead of 20.97 GB
+  and 1.19 times the speed per step (see [Removing blocks](#removing-blocks)). In a comparison of several models each
+  model can now use its own LoRA. The LPIPS score works again with torch 2.16, where it was missing from **Verify** and
+  from comparisons.
 - **0.4.8**: Measuring the layers with nvfp4 takes less time, most of all for models with large layers and jobs with many
   prompts. A layer's weights now go to the graphics card and are unpacked once, not again for every model call. On an
   RTX 5060 Ti three very large layers with 64 calls take 0.10 instead of 0.59 seconds, and 1.5 to 0.3 seconds the way
   cards without nvfp4 support measure. With small layers the gain is small. The scores are exactly the same.
 - **0.4.7**: Speed fixes from an audit. The Jobs page no longer reads the log of every finished job again every 1.5
-  seconds: with 200 finished jobs one refresh takes 6 ms instead of 337 ms (measured on a Linux server's processor). The
-  all-int8 reference and further builds of one job copy the layers that were just made instead of computing them again,
-  and int8 needs about a quarter less processor time; the files are the same byte for byte. A second build of the same
-  model does not read the whole file again for its checksum (on the command line: `mqo build --sha-cache FILE`). A
+  seconds: with 200 finished jobs one refresh takes 6 ms instead of 337 ms (measured on a Linux server's processor).
+
+  The all-int8 reference and further builds of one job copy the layers that were just made instead of computing them
+  again, and int8 needs about a quarter less processor time; the files are the same byte for byte. A second build of the
+  same model does not read the whole file again for its checksum (on the command line: `mqo build --sha-cache FILE`). A
   Civitai model that is already there is read in full only once for its check.
 - **0.4.6**: Fixes from an audit of the screens. **Mix** and **Verify** say "Opened" only when the file could really be
   opened, and the line goes away when you open something else. Buttons and fields show clearly when they have the
   keyboard, and the chosen mode is easier to read. (0.4.5 was not released.)
-- **0.4.4**: Fixes from an audit of RulZ Model Merger, which uses the same engine. A rented machine that dies during the job
-  is given up and destroyed (within minutes when vast.ai says it stopped, after about 30 minutes when it only does not
-  answer), not at the time or spend cap. A model file that is damaged or whose download
-  stopped early is refused at once, with a message that names it. When a machine from an unclear rental request could not
-  be destroyed, the message says so and no longer calls it destroyed.
+- **0.4.4**: Fixes from an audit of RulZ Model Merger, which uses the same engine. A rented machine that dies during the
+  job is given up and destroyed (within minutes when vast.ai says it stopped, after about 30 minutes when it only does
+  not answer), not at the time or spend cap.
+
+  A model file that is damaged or whose download stopped early is refused at once, with a message that names it. When a
+  machine from an unclear rental request could not be destroyed, the message says so and no longer calls it destroyed.
 - **0.4.3**: Fixes from an audit. A run loads exactly the file you chose when another one in ComfyUI's folders has the
   same name. The negative prompt is kept when ControlNet, inpaint or image-to-video nodes sit in between, and Flux, SD3
-  and HiDream text nodes work. A slow upload or download on a rented machine is limited by the time and spend caps, not
-  by a fixed hour. Layers that give NaN or infinite values stay at bf16 and are named in the notes, so the finished
-  report can still be opened.
+  and HiDream text nodes work.
+
+  A slow upload or download on a rented machine is limited by the time and spend caps, not by a fixed hour. Layers that
+  give NaN or infinite values stay at bf16 and are named in the notes, so the finished report can still be opened.
 - **0.4.2**: Safer vast.ai runs. The backup that destroys a rented machine when the run is closed or crashes now also
   survives the program that started it on Windows, opens no window, and is started again when it ends. A second stop no
   longer interrupts the destroy, a stop in the moment of renting looks for the machine for about a minute, and the
   watchdog on the machine keeps trying until it is gone.
-- **0.4.1**: Mixes and all-nvfp4 builds of SDXL models now load in ComfyUI. ComfyUI recognises a model by the width of
-  a few layers, and nvfp4 stores that width halved, so it answered "Could not detect model type". Those layers now stay
-  at int8 or bf16 (two kinds in SD and SDXL models, one in CogVideoX). An older `report.json` still works: open it on
-  **Mix** and save the recipe again, then build again. An old recipe that puts such a layer in nvfp4 is refused with a
-  message that names it.
+- **0.4.1**: Mixes and all-nvfp4 builds of SDXL models now load in ComfyUI. ComfyUI recognises a model by the width of a
+  few layers, and nvfp4 stores that width halved, so it answered "Could not detect model type". Those layers now stay at
+  int8 or bf16 (two kinds in SD and SDXL models, one in CogVideoX).
+
+  An older `report.json` still works: open it on **Mix** and save the recipe again, then build again. An old recipe that
+  puts such a layer in nvfp4 is refused with a message that names it.
 - **0.4.0**: Testing without interrupting you: when a coding agent such as Claude starts the app to test it, it sets
   `RULZ_BACKGROUND=1`, and the app then opens no window by itself. Started the usual way, nothing changes.
 - **0.3.0** (launcher 1.47.0): **Job builder**, **Mix** and **Verify** pages, the tools of the old dashboard in the
@@ -91,6 +107,8 @@ from a measurement and compare the result with the original.
 
 - **0.2.0**: first release in the suite (launcher 1.46.0), in the **Models** category, installed from source. The app:
   New job, Jobs, vast.ai and Settings pages, in the RulZ look with dark and light themes.
+
+</details>
 
 ## Install and start
 

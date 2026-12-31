@@ -160,10 +160,12 @@ side by side.
   service running ([README](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/blob/main/apps/rulz-image-crawler/README.md#readme)).
 
 **Suggested confidence** (since 1.19.0). Once at least 3 pictures are marked Right and 3 Wrong for a description, Review
-shows two figures for the confidence the search used: how many of the kept pictures are right, and how many of the
-right pictures were kept. Next to it is the confidence that gives the best balance of the two on your marks.
-**Use this confidence** sets the slider and is used by **Re-check this run**. The figures only cover the pictures you
-marked, so mark a fair mix; with few marks they are a rough guide.
+shows two figures for the confidence the search used: how many of the kept pictures are right, and how many of the right
+pictures were kept.
+
+Next to it is the confidence that gives the best balance of the two on your marks. **Use this confidence** sets the
+slider and is used by **Re-check this run**. The figures only cover the pictures you marked, so mark a fair mix; with
+few marks they are a rough guide.
 
 Searches made before 1.12.0 have no near-misses, but their matches can still be marked and re-checked.
 

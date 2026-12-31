@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { cutAt, includedShots, joinWithBefore, pictureFrame, shotAt, shotList, toggleShot } from '@renderer/lib/shots'
+import { NO_TAOMATE, type TaomatePhoto } from '@shared/types'
 import { info, project } from './make'
 
 const p = project()
@@ -43,6 +44,11 @@ describe('cutting and joining', () => {
     const edit = joinWithBefore(project({ skipped: [60] }), 1)
     expect(edit.ok && edit.project).toMatchObject({ cuts: [0, 108], skipped: [] })
     expect(joinWithBefore(p, 0).ok).toBe(false)
+  })
+  it('keep a photo with the shot it was for', () => {
+    const photo = (id: string, shot: number | null): TaomatePhoto => ({ id, photo: { id: 'a', name: 'a', url: '' }, text: '', shot })
+    const edit = joinWithBefore(project({ taomate: { ...NO_TAOMATE, photos: [photo('t1', 60), photo('t2', 108), photo('t3', null)] } }), 1)
+    expect(edit.ok && edit.project.taomate.photos.map((x) => x.shot)).toEqual([0, 108, null])
   })
   it('does not leave out the only shot that is left', () => {
     const edit = joinWithBefore(project({ cuts: [0, 60], skipped: [0] }), 1)

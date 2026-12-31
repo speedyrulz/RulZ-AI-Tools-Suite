@@ -519,16 +519,18 @@ this on every new length in Two copies, so their first epoch is slower.
 
 These were measured before version 0.9.6, which needs less memory.
 
-- **Rented Linux box, 2 x RTX 5060 Ti 16 GB:** on Qwen3-8B int8 with RE sessions at 16k, Two copies gave the same
-  losses as one card (held-out 1.4149 to 1.0832 vs 1.0831 after 20 steps) and ran 1.93x as fast when both cards worked
-  (about 990 instead of 515 tokens per second). Qwen3-14B int8 at 16k did not fit one card; in Split it trained at
-  about 320 tokens per second (layers 0-16 on the first card, 17-39 on the second; about 13.8 and 12.7 GiB reserved),
-  and its GGUF adapter passed the logits check.
+- **Rented Linux box, 2 x RTX 5060 Ti 16 GB:** on Qwen3-8B int8 with RE sessions at 16k, Two copies gave the same losses
+  as one card (held-out 1.4149 to 1.0832 vs 1.0831 after 20 steps) and ran 1.93x as fast when both cards worked (about
+  990 instead of 515 tokens per second).
+
+  Qwen3-14B int8 at 16k did not fit one card; in Split it trained at about 320 tokens per second (layers 0-16 on the
+  first card, 17-39 on the second; about 13.8 and 12.7 GiB reserved), and its GGUF adapter passed the logits check.
 - **Windows PC, RTX 5060 Ti + RTX 4060 Ti:** Qwen3-8B trained at about 375 tokens per second on one card; in Two copies
   with about five samples a step (81,920 tokens) it ran at about 620-650 tokens per second (about 1.7x), with the
-  balancer measuring 376 vs 339 tokens per second and giving the 5060 Ti 53% of the tokens. Qwen3-14B in Split trained
-  at about 228 tokens per second with either card as the primary. On Windows the same card trained about 27% slower
-  than on the Linux rental (measured; cause not pinned down yet).
+  balancer measuring 376 vs 339 tokens per second and giving the 5060 Ti 53% of the tokens.
+
+  Qwen3-14B in Split trained at about 228 tokens per second with either card as the primary. On Windows the same card
+  trained about 27% slower than on the Linux rental (measured; cause not pinned down yet).
 - **Small numeric differences:** the two cards do not compute exactly alike. The same sample's loss differed by about
   1% between an RTX 5060 Ti and an RTX 4060 Ti, and by about 0.5% between Windows and Linux on the same card model.
   That is rounding in the int8 kernels, not an error; runs on two cards stay within that range of one-card runs.
@@ -743,9 +745,11 @@ lengths. It loads the model, so it needs a free card.
 <details>
 <summary>What it measures</summary>
 
-It is a measurement, not a feature. It times a forward and backward pass on one card at
-sample lengths of 512, 1,024, 2,048, 4,096, 8,192 and 16,384 tokens (`--lengths` changes them; `--steps` timed passes after `--warmup` warm-up passes), fits the times to see how much of a
-pass is fixed cost and how much grows with length, and reports tokens per second and peak memory for each length.
+It is a measurement, not a feature. It times a forward and backward pass on one card at sample lengths of 512, 1,024,
+2,048, 4,096, 8,192 and 16,384 tokens (`--lengths` changes them; `--steps` timed passes after `--warmup` warm-up
+passes), fits the times to see how much of a pass is fixed cost and how much grows with length, and reports tokens per
+second and peak memory for each length.
+
 With `--data` it also builds your data and estimates what packing short samples into full rows would save, and says
 whether that is worth it. `--out` writes the JSON, `--device cuda:1` picks the card.
 
@@ -754,11 +758,13 @@ whether that is worth it. `--out` writes the JSON, `--device cuda:1` picks the c
 <details>
 <summary>Measured: what a real run changed</summary>
 
-On a rented 2 x RTX 5060 Ti box, a Qwen3-8B int8 LoRA trained in Two copies on agent sessions exported
-from RulZ LLM Suite (190 steps of 32,768 tokens, about 1,000 tokens per second) took the held-out loss from 1.37 to
-0.83. Its probe answers changed from thinking until the 256-token limit (steps 0 and 20) to a short thought followed by
-a tool call (from step 40). One pass over a 16,384-token sample took 32 seconds on one card, and packing would have
-saved nothing on that data, because nearly every session fills the row.
+On a rented 2 x RTX 5060 Ti box, a Qwen3-8B int8 LoRA trained in Two copies on agent sessions exported from RulZ LLM
+Suite (190 steps of 32,768 tokens, about 1,000 tokens per second) took the held-out loss from 1.37 to 0.83. Its probe
+answers changed from thinking until the 256-token limit (steps 0 and 20) to a short thought followed by a tool call
+(from step 40).
+
+One pass over a 16,384-token sample took 32 seconds on one card, and packing would have saved nothing on that data,
+because nearly every session fills the row.
 
 </details>
 
@@ -969,10 +975,18 @@ never touches the adapter the trainer wrote to `<run folder>/export`.
   longer cut off.
 - **0.15.5:** **Speed fixes from an audit.** Your data is prepared once: after a data check, a fit check or a run, the
   next fit check or run on the same data and settings takes the [prepared data](LLM-Trainer#prepared-data) from one
-  shared folder. Loading 6.4 million tokens takes 1.6 s instead of 10.3 s of processor time. A file of conversations of
-  8 MB or more is prepared by several processes at once: a 20 MB file took 13.5 s instead of 29 s with
-  longer sessions split into parts, and about 6 s instead of 9 s with the default. Data of runs you already have is
-  prepared once more after the update. The results of **Task scores** are redrawn only where something changed. (Times measured on a Linux server's processor with 4 cores.)
+  shared folder. Loading 6.4 million tokens takes 1.6 s instead of 10.3 s of processor time.
+
+  A file of conversations of 8 MB or more is prepared by several processes at once: a 20 MB file took 13.5 s instead of
+  29 s with longer sessions split into parts, and about 6 s instead of 9 s with the default. Data of runs you already
+  have is prepared once more after the update.
+
+  The results of **Task scores** are redrawn only where something changed. (Times measured on a Linux server's processor
+  with 4 cores.)
+
+<details>
+<summary>Versions 0.9.5 to 0.15.4</summary>
+
 - **0.15.4:** Speed fixes from an audit. **Check data** answers a second or more sooner, ordinary chats of a few turns are
   prepared about a quarter faster, and the app starts a little faster. Data that was prepared before is prepared once more.
 - **0.15.3:** Fixes from an audit of the screens. When **Continue from this run** is off, the page says why. Buttons, tick
@@ -1051,6 +1065,8 @@ never touches the adapter the trainer wrote to `<run folder>/export`.
   - **Start-up:** measuring took 15 to 38 seconds longer in these tests, so a run of a few minutes gains nothing.
   - **Large LoRA ranks:** more GPU memory is kept free for the LoRA's own training state.
 
+</details>
+
 <details>
 <summary>Older versions (0.9.4 and before)</summary>
 
@@ -1095,21 +1111,27 @@ never touches the adapter the trainer wrote to `<run folder>/export`.
 - **0.7.0:** **Stop** in the launcher (1.39.0 or newer) asks the tray icon to quit, so it asks you first while a job is
   running.
 - **0.6.0:** **Quit stops the app properly.** Tray **Quit** now asks the app to shut down on its own first and waits for it (up to 10 seconds) before it falls back to ending it by force, so the app can close its connections and clean up. Then it ends anything the app started that is still running.
-- **0.5.0:** **Tray icon instead of a console window.** The app now runs with an icon in the system tray (notification area) instead of a console window on the taskbar. Right-click the icon for **Open in browser**, **Open log** and **Quit**; Quit asks first while a job is running (it ends that job), then stops the app and everything it started. Starting it a second time opens the browser instead of a second copy. Output goes to a log file in the app's `logs` folder. The launcher's **Show console window** switch (or `--console`) brings the console back. An install made before this version keeps the console until its next update.
-- **0.4.0 (2026-12-13): Force stop and a tidy GGUF cache.** Force stop for a fit check or an export, with a confirm.
-  The logits check's base GGUF cache keeps the 2 most recently used models, and the Export page shows its size with a
-  Clear button. A command-line export without `--out` gets its own folder instead of replacing the trainer's adapter.
-  Long conversations cut to their middle now train with Gemma-style templates that need strict user/assistant turns
-  (those samples were dropped before). Preference evals score both answers of a pair together (faster; off for
-  dynamic/LongRoPE models; `RULZLLM_EVAL_BATCH_PAIRS=0` turns it off), and the Monitor checks a job another WebUI started
-  about 50 times faster on Windows.
-- **0.3.1 (2026-12-13): fixes and speed-ups.** Stop pressed while a run is still starting now stops it (before, the
-  run could delete the STOP file and keep going). Task scores survive a brief LLM Suite hiccup: status polls retry up
-  to 5 times instead of ending the run, and progress saves retry when Windows locks the file. Saving settings keeps
-  changes made on other pages; a damaged settings or votes file is moved aside instead of crashing the page. Clearer
-  messages for data files that are not UTF-8, and more robust format detection. Faster: repeat GGUF exports skip
-  re-hashing the base model (about 19 s down to under 0.1 s on an 8B model), the Task scores page refreshes in about
-  5 ms, and the WebUI finds the GPU without loading torch when nvidia-smi answers.
+- **0.5.0:** **Tray icon instead of a console window.** The app now runs with an icon in the system tray (notification area) instead of a console window on the taskbar. Right-click the icon for **Open in browser**, **Open log** and **Quit**; Quit asks first while a job is running (it ends that job), then stops the app and everything it started.
+
+  Starting it a second time opens the browser instead of a second copy. Output goes to a log file in the app's `logs` folder. The launcher's **Show console window** switch (or `--console`) brings the console back. An install made before this version keeps the console until its next update.
+- **0.4.0 (2026-12-13): Force stop and a tidy GGUF cache.** Force stop for a fit check or an export, with a confirm. The
+  logits check's base GGUF cache keeps the 2 most recently used models, and the Export page shows its size with a Clear
+  button.
+
+  A command-line export without `--out` gets its own folder instead of replacing the trainer's adapter. Long
+  conversations cut to their middle now train with Gemma-style templates that need strict user/assistant turns (those
+  samples were dropped before). Preference evals score both answers of a pair together (faster; off for dynamic/LongRoPE
+  models; `RULZLLM_EVAL_BATCH_PAIRS=0` turns it off), and the Monitor checks a job another WebUI started about 50 times
+  faster on Windows.
+- **0.3.1 (2026-12-13): fixes and speed-ups.** Stop pressed while a run is still starting now stops it (before, the run
+  could delete the STOP file and keep going). Task scores survive a brief LLM Suite hiccup: status polls retry up to 5
+  times instead of ending the run, and progress saves retry when Windows locks the file.
+
+  Saving settings keeps changes made on other pages; a damaged settings or votes file is moved aside instead of crashing
+  the page. Clearer messages for data files that are not UTF-8, and more robust format detection.
+
+  Faster: repeat GGUF exports skip re-hashing the base model (about 19 s down to under 0.1 s on an 8B model), the Task
+  scores page refreshes in about 5 ms, and the WebUI finds the GPU without loading torch when nvidia-smi answers.
 - **0.3.0 (2026-12-07): evaluating a run.** Probe prompts answered at every checkpoint, preference accuracy on pairs the
   run did not train on, the Train + helper GPU mode (the second card evaluates while the first trains), an Evaluation
   card on the Monitor, and a Compare page with blind A/B votes and Task scores (the base model and the base plus your

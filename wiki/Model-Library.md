@@ -50,11 +50,12 @@ Found by themselves (see **Settings > Folders to scan**):
 | RulZ AI Trainer outputs | the `output` folder of the Trainer the launcher installed |
 | LLM Suite models | the models folder set in RulZ LLM Suite (`C:\LLM` by default) |
 
-**Detect folders** looks for the default folders again and adds any new ones. **Add folder** adds any other folder:
-pick **Windows** or **WSL** as the side, give the path (for a WSL folder a path like `/home/you/models`) and an
-optional label. A folder inside one already in the list, or one that contains it, is refused. Switching a folder
-off or removing it only changes the app's list; files on disk are never touched. **Remove** asks first: the folder's file
-hashes are forgotten, so adding it again means hashing its files again.
+**Detect folders** looks for the default folders again and adds any new ones. **Add folder** adds any other folder: pick
+**Windows** or **WSL** as the side, give the path (for a WSL folder a path like `/home/you/models`) and an optional
+label. A folder inside one already in the list, or one that contains it, is refused.
+
+Switching a folder off or removing it only changes the app's list; files on disk are never touched. **Remove** asks
+first: the folder's file hashes are forgotten, so adding it again means hashing its files again.
 
 Folders inside WSL are read by a small helper that runs inside the distro with its own `python3`. That is much
 faster than reading them from Windows through `\\wsl.localhost`: about 1 TB of model files is scanned in under a
@@ -139,10 +140,11 @@ set either yourself.
   button, plus **Copy all**. A linked run's trigger word has a copy button too.
 - **Preview picture:** a picture next to the model with its name, otherwise the sample pictures of the linked Trainer
   run. Click it for a large view. Civitai pictures are only fetched when **Settings > Download Civitai preview
-  pictures** is on (off by default): one picture per model, at most 10 MB, only from civitai.com, kept in the app's
-  data folder, never next to your models. Pictures Civitai marks as mature stay blurred until you click **Show**.
-  **Remove downloaded previews** in Settings deletes them after a confirm. Shortcuts (links) next to a model are not
-  followed.
+  pictures** is on (off by default): one picture per model, at most 10 MB, only from civitai.com, kept in the app's data
+  folder, never next to your models.
+
+  Pictures Civitai marks as mature stay blurred until you click **Show**. **Remove downloaded previews** in Settings
+  deletes them after a confirm. Shortcuts (links) next to a model are not followed.
 - **Notes, tags and a favourite star** for each file. They belong to the file's content (its hash), so they follow it
   through renames, moves and copies and survive **Rebuild index**; a file needs a hash first. The Library has a
   **Favourites** filter and a tag filter, and the search also finds words in notes and tags.
@@ -151,9 +153,10 @@ set either yourself.
 
 `.ckpt`, `.pt`, `.pth` and `.bin` files can run code when a program loads them. After hashing has finished, the app
 reads what such a file refers to, without ever loading it. A file that refers to something that can run commands gets
-the flag **Unsafe pickle**, a red icon and an entry in **Problems**. Unusual references (common in some training
-checkpoints) or a check that could not finish give an amber icon. The detail panel lists what was found. Prefer a
-`.safetensors` version where one exists; the check is a warning, not a guarantee.
+the flag **Unsafe pickle**, a red icon and an entry in **Problems**.
+
+Unusual references (common in some training checkpoints) or a check that could not finish give an amber icon. The detail
+panel lists what was found. Prefer a `.safetensors` version where one exists; the check is a warning, not a guarantee.
 
 Since 0.13.8 it also checks PyTorch's very old tar format, and gives amber for a zip that PyTorch and the app could read
 differently.
@@ -174,10 +177,12 @@ while). A hash is remembered until the file's size or modified time changes. **H
 only cover folders that are turned on in **Settings**.
 
 Hashing starts by itself after each scan while **Settings > Hashing and Civitai > Hash new or changed files
-automatically after each scan** is on, which it is by default. The first time, that means reading every model file
-once: smallest files first, so LoRAs are done early and big checkpoints last. On a large library (around 1 TB) expect
-it to run for an hour or so; the app stays usable meanwhile, and later starts only hash new or changed files. In a
-test, 208 LoRAs and cache files (87 GB) took about 2 minutes on a fast SSD with part of them still in memory.
+automatically after each scan** is on, which it is by default. The first time, that means reading every model file once:
+smallest files first, so LoRAs are done early and big checkpoints last.
+
+On a large library (around 1 TB) expect it to run for an hour or so; the app stays usable meanwhile, and later starts
+only hash new or changed files. In a test, 208 LoRAs and cache files (87 GB) took about 2 minutes on a fast SSD with
+part of them still in memory.
 
 - **Duplicates** lists files with the same SHA-256 in more than one place, biggest waste first.
 - **Problems** lists:
@@ -369,9 +374,11 @@ models no workflow uses, and what a workflow needs that you do not have.
   count, so a model can be listed that you do not need.
 - **Check a workflow:** a button on the Library tab. Give it a workflow file (`.json`) or a picture made by ComfyUI
   (`.png`, up to 32 MB) and it lists every model the workflow names: **Have** (which of your files, Windows or WSL),
-  **Missing**, or *Not in the same place as ComfyUI*. Missing models get a link to the address stored in the workflow
-  (only `https` on huggingface.co, civitai.com or github.com) or to a Civitai and a Hugging Face search. Links open
-  only when you click them; the file is read in memory and not saved.
+  **Missing**, or *Not in the same place as ComfyUI*.
+
+  Missing models get a link to the address stored in the workflow (only `https` on huggingface.co, civitai.com or
+  github.com) or to a Civitai and a Hugging Face search. Links open only when you click them; the file is read in memory
+  and not saved.
 
 <details>
 <summary>More details</summary>
@@ -409,12 +416,13 @@ looked, the app shows the new plan and asks again.
 - **Rename** keeps the extension. ComfyUI workflows that use the old name need the new one, and a LoRA moved out of
   its Trainer job folder keeps its run link only through its hash.
 - **Move within one drive** is a plain move. **Move to another drive, or between Windows and WSL,** copies the files,
-  reads the copy back from the disk (since 0.4.1 also on Windows, past the file cache; on a network drive the server
-  may still answer from its own cache) and checks it against an independent SHA-256 of the original (hashing it first
-  if needed). Only
-  then does the original go to the holding folder. If the copy does not match, the copy is removed and the original
-  is kept: that can mean disk or memory damage, and **Hash the original again** lets you retry. A move can be
-  cancelled; the half-made copy is removed.
+  reads the copy back from the disk (since 0.4.1 also on Windows, past the file cache; on a network drive the server may
+  still answer from its own cache) and checks it against an independent SHA-256 of the original (hashing it first if
+  needed).
+
+  Only then does the original go to the holding folder. If the copy does not match, the copy is removed and the original
+  is kept: that can mean disk or memory damage, and **Hash the original again** lets you retry. A move can be cancelled;
+  the half-made copy is removed.
 - **Delete** moves the files to the holding folder on the same drive (a hidden `.rulz-model-trash` folder at the top
   of a Windows drive, or in your WSL home folder; for a folder that is a link or junction to another local drive, on
   that drive). It frees no space yet. Drives without file permissions (FAT/exFAT)
@@ -485,9 +493,11 @@ A copy of a kept epoch found elsewhere (same SHA-256) can be ticked with **Move 
 
 Since 0.19.0 each file on the **Runs** tab shows the likeness score RulZ AI Trainer recorded for it, and the highest of
 its run has the badge **Highest likeness**. These are the smoothed probe scores of the Trainer's chart: compare them
-only within one run. A file has no score when the Trainer did not probe at its step. Face-only, body-only, held-out and
-one person's own best files never get the badge. In a race each file uses its own configuration's scores; with several
-people the score is the weakest person's. No tick changes because of a score.
+only within one run.
+
+A file has no score when the Trainer did not probe at its step. Face-only, body-only, held-out and one person's own best
+files never get the badge. In a race each file uses its own configuration's scores; with several people the score is the
+weakest person's. No tick changes because of a score.
 
 How a batch runs:
 
@@ -803,9 +813,15 @@ The app tells you in these cases, mostly with a message at the top of the page.
   buttons or squeezes folder paths. Tick boxes, switches, bars and dialogs have names for screen readers.
 - **0.21.4:** **Speed fixes from an audit.** With 20,000 files, ticking a file takes about 0.14 s instead of 0.9 s, and
   turning a page about 0.1 s instead of 0.6 s. Clicking a file while others are being hashed shows its details in about
-  0.1 s instead of 1 to 3 s. The **Runs** tab opens much faster with many sample pictures and shows 20 runs at a time,
-  and the **Backup** and **Downloads** dialogs show 100 files at a time, both with **Show more** (an action still covers
-  all files). (Times measured on a Linux server's processor.)
+  0.1 s instead of 1 to 3 s.
+
+  The **Runs** tab opens much faster with many sample pictures and shows 20 runs at a time, and the **Backup** and
+  **Downloads** dialogs show 100 files at a time, both with **Show more** (an action still covers all files). (Times
+  measured on a Linux server's processor.)
+
+<details>
+<summary>Versions 0.13.5 to 0.21.3</summary>
+
 - **0.21.3:** **Speed fixes from an audit.** The first scan of a folder with many LoRAs takes about a fifth less time.
 - **0.21.2:** **Fixes from an audit of the screens.** File names in the Library, the biggest files on the Space tab and the preview
   pictures open with the keyboard. Pressing a filter keeps the keyboard on it, and buttons show when they have it.
@@ -864,6 +880,8 @@ The app tells you in these cases, mostly with a message at the top of the page.
   runs and hashing are faster: large files are read ahead while they are hashed. **Move to Holding** for many files from
   one big folder, the Downloads inbox and the **Runs** tab open much faster.
 
+</details>
+
 <details>
 <summary>Older versions</summary>
 
@@ -871,17 +889,22 @@ The app tells you in these cases, mostly with a message at the top of the page.
   while it was shutting down. Before, such a program could stay running after the app was gone.
 - **0.13.3:** Less work with a big library. A rescan that finds nothing new no longer redraws the page over and over.
   While files are hashed or moved the list is redrawn less often, so with thousands of files a new hash can show a few
-  seconds later; the last change always shows. The page opens faster when there are many duplicates or problems.
-  **Move to Holding** and **Keep one copy of each** are faster for many files. Checking an old `.pth` or `.ckpt` file
-  for unsafe code needs far less memory.
+  seconds later; the last change always shows.
+
+  The page opens faster when there are many duplicates or problems. **Move to Holding** and **Keep one copy of each**
+  are faster for many files. Checking an old `.pth` or `.ckpt` file for unsafe code needs far less memory.
 - **0.13.2:** Fixes from an audit. **Keep one copy of each** could not be confirmed (its second window closed at once),
   and open Rename, Move and Delete windows could close by themselves. Files you deleted stay in **Holding**, and are
   removed after the set days, when you remove the last source on a drive and when a WSL source is a link to a Windows
-  drive. A file found changed on disk keeps that flag after a rename or a move. One damaged file no longer stops a whole
-  source from being listed. A model that a WSL link shares with Windows is no longer called a duplicate. LoRAs in
-  rgthree's Power Lora Loader count as used. In a narrow window you can search, pause and cancel. A copy
-  that is already running is found behind a proxy too. If an older version left deleted files out of the **Holding** tab, they are listed
-  again, and those older than the set days are removed at the next start.
+  drive.
+
+  A file found changed on disk keeps that flag after a rename or a move. One damaged file no longer stops a whole source
+  from being listed. A model that a WSL link shares with Windows is no longer called a duplicate. LoRAs in rgthree's
+  Power Lora Loader count as used.
+
+  In a narrow window you can search, pause and cancel. A copy that is already running is found behind a proxy too. If an
+  older version left deleted files out of the **Holding** tab, they are listed again, and those older than the set days
+  are removed at the next start.
 - **0.13.1:** **Starts behind a proxy again.** On a PC with an HTTP proxy set, the tray icon asked the proxy about
   this PC, took a free port for a taken one and did not start the app. It now asks this PC directly. A program on the
   port that is not a web server no longer stops the tray icon with an error.
@@ -905,50 +928,63 @@ The app tells you in these cases, mostly with a message at the top of the page.
   duplicates and Holding) and **Disk health re-check** (reads files again from the disk and flags **Changed on disk**
   when the bytes differ while the size and date did not; off by default, never changes a file). See the two sections
   above.
-- **0.5.0:** **Tray icon instead of a console window.** The app now runs with an icon in the system tray (notification area) instead of a console window on the taskbar. Right-click the icon for **Open in browser**, **Open log** and **Quit**. **Quit** stops the app and everything it started; it asks first while a file action (move, copy, rename or delete) is running (a scan or hashing is simply redone next time). Starting it a second time opens the browser instead of a second copy. Output goes to a log file in the app's `logs` folder. The launcher's **Show console window** switch (or `--console`) brings the console back. An install made before this version keeps the console until its next update. In tray mode a port taken by another program gives an error naming the port; with `--console` the app still moves to the next free port.
+- **0.5.0:** **Tray icon instead of a console window.** The app now runs with an icon in the system tray (notification area) instead of a console window on the taskbar. Right-click the icon for **Open in browser**, **Open log** and **Quit**. **Quit** stops the app and everything it started; it asks first while a file action (move, copy, rename or delete) is running (a scan or hashing is simply redone next time).
+
+  Starting it a second time opens the browser instead of a second copy. Output goes to a log file in the app's `logs` folder. The launcher's **Show console window** switch (or `--console`) brings the console back. An install made before this version keeps the console until its next update.
+
+  In tray mode a port taken by another program gives an error naming the port; with `--console` the app still moves to the next free port.
 - **0.4.2:** Closing the app now waits until background hashing and the pickle check have really finished, so the
   index is always fully written and released when the app stops. Several tests that failed now and then are fixed.
 - **0.4.1:** The check after a move to another drive now re-reads the copy from the disk on Windows too, not from
   the file cache, so it really proves the copy on disk is intact. It costs about 0.3 s more per GB.
 - **0.4.0:** Fixes from an audit. A stricter pickle check (several ways to make a risky file look safe are closed;
-  pickle files are checked again once). Safer holding folder: the auto-empty removes only the very files that were
-  held, and Empty is off for entries whose move did not finish. Scan and hashing errors are shown; WSL file names that
-  are not valid UTF-8 are skipped and reported instead of failing the folder. Civitai NSFW levels sent as text are
-  understood and unknown levels are blurred. The picture list of a Trainer run with thousands of samples loads in
-  under a quarter of a second instead of 6-8 s. A file and its link under a linked source folder count as one file.
+  pickle files are checked again once). Safer holding folder: the auto-empty removes only the very files that were held,
+  and Empty is off for entries whose move did not finish.
+
+  Scan and hashing errors are shown; WSL file names that are not valid UTF-8 are skipped and reported instead of failing
+  the folder. Civitai NSFW levels sent as text are understood and unknown levels are blurred. The picture list of a
+  Trainer run with thousands of samples loads in under a quarter of a second instead of 6-8 s. A file and its link under
+  a linked source folder count as one file.
 - **0.3.0:** Trigger words with copy buttons; preview pictures (next to the model, from the Trainer run, or from
   Civitai when you turn that on); notes, tags and favourites that follow a file's content; a warning for `.ckpt`,
   `.pt`, `.pth` and `.bin` files that could run code; Rescan per folder and an optional automatic rescan; space freed
   and a search on the Holding tab; an action History; Export CSV.
 - **0.2.2:** Faster, plus small fixes from the audit. A WSL rescan reads only the files that changed (a rescan with
-  nothing changed went from 2.5-2.9 s to 0.3 s on a test folder of 174 files); a WSL file changed without any change
-  to its size or date is only seen by a full scan of a new index. Emptying held files starts the WSL helper a fixed
-  few times instead of three times per entry (10 entries: 31 starts before, 4 now; each start costs about 0.3-0.4 s).
-  Big GGUF language models are read about 10 to 13 times faster. While files are hashed the page no longer rebuilds
-  its filters, table and details every second (0.1 ms instead of up to 0.5 s per second at 5,000 files), so an open
-  list stays open; a search runs once after you stop typing instead of on every key. New **Rebuild index** button in Settings
-  (the rebuild happens at the next start).
-  A hash now always belongs to the file that was read, even if a file was swapped in under the same name meanwhile; a
-  half-made copy left by a failed move is removed only when it is really the copy the app made (also on Linux file
-  systems that reuse file numbers); a folder that cannot be listed refuses the action instead of leaving side files
-  behind. A source removed during a scan no longer comes back, a cancelled scan no longer counts as finished,
-  `actions.log` no longer grows without limit, and a read-only `settings.json` no longer blocks **Use the backup**.
-  Needs Python 3.11 or newer (3.10 was named before, but the app's web framework never installed on it).
+  nothing changed went from 2.5-2.9 s to 0.3 s on a test folder of 174 files); a WSL file changed without any change to
+  its size or date is only seen by a full scan of a new index.
 
-- **0.2.1:** Safety fixes from an audit. A settings file that cannot be read no longer falls back to defaults: the
-  app changes nothing and offers **Use the backup** or **Start with default settings**; a number of days it cannot
-  read means "keep until emptied"; old deleted files are only removed automatically after a clean read of the
-  settings. Starting the app twice opens the running copy and does nothing else. A damaged index is set aside and
-  rebuilt instead of stopping the app. **Empty all** skips entries it cannot remove and names them. A finished hash is
-  no longer lost while a scan writes, a file skipped once can be hashed again without a restart, and **Hash all**
-  keeps to folders that are turned on. Civitai lookups wait when asked to slow down, and a run that stops says why.
+  Emptying held files starts the WSL helper a fixed few times instead of three times per entry (10 entries: 31 starts
+  before, 4 now; each start costs about 0.3-0.4 s). Big GGUF language models are read about 10 to 13 times faster.
 
-- **0.2.0:** Rename, move and delete. Moves to another drive or between Windows and WSL copy, verify by SHA-256 and
-  keep the original in a holding folder. Deleted files go to a private holding folder with Restore and Empty, and are
-  removed for good after 30 days (adjustable). Side files travel with the model; nothing is ever overwritten; every
-  action shows its plan first. Also fixes from an outside review of 0.1.1: a second detected folder with the same kind
-  no longer replaces the first after a restart, settings that fail to save are not kept, and closing the app waits
-  for a running scan.
+  While files are hashed the page no longer rebuilds its filters, table and details every second (0.1 ms instead of up
+  to 0.5 s per second at 5,000 files), so an open list stays open; a search runs once after you stop typing instead of
+  on every key.
+
+  New **Rebuild index** button in Settings (the rebuild happens at the next start). A hash now always belongs to the
+  file that was read, even if a file was swapped in under the same name meanwhile; a half-made copy left by a failed
+  move is removed only when it is really the copy the app made (also on Linux file systems that reuse file numbers); a
+  folder that cannot be listed refuses the action instead of leaving side files behind.
+
+  A source removed during a scan no longer comes back, a cancelled scan no longer counts as finished, `actions.log` no
+  longer grows without limit, and a read-only `settings.json` no longer blocks **Use the backup**. Needs Python 3.11 or
+  newer (3.10 was named before, but the app's web framework never installed on it).
+
+- **0.2.1:** Safety fixes from an audit. A settings file that cannot be read no longer falls back to defaults: the app
+  changes nothing and offers **Use the backup** or **Start with default settings**; a number of days it cannot read
+  means "keep until emptied"; old deleted files are only removed automatically after a clean read of the settings.
+
+  Starting the app twice opens the running copy and does nothing else. A damaged index is set aside and rebuilt instead
+  of stopping the app. **Empty all** skips entries it cannot remove and names them. A finished hash is no longer lost
+  while a scan writes, a file skipped once can be hashed again without a restart, and **Hash all** keeps to folders that
+  are turned on. Civitai lookups wait when asked to slow down, and a run that stops says why.
+
+- **0.2.0:** Rename, move and delete. Moves to another drive or between Windows and WSL copy, verify by SHA-256 and keep
+  the original in a holding folder. Deleted files go to a private holding folder with Restore and Empty, and are removed
+  for good after 30 days (adjustable).
+
+  Side files travel with the model; nothing is ever overwritten; every action shows its plan first. Also fixes from an
+  outside review of 0.1.1: a second detected folder with the same kind no longer replaces the first after a restart,
+  settings that fail to save are not kept, and closing the app waits for a running scan.
 
 - **0.1.1:** The WSL distro is chosen once at start (a change applies after a restart), so a running scan or hash
   can never mix two distros. A WSL that does not answer no longer leaves the app waiting forever, and a read that
