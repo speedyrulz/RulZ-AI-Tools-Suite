@@ -373,13 +373,17 @@ screens, the runs in the Runs list. Facts about the API read again on 2026-12-31
   The machine's card says how that goes on.
 - **Downloads** go to `~/.rulz_salad/fleet/files`; there is no choice of another folder yet, so the two Fleets cannot meet in one.
 
-**To prove in the next paid test**, before the switch goes on (owner's yes first): a run goes on after a forced `reallocate` (what a
-lost machine looks like in the list of instances, whether the group stays `running` with `restart_policy: never`, and whether the
-call for a new node works); SaladCloud's schedule ends a machine when it
-was only set *before* the start, with the PC off since then; a first and an hourly time of a full list both work; setting a
-group to 0 machines ends it;
-a group can be removed. Until the first of these is seen, a PC that goes off between the start and the running machine is
-the one gap without a proven stop.
+**The next paid test**, before the switch goes on (owner's yes first): `python scripts/salad_move_trial.py run --gpu "RTX 3090 (24 GB)"
+--spend`, with the app's own code for the machine and the run. It runs two groups at the same time and removes both. At most 5 hours of
+one machine ($1.00 at $0.20 per hour), about 1 is expected.
+- `run`: a small training run goes on after a forced `reallocate`. It shows what a lost machine looks like in the list of instances,
+  whether the group stays `running` with `restart_policy: never`, and whether the call for a new node works.
+- `alone`: SaladCloud's schedule ends a machine when it was only set *before* the start, with nothing sent since then, as with the
+  PC off; a first and an hourly time of a full list both work; setting a group to 0 machines ends it; a group can be removed.
+
+Until the first of these is seen, a PC that goes off between the start and the running machine is the one gap without a proven stop.
+**The test cannot show** what a node does that vanishes without a word (a pulled plug), a second planned end 10 minutes after a first one
+that failed, two machines at once, or a move with large models on a slow line.
 
 ### Phase 4 in detail
 A run goes on when SaladCloud takes its machine away. Rules read again on 2026-12-31.

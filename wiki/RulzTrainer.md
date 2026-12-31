@@ -82,6 +82,7 @@ The newest versions in short. The boxes under the table hold the details and eve
 
 | Version | What changed |
 | --- | --- |
+| 5.38.1 | Nothing new to see: a script for testing SaladCloud on real machines. |
 | 5.38.0 | Nothing new to see: a run on SaladCloud can now go on when its machine is taken away. SaladCloud still cannot be chosen. |
 | 5.37.4 | Long run names fit on a phone and in dialogs. Otherwise more groundwork for SaladCloud. |
 | 5.37.3 | A message about a send to vast.ai that needs you now says what is wrong. Otherwise more groundwork for SaladCloud. |
@@ -152,6 +153,9 @@ The newest versions in short. The boxes under the table hold the details and eve
 
 <details><summary>Details of 5.x and 4.170</summary>
 
+- **5.38.1: A test for SaladCloud on real machines.** Nothing in the app changes. A script orders two machines, takes one of them away
+  in the middle of a run, and looks whether the run goes on and whether SaladCloud ends the other one by itself. It costs money and is
+  not needed for using the app: SaladCloud can be chosen once this test has passed.
 - **5.38.0: A run on SaladCloud goes on when its machine is taken away.** Nothing new shows in the app yet, and SaladCloud cannot be
   chosen. SaladCloud's machines are the PCs of other people, and one can go at any moment. The app then waits for the next machine
   (nothing is billed while none runs), sends the models and files there again, and goes on from the newest training state on this PC, within the same
