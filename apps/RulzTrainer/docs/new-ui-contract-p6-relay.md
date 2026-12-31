@@ -47,6 +47,7 @@ instance itself (`VAST_INSTANCE`) there is no Fleet: no relay, no fleet routes, 
 | `stale` | no copy yet, or an older one; `stale_since` is when it was taken (epoch seconds) |
 | `unreachable` | the Fleet's last look failed (`ok: false`, `down`), or two relay jobs failed in a row |
 | `instance_gone` | the instance is not in the Fleet any more, or is marked gone |
+| `moving` | SaladCloud only: its machine was taken away, and no other one has the run yet (see "SaladCloud's runs") |
 
 The table is the run page's (`/runs/{fleet id}/status`, `/log`: the relay's own looks, made while the page is open).
 
@@ -99,7 +100,7 @@ Log lines are redacted the same way (keys and tokens, user@host, IP addresses, a
 "remote": {
   "instance": 4242, "label": "...", "gpu": "RTX 5090", "trainer": "4.100.0",
   "capability": "full" | "old" | "unknown",
-  "connection": "live" | "stale" | "unreachable" | "instance_gone",
+  "connection": "live" | "stale" | "unreachable" | "instance_gone" | "moving",
   "stale_since": epoch | null, "checked_at": epoch | null, "error": redacted text | null,
   "identity": "ok" | "pending" | "mismatch" | "unknown", "note": text | null,
   "queued": bool, "waiting_for_download": bool,          (a relay look waits behind a download on the lane)
@@ -252,6 +253,15 @@ own Fleet. Its runs answer on the same routes, with these differences:
   stop and beside the files. A run that has ended on an `other` machine becomes a saved run only once that machine is gone: until then
   its page is the way to the files there. `remote.alert`: what the user must know about the machine now, such as a stop that SaladCloud
   has not confirmed (null: nothing).
+- **A run whose machine SaladCloud took away** goes on on another one, where it is a new run for the Fleet, with a new key.
+  - Until that one has it, the run stays `running` under its old key, with `connection: "moving"`, its last status, `stale_since` (the last
+    look at it), and `note` (what becomes of it). `actions.stop` is false, and Stop, Save now and Sample now answer 409 `state`.
+  - The records are linked: the old one gets `moved: true`, and `moved_to: <new key>` when the run went on from a training state. The list
+    and the `fleet` topic leave out records with `moved_to`. `/runs/{old id}/status` answers with the newest record, and its `canonical` is
+    the new id, so an open page moves on to it. A run that began again from the start leaves the old record as a run of its own.
+  - Only the last record becomes a saved run. One that was saved already, and goes on because its machine was lost before every file was here,
+    is taken off the saved runs again (`history.import_fleet_runs`), and `/runs/history:…` of it is 404 from then on.
+  - What the machine was billed (`where.detail`) stands on the newest record only: all of them are one order.
 - One look of SaladCloud's list without the machine of a rental that goes on makes no run `lost` (`SaladFleet._list`): the rentals ask
   more than once before they give a machine up.
 - Texts say "machine" where vast.ai's say "instance" (`saladruns.worded`, and `worded` in `remoteModel.ts` for the pages' own).

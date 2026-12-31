@@ -70,6 +70,9 @@ QUIET = {
 SETTLE = 900  # seconds after that in which a machine that shows up again is stopped too
 MISSING = (3, 120)  # (looks, seconds) without the group in the project's list: it was deleted
 EMPTY = (2, 20)  # a running group without a machine: SaladCloud took it away
+MOST_MOVES = 20  # times that a run may go on on another machine, at most
+MOVE_WAIT = 6 * 3600  # seconds in which another machine has to run (none of that is billed)
+AT_ONCE = (3, 600)  # two machines that run at once: the old one can stay for a moment beside its replacement
 UNSEEN = 300  # seconds without a usable answer before that is said
 UNWATCHED = 600  # seconds in which this app did not look at all (it was closed, or another window hangs)
 PRICE_EVERY = 600
@@ -363,6 +366,11 @@ def clock(at: float) -> str:
     return time.strftime("%H:%M", time.localtime(at))
 
 
+def search_costs(rec: dict) -> str:
+    """What it costs while a rental has no machine (`on`: how many ran at the last look)."""
+    return "The old one is still listed as running, so it may still be billed." if rec["on"] else "That is not billed."
+
+
 class Look:
     """What SaladCloud shows of one group. `kind`: seen, missing (its project's list does not have it), blind, refused."""
 
@@ -617,6 +625,7 @@ class SaladMarket:
             raise MarketError(f"Nothing was ordered: {e}", "network", True) from None
         price, dollars = num(order.get("price")), num(order.get("dollars"))
         window = num(order.get("window_hours", WINDOW_HOURS))
+        moves = _whole(order, "moves", 0, 0, MOST_MOVES, "number of times that the run may go on on another machine")
         if price is None or price <= 0:
             _refuse("The price shown is not valid.")
         if now_price > price + 1e-9:
@@ -648,6 +657,7 @@ class SaladMarket:
             "rate": price,
             "limit": dollars,
             "window": window * 3600,
+            "moves_max": moves,
         }
         self._add(rec)
         try:
@@ -699,7 +709,12 @@ class SaladMarket:
             "ahead": None,
             "machine": None,
             "since": None,
-            "moves": 0,
+            "moves": 0,  # how often SaladCloud took the machine away, and how often that may be
+            "moves_max": 0,
+            "turn": 1,  # which machine with an empty disk this is
+            "left": None,  # the id of the last one that was taken away, and when that was
+            "moved_at": None,
+            "asked_at": None,  # since when the next one has a node, or when another node was asked for
             "seen": None,
             "on": False,
             "busy": False,
@@ -993,23 +1008,26 @@ class SaladMarket:
             elif plan and look.group.get("replicas") == 0:
                 until = plan if rec["on"] else max(plan, seen + 3600)
             took = min(took, max(0.0, until + 120 - seen))
-        between = took > 60 and (rec["busy"] or rec["starts"] and rec["state"] in ("starting", "leaving", "stopping"))
+        most = max(1, rec["on"], len(look.running))  # (two can run at once, and nobody knows since when or until when)
+        coming = ("starting", "leaving", "moving", "stopping")
+        between = took > 60 and (rec["busy"] or rec["starts"] and rec["state"] in coming)
         took = took if rec["on"] or look.running or between else 0.0
         self._put(
             rec,
             seen=t,
             ahead=api.ahead,
             shown=shown,
-            on=bool(look.running),
+            on=len(look.running),
             busy=bool(look.rows),
             ran=rec["ran"] + took,
-            spent=rec["spent"] + took * rec["rate"] / 3600,
+            spent=rec["spent"] + took * rec["rate"] / 3600 * most,
         )
 
     @staticmethod
     def _left(rec: dict) -> float:
-        """Seconds of running that the limit still pays for, at the last look that showed something."""
-        return (rec["limit"] - rec["spent"]) / rec["rate"] * 3600
+        """Seconds of running that the limit still pays for, at the last look that showed something. (`on`: how many machines ran
+        then. The one before can still be there beside its replacement, and both are billed.)"""
+        return (rec["limit"] - rec["spent"]) / rec["rate"] / max(1, rec["on"]) * 3600
 
     def _lasting(self, rec: dict, what: str, t: float, need: tuple[int, int]) -> bool:
         """Whether `what` was seen in enough looks in a row, over enough seconds. One odd answer proves nothing."""
@@ -1111,6 +1129,8 @@ class SaladMarket:
                 self._over(rec, "A machine that did not get ready in time could not be stopped.", rec["stop_asked"])
         elif rec["state"] == "running":
             self._running(api, rec, look, t)
+        elif rec["state"] == "moving":
+            self._moving(api, rec, look, t)
 
     def _start(self, api: Api, rec: dict, look: Look, t: float) -> None:
         """Every start goes through here. What does not work now is tried again at the next look, until start_by."""
@@ -1181,17 +1201,8 @@ class SaladMarket:
 
     def _starting(self, api: Api, rec: dict, look: Look, t: float) -> None:
         if look.running:
-            row = look.running[0]
-            self._put(
-                rec,
-                state="running",
-                machine={"id": str(row.get("id")), "machine": str(row.get("machine_id"))},
-                since=t,
-                count=None,
-            )
             self._alert(rec, "start")
-            self._event(rec, "running", f"{rec['gpu']} runs, for ${rec['rate']:.3f} per hour.")
-            return self._hold(api, rec, look, t)
+            return self._runs(api, rec, look, t, look.running[0])
         if look.off and look.group.get("replicas") == 0:
             return self._over(rec, self._planned(rec))
         if look.off and rec["shown"]:
@@ -1208,16 +1219,21 @@ class SaladMarket:
             else:
                 self._hold(api, rec, look, t)
 
+    def _runs(self, api: Api, rec: dict, look: Look, t: float, row: dict, **more) -> None:
+        machine = {"id": str(row.get("id")), "machine": str(row.get("machine_id"))}
+        self._put(rec, state="running", machine=machine, since=t, count=None, **more)
+        self._event(rec, "running", f"{rec['gpu']} runs, for ${rec['rate']:.3f} per hour.")
+        self._hold(api, rec, look, t)
+
     def _running(self, api: Api, rec: dict, look: Look, t: float) -> None:
-        others = [r for r in look.rows if str(r.get("id")) != rec["machine"]["id"]]
+        if rec["machine"].get("emptied"):
+            return self._moved(api, rec, look, t, None)
+        ids = [str(r.get("id")) for r in look.rows]
+        here = rec["machine"]["id"] in ids  # (the old one may still be listed beside its replacement)
+        others = [i for i in ids if not here or i not in (rec["machine"]["id"], rec.get("left"))]
         # (one answer proves nothing: ending a run by mistake loses its work)
         if (others or not look.rows and not look.off) and self._lasting(rec, "moved", t, EMPTY):
-            self._put(rec, moves=rec["moves"] + 1)
-            self._over(
-                rec,
-                "SaladCloud's machine was taken away, and the replacement has an empty disk. What was not downloaded is lost.",
-            )
-            return self._event(rec, "lost")
+            return self._moved(api, rec, look, t, rec["machine"]["id"])
         if look.off:
             if look.group.get("replicas") == 0:
                 self._over(rec, self._planned(rec))
@@ -1225,7 +1241,85 @@ class SaladMarket:
                 self._over(rec, "The group was stopped outside the app.")
             return
         if look.rows and not others:
+            self._two(rec, look, t)
+        self._hold(api, rec, look, t)
+
+    def _two(self, rec: dict, look: Look, t: float) -> None:
+        """The machine before this one is still there. SaladCloud ends it by itself, and only that can end it alone."""
+        if len(look.running) < 2:
             self._put(rec, count=None)
+            self._alert(rec, "two")
+        elif self._lasting(rec, "two", t, AT_ONCE):
+            text = f"SaladCloud shows {len(look.running)} machines of {rec['label']} running at once, although the group is set to one. "
+            text += f"All of them are billed, and count toward the spending limit of ${rec['limit']:.2f}. Only one has the run: when "
+            text += f"that does not end by itself, stop the machine here, or look in {PORTAL}."
+            if self._alert(rec, "two", text):
+                self._event(rec, "two", text)
+
+    def emptied(self, rid, machine: str) -> None:
+        """The machine with this id has another disk than before, an empty one (seen over ssh: SaladCloud's list does not tell).
+        The next look takes that for a move."""
+        rec = self._record(SALAD.parse(rid))
+        if rec and rec["state"] == "running" and rec["machine"]["id"] == machine and not rec["machine"].get("emptied"):
+            self._put(rec, machine={**rec["machine"], "emptied": True})
+
+    def _moved(self, api: Api, rec: dict, look: Look, t: float, left: str | None) -> None:
+        """The machine was taken away, and what was on its disk with it. SaladCloud looks for another one by itself. `left`: the
+        id of the old one, None when it goes on with a new disk."""
+        before, most = rec.get("moves") or 0, rec.get("moves_max") or 0
+        if before >= most:
+            self._put(rec, moves=before + 1)
+            text = "SaladCloud's machine was taken away, and another one begins with an empty disk. What was not downloaded is lost."
+            if before:
+                often = f"{before} time{'s' if before > 1 else ''}"
+                text = f"SaladCloud's machine was taken away again, as {often} before. That is as often as was allowed at the order. "
+                text += "What was not downloaded is lost."
+            self._over(rec, text)
+            return self._event(rec, "lost")
+        self._alert(rec, "two")
+        self._put(
+            rec,
+            state="moving",
+            moves=before + 1,
+            machine=None,
+            since=None,
+            left=left,
+            moved_at=t,
+            asked_at=t,
+            held="",
+            count=None,
+        )
+        text = f"SaladCloud took the machine of {rec['label']} away and looks for another one. {search_costs(rec)}"
+        self._event(rec, "moved", text if left else f"The machine of {rec['label']} has a new, empty disk.")
+        return self._moving(api, rec, look, t)
+
+    def _moving(self, api: Api, rec: dict, look: Look, t: float) -> None:
+        """Until SaladCloud's replacement runs. It has the same limit, and SaladCloud's planned end stands for it too."""
+        new = next((r for r in look.running if str(r.get("id")) != rec["left"]), None)
+        if new:
+            return self._runs(api, rec, look, t, new, turn=(rec.get("turn") or 1) + 1)
+        back = bool(look.running) and len(look.rows) == 1
+        if back and self._lasting(rec, "back", t, EMPTY):  # (the old one, as it was: nothing is lost)
+            return self._runs(api, rec, look, t, look.running[0], moves=max(0, rec["moves"] - 1))
+        if look.off:
+            if look.group.get("replicas") == 0:
+                self._over(rec, self._planned(rec))
+            elif self._lasting(rec, "off", t, EMPTY):
+                self._over(rec, "The group was stopped outside the app.")
+            return
+        if not back:
+            self._put(rec, count=None)
+        if t > rec["moved_at"] + MOVE_WAIT:
+            text = f"SaladCloud took the machine away and gave no other one within {MOVE_WAIT // 3600} hours. "
+            return self._over(rec, text + "What was not downloaded is lost.")
+        rows = [r for r in look.rows if str(r.get("id")) != rec["left"]] or look.rows  # (not the old one, beside its replacement)
+        there = next((r for r in rows if r.get("state") not in ("allocating", "running")), None)
+        if there is None:  # (no node yet: nothing to give back)
+            self._put(rec, asked_at=t)
+        elif t > rec["asked_at"] + NODE_WAIT:
+            self._put(rec, asked_at=t)
+            with contextlib.suppress(MarketError):
+                api.change("POST", f"{api.groups}/{SALAD.name(rec['id'])}/instances/{there.get('id')}/reallocate")
         self._hold(api, rec, look, t)
 
     def _hold(self, api: Api, rec: dict, look: Look, t: float) -> None:
@@ -1267,6 +1361,15 @@ class SaladMarket:
                     "end",
                     f"SaladCloud has not confirmed that it ends {rec['label']} by itself. Keep this PC on: "
                     "without it, the machine may go on billing.",
+                ):
+                    self._event(rec, "no_planned_end", rec["alerts"]["end"])
+            elif end < rec["end"] - 60:  # (the limit is lower, the price is higher, or two machines run)
+                if self._alert(
+                    rec,
+                    "end",
+                    f"SaladCloud has not taken an earlier end for {rec['label']}: by itself it ends the machine at "
+                    f"{clock(rec['end'])}, which is later than the spending limit pays for. Keep this PC on: this app ends the "
+                    "machine in time.",
                 ):
                     self._event(rec, "no_planned_end", rec["alerts"]["end"])
             elif rec["end"] < t + NEAR:

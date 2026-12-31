@@ -4,7 +4,8 @@ import type { RunActions } from './trainTypes'
 export type RowState = 'running' | 'finished' | 'failed' | 'stopped'
 
 /** Phase 6: how the relay sees a run on a vast.ai instance (docs/new-ui-contract-p6-relay.md). */
-export type Connection = 'live' | 'stale' | 'unreachable' | 'instance_gone'
+/** 'moving': SaladCloud took the machine away, and another one does not have the run yet. */
+export type Connection = 'live' | 'stale' | 'unreachable' | 'instance_gone' | 'moving'
 export type Capability = 'full' | 'old' | 'unknown'
 
 /** The `remote` of a fleet row in the Runs list and of an entry of the `fleet` topic's runs. */

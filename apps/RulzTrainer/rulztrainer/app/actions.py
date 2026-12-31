@@ -163,12 +163,13 @@ def remove(res: Resolver, ids) -> dict:
             skipped.append({"id": i, "why": "It is not in the list any more."})
             continue
         if run.kind == "fleet" and run.id.startswith("fleet:" + SALAD_KEY):  # (soon after its end it is a saved run)
+            key = run.fleet_record()["key"]
             if run.summary()["state"] == "running":
                 skipped.append({"id": i, "why": "It is running now."})
-            elif run.relay().going(i.partition(":")[2]):
+            elif run.relay().going(key):
                 skipped.append({"id": i, "why": ON_THEIR_WAY})
             else:
-                rids.append(H.VAST_PREFIX + i.partition(":")[2])
+                rids.append(H.VAST_PREFIX + key)
                 plain += 1
             continue
         if run.kind not in ("history", "local"):

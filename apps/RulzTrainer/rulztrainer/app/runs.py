@@ -36,6 +36,7 @@ from . import jobs
 from .jobs import JOB, JobState
 
 KINDS = ("local", "history", "fleet", "queue")
+SAVED_SALAD = "vast-salad_"  # its id as a saved run: history.VAST_PREFIX before the key
 SALAD_KEY = "salad_"  # a run on SaladCloud: rulz_fleet.run_key of `salad:<group>`; a vast.ai run's begins with a number
 TOKEN_HEX = 24
 ID_PART = re.compile(r"^[A-Za-z0-9._-]{1,255}$")  # history ids and fleet keys are made of these (and local tokens)
@@ -727,7 +728,10 @@ class Resolver:
         index = self.history_index()
         rec = index.by_id.get(rid)
         if rec is None:
-            return None
+            # Saved when it had ended, and then it went on on another machine: the run there is saved later, or was.
+            key = rid.removeprefix(SAVED_SALAD)
+            live = self._fleet_record(SALAD_KEY + key)[0] if key != rid else None
+            return self._fleet_run(f"fleet:{live['key']}", live["key"]) if live and live["key"] != SALAD_KEY + key else None
         folder = None
         if self.history_job_dir is not None and not record_folder_unsafe(rec):  # (a network job_dir: never looked up)
             try:
@@ -754,20 +758,25 @@ class Resolver:
         return QueueRun(run_id, entry, self.where) if entry is not None else None
 
     def _fleet_record(self, key: str) -> tuple[dict | None, object]:
-        """(the record, the relay) of a Fleet run, from the Fleet of its cloud."""
-        salad = key.startswith(SALAD_KEY)
-        relay = self.salad if salad else self.relay
-        fleet = (relay.fleet if relay is not None else None) if salad else self.fleet
+        """(the record, the relay) of a Fleet run, from the Fleet of its cloud. SaladCloud: the record of the machine that has the
+        run now, when the one of `key` was taken away."""
+        if key.startswith(SALAD_KEY):
+            rec = self.salad.newest(key) if self.salad is not None else None
+            return rec, self.salad
+        relay = self.relay
         try:
-            return fleet().load_run(key) if fleet is not None else None, relay
+            return self.fleet().load_run(key) if self.fleet is not None else None, relay
         except Exception:  # noqa: BLE001  (no fleet module, an unreadable record)
             return None, relay
 
     def _fleet_run(self, run_id: str, key: str) -> Run | None:
         rec, relay = self._fleet_record(key)
+        if key.startswith(SALAD_KEY) and isinstance(rec, dict):
+            key = rec["key"]
         if not isinstance(rec, dict) or rec.get("key") != key:
             return None
         run = FleetRun(run_id, rec, relay)
+        run.canonical = f"fleet:{key}"
         held = self.history_index().by_vast_key.get(key)
         if held is not None:
             run.history_id = f"history:{held['id']}"

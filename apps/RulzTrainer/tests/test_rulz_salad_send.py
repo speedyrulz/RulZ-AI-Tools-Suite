@@ -294,7 +294,7 @@ def test_a_finished_run_does_not_say_that_its_machine_has_stopped_before_saladcl
     w.finish_runs()
     done = w.run_out(sid)
     assert done["state"] == "done" and w.cloud.groups
-    assert done["result"] == "The run finished. All results are on this PC, and the machine was told to stop."
+    assert done["result"] == "The run finished. All results are on this PC, so this app ends the machine."
 
 
 def test_a_run_goes_from_the_click_to_files_here_to_no_machine(w):
@@ -309,7 +309,7 @@ def test_a_run_goes_from_the_click_to_files_here_to_no_machine(w):
     for name, data in box.out.items():
         assert w.here(name).read_bytes() == data, name
     assert w.cleared() and w.rental()["state"] == "gone"
-    assert "told to stop" in view["result"] and "very file" not in view["result"] and w.cloud.calls.count("POST start") == 1
+    assert "so this app ends the machine" in view["result"] and "very file" not in view["result"] and w.cloud.calls.count("POST start") == 1
     assert ts.events(w, "instance_destroyed_after_run") and not alerts(w)
 
 

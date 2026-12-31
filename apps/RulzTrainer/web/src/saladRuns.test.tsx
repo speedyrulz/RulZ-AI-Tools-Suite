@@ -7,11 +7,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { forgetChoices } from './kept'
 import { StopRunDialog } from './RemoteDialogs'
 import { machineText, rowRemoteLine } from './remoteModel'
+import { RemotePanel } from './RemotePanel'
 import { RunPage } from './RunPage'
 import { RemoveDialog } from './RunDialogs'
 import { RunsPage } from './RunsPage'
 import { applyFilter, buildItems, NO_FILTER, placeText, removeItem } from './runsModel'
-import type { RunRow } from './runTypes'
+import type { RemoteBlock, RunRow } from './runTypes'
 import { SaladSendCard } from './SaladCards'
 import { saladSend } from './saladFixtures'
 
@@ -83,6 +84,8 @@ describe('the words for it', () => {
     expect(machineText({ instance: 42, label: null })).toBe('Instance 42')
     expect(machineText({ instance: null, label: null })).toBe('')
     expect(rowRemoteLine(remote, 10).text).toBe('SaladCloud machine rulz-trainer-abcd1234: Live')
+    expect(rowRemoteLine({ ...remote, connection: 'moving', stale_since: 300 }, 600).text).toBe('SaladCloud machine rulz-trainer-abcd1234: Last seen 5 min ago')
+    expect(rowRemoteLine({ ...remote, connection: 'moving', stale_since: null }, 600).text).toBe('SaladCloud machine rulz-trainer-abcd1234')
   })
   it('is removed through the Runs list, never through the Fleet of vast.ai', () => {
     const [mine, other] = items(row({ state: 'finished' }), vast({ state: 'finished' }))
@@ -188,6 +191,26 @@ describe('its page', () => {
     expect(text()).not.toMatch(/instance/i)
     expect([...document.querySelectorAll('button')].map((b) => b.title).join(' ')).not.toMatch(/instance/i)
   })
+  it('says that the run goes on while no machine has it', async () => {
+    const st = status()
+    const note = 'SaladCloud took the machine away at step 55. The run continues from step 40 on another machine, once its files are there.'
+    await page('overview', { remote: { ...st.remote, connection: 'moving', stale_since: 1, note, actions: { stop: false, download: false } } })
+    expect(text().split('Moving to another machine')).toHaveLength(2) // (said once)
+    expect(document.querySelector('.rm-seen')!.textContent).toMatch(/^Last seen /)
+    expect(text()).toContain(note)
+    expect(text()).not.toMatch(/gone|instance/i)
+    expect(text()).toContain('To end the run, open the GPUs page and press Stop the machine.')
+    expect(document.querySelector('.rm a')!.getAttribute('href')).toBe('/app/gpus')
+    const button = (name: string) => [...document.querySelectorAll('button')].find((b) => b.textContent === name)!
+    expect(button('Stop run').disabled).toBe(true)
+    expect(button('Stop run').title).toBe('No machine has this run now. To end it, open the GPUs page and press Stop the machine.')
+    for (const name of ['Save now', 'Sample now']) expect(button(name).title).toBe('No machine has this run now. This works again once another one trains it.')
+  })
+  it('leaves the words about a vast.ai instance as they were', async () => {
+    const st = status()
+    await show(createElement(RemotePanel, { remote: { ...st.remote, instance: 42, label: 'big', connection: 'unreachable', stale_since: null } as unknown as RemoteBlock }), '/app/runs/x')
+    expect(document.querySelector('.rm-seen')!.textContent).toBe('Unreachable')
+  })
   it('says when its maps can be seen', async () => {
     await page('maps')
     expect(text()).toContain('The maps can be seen here once the run has ended and its files are on this PC.')
@@ -199,7 +222,7 @@ describe('its page', () => {
     expect(text()).toContain('These files are on the SaladCloud machine. They come to this PC by themselves, while the run goes on and after it. Download fetches one now.')
     await act(async () => { root!.unmount() })
     await page('files', { files: false })
-    expect(text()).toContain('The LoRA files of this run are listed once the machine has been looked at. They come to this PC by themselves.')
+    expect(text()).toContain('The LoRA files of this run are listed once the machine has been looked at. The files come to this PC by themselves.')
     expect(text()).not.toMatch(/Download now|Fleet/)
     await act(async () => { root!.unmount() })
     await page('files', { files: false, state: 'finished' })

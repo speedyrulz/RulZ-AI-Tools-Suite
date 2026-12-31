@@ -80,6 +80,7 @@ export function connectionLook(c: Connection, r?: Omit<ConnFacts, 'connection'>,
   if (r && isConnecting({ connection: c, ...r }, now)) return { label: 'Connecting', icon: 'clock', cls: '' }
   if (c === 'live') return { label: 'Live', icon: 'play', cls: 'rz-badge--ok' }
   if (c === 'stale') return { label: 'Not updated lately', icon: 'clock', cls: 'rz-badge--warn' }
+  if (c === 'moving') return { label: 'Moving to another machine', icon: 'clock', cls: 'rz-badge--warn' }
   if (c === 'unreachable') return { label: 'Unreachable', icon: 'error', cls: 'rz-badge--danger' }
   return { label: 'Instance gone', icon: 'stop', cls: 'rz-badge--warn' }
 }
@@ -90,6 +91,7 @@ export function connectionLine(r: ConnFacts, now: number): string {
   if (r.connection === 'live') return 'Live'
   if (isConnecting(r, now)) return 'Connecting to the instance'
   if (r.connection === 'instance_gone') return seen ? `The instance is gone, last seen ${seen}` : 'The instance is gone'
+  if (r.connection === 'moving') return seen ? `Last seen ${seen}` : '' // (its badge says the rest)
   const head = r.connection === 'unreachable' ? 'Unreachable' : 'Not updated lately'
   return seen ? `${head}, last seen ${seen}` : head
 }
@@ -149,6 +151,11 @@ export function saladFilesText(machine: Fate, live: boolean): string {
 /** A run has ended on a machine that goes on: its page stays, because that is the way to the files there. */
 export const saladGoesOn = (r: Pick<RemoteBlock, 'machine' | 'connection'>): boolean => r.machine === 'other' && r.connection !== 'instance_gone'
 
+/** Between two machines nothing can be asked of a run, and only a stop of the search ends it. */
+export const NOWHERE = 'No machine has this run now.'
+export const NOWHERE_ASK = `${NOWHERE} This works again once another one trains it.`
+export const NOWHERE_STOP = `${NOWHERE} To end it, open the GPUs page and press Stop the machine.`
+
 /** Between the end of a run and the moment when it is a saved run. */
 export const saladEndedText = (r: Pick<RemoteBlock, 'machine' | 'connection'>): string =>
   `This run has ended. What came to this PC is shown here once ${saladGoesOn(r) ? 'its machine is stopped' : 'it is a saved run, about a minute after its end'}.`
@@ -163,8 +170,8 @@ export function machineText(r: Pick<RowRemote, 'instance' | 'label'>): string {
 export function rowRemoteLine(r: RowRemote, now: number): { text: string; tone: 'ok' | 'warn' | 'err' } {
   const where = machineText(r) || (r.label ? `Instance (${r.label})` : 'vast.ai instance')
   const c = worded(connectionLine(r, now), onSalad(r))
-  const tone = r.connection === 'live' ? 'ok' : r.connection === 'stale' ? 'warn' : 'err'
-  return { text: `${where}: ${c}${r.capability === 'old' ? ', Trainer too old for details' : ''}`, tone }
+  const tone = r.connection === 'live' ? 'ok' : r.connection === 'stale' || r.connection === 'moving' ? 'warn' : 'err'
+  return { text: `${where}${c && `: ${c}`}${r.capability === 'old' ? ', Trainer too old for details' : ''}`, tone }
 }
 
 /** The last Stop run: sending, sent (with the agent's reply) or refused (with why). */

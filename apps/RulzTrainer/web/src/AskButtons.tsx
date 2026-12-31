@@ -27,12 +27,14 @@ export function sendAsk(id: string, what: Ask, fleet: boolean): Promise<{ messag
   return fleet ? sendJson('POST', runPath(id, '/fleet/ask'), { what }) : sendJson('POST', runPath(id, `/${what}-now`))
 }
 
-export function AskButtons({ id, status, fleet, off, onAsked }: {
+export function AskButtons({ id, status, fleet, off, not = '', onAsked }: {
   id: string
   status: RunStatusData | null
   fleet: boolean
   /** A stop is under way: it saves by itself. */
   off: boolean
+  /** Why nothing can be asked of it at all. */
+  not?: string
   onAsked?: () => void
 }) {
   const [sending, setSending] = useState<Ask | null>(null)
@@ -51,7 +53,7 @@ export function AskButtons({ id, status, fleet, off, onAsked }: {
   return (
     <>
       {(['save', 'sample'] as const).map((what) => {
-        const why = worded(askRefusal(status, what, fleet), saladRun(id))
+        const why = not || worded(askRefusal(status, what, fleet), saladRun(id))
         const Icon = what === 'save' ? I.Save : I.Image
         return (
           <button key={what} type="button" className="rz-btn rz-btn--secondary" disabled={off || sending != null || why !== ''} title={why || HINT[what]} onClick={() => ask(what)}>

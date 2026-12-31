@@ -487,6 +487,60 @@ def test_cancel_before_the_run_ends_the_machine(a):
     assert a.call("GET", "/sends")["sends"] == []
 
 
+@pytest.fixture
+def m(tmp_path, monkeypatch):
+    from test_rulz_salad_moves import MoveWorld
+
+    return App(tmp_path, monkeypatch, MoveWorld(tmp_path, monkeypatch))
+
+
+def test_a_send_says_how_its_run_goes_on(m):
+    sid = m.press(m.preview(), change={"moves": 3})["send"]["id"]
+    m.w.until(lambda: m.w.view(sid)["state"] == "running")
+    m.w.m.train(40)
+    m.w.until(lambda: m.w.state_here(40), limit=60)
+
+    def send():
+        s = m.call("GET", f"/sends/{sid}")["send"]
+        return s["moves"], s["between"], s["moved"], s["actions"]["stop"], s["actions"]["cancel"], bool(s["run_id"])
+
+    def machine():
+        (row,) = m.call("GET", "/machines")["machines"]
+        return row["state"], row["moves"], row["moves_max"], row["on"]
+
+    assert send() == (0, False, None, True, False, True) and machine() == ("running", 0, 3, True)
+    m.w.lose(3600)
+    m.w.until(lambda: m.w.view(sid)["between"])
+    assert send() == (0, True, None, False, False, True) and machine() == ("moving", 1, 3, False)
+    s = m.call("GET", f"/sends/{sid}")["send"]  # (said once)
+    assert s["warnings"] == [] and "looks for another" in next(row["text"] for row in s["steps"] if row["key"] == "run")
+    m.w.until(lambda: m.w.raw(sid)["turn"] == 2, limit=600)
+    moves, between, moved, *rest = send()
+    assert (moves, between, rest) == (1, True, [False, True, True]) and "continues from step 40" in moved
+    assert machine() == ("running", 1, 3, True)
+    m.w.again(sid)
+    moves, between, moved, *rest = send()
+    assert (moves, between, rest) == (1, False, [True, False, True]) and "continued from step 40" in moved
+
+
+def test_the_form_begins_with_five_moves_and_says_what_can_be_lost(a):
+    p = a.preview()
+    assert p["order"]["moves"] == 5 and p["goes_on"] == {"states": True, "every": "250 steps"}
+    a.draft.config.update(save_every=2, save_every_unit="epochs", save_state=False)
+    assert a.preview()["goes_on"] == {"states": True, "every": "2 epochs"}
+    a.draft.config.update(save_state_every=100)
+    assert a.preview()["goes_on"]["every"] == "100 steps"
+    a.draft.config.update(race="a: {}\nb: {}")
+    p = a.preview()
+    assert p["goes_on"] == {"states": False, "every": None} and p["order"]["moves"] == 1  # (it can only begin again)
+
+
+@pytest.mark.parametrize("moves", [21, -1, 1.5, "many"])
+def test_a_number_of_moves_that_cannot_be_is_refused(a, moves):
+    assert "number of times" in a.press(a.preview(), change={"moves": moves}, status=409)["message"]
+    assert not a.w.cloud.groups
+
+
 def test_stopping_the_run_brings_its_files_here_first(a):
     sid = a.training()
     s = a.call("GET", f"/sends/{sid}")["send"]
@@ -602,6 +656,39 @@ def test_a_machine_that_runs_again_after_its_end_is_not_counted_twice(a):
     rec = a.w.market._record(a.w.rental()["id"])
     a.w.market._put(rec, state="stopped", stopped_at=a.w.cloud.t)
     assert a.w.rental()["on"] and a.call("GET", "")["others"] == 0
+
+
+def test_a_machine_that_has_just_ended_is_nobody_elses(a):
+    """The Fleet looks at the project every 2 minutes, and saw it running."""
+    a.training()
+    a.w.pass_time(300)
+    a.w.market.destroy(a.w.rental()["id"])
+    while not a.w.rental()["state"] == "gone":
+        a.w.cloud.sleep(5)
+        a.w.market.tick()
+    assert a.w.fleet.read()["instances"][a.w.rental()["id"]]["status"] == "running"
+    assert a.call("GET", "")["others"] == 0
+
+
+def test_two_machines_of_one_rental_are_both_billed(m):
+    sid = m.press(m.preview(), change={"moves": 3})["send"]["id"]
+    m.w.until(lambda: m.w.view(sid)["state"] == "running")
+    group = m.w.cloud.groups[m.w.rental()["label"]]
+    old = group["rows"][0]
+    m.w.lose()
+    group["rows"].insert(0, old)
+    m.w.until(lambda: len([r for r in group["rows"] if r["state"] == "running"]) == 2, limit=200)
+    m.w.pass_time(60)
+    (row,) = m.call("GET", "/machines")["machines"]
+    assert row["on"] is True and row["running"] == 2 and m.call("GET", "")["per_hour"] == 0.4
+
+
+def test_a_price_that_rose_is_the_one_of_the_card(m):
+    sid = m.press(m.preview())["send"]["id"]
+    m.w.until(lambda: m.w.view(sid)["state"] == "running")
+    m.w.market._put(m.w.rental(), rate=0.3)
+    (row,) = m.call("GET", "/machines")["machines"]
+    assert row["price"] == 0.3 and row["running"] == 1
 
 
 def test_a_machine_that_this_app_did_not_order_is_counted_apart(a):

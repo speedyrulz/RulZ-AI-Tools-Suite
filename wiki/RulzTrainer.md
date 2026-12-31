@@ -82,6 +82,7 @@ The newest versions in short. The boxes under the table hold the details and eve
 
 | Version | What changed |
 | --- | --- |
+| 5.38.0 | Nothing new to see: a run on SaladCloud can now go on when its machine is taken away. SaladCloud still cannot be chosen. |
 | 5.37.4 | Long run names fit on a phone and in dialogs. Otherwise more groundwork for SaladCloud. |
 | 5.37.3 | A message about a send to vast.ai that needs you now says what is wrong. Otherwise more groundwork for SaladCloud. |
 | 5.37.2 | Nothing new to see: the next piece of groundwork for SaladCloud as a second cloud. |
@@ -151,6 +152,11 @@ The newest versions in short. The boxes under the table hold the details and eve
 
 <details><summary>Details of 5.x and 4.170</summary>
 
+- **5.38.0: A run on SaladCloud goes on when its machine is taken away.** Nothing new shows in the app yet, and SaladCloud cannot be
+  chosen. SaladCloud's machines are the PCs of other people, and one can go at any moment. The app then waits for the next machine
+  (nothing is billed while none runs), sends the models and files there again, and goes on from the newest training state on this PC, within the same
+  spending limit. A race and a full fine-tune begin from the start, once at most. This PC and the app have to be on for it. Tested
+  against a pretend SaladCloud only: nothing was rented for it. SaladCloud can be chosen after a test on a real machine.
 - **5.37.4: The screens for SaladCloud, still switched off.** Nothing new shows in the app yet, and SaladCloud cannot be chosen. Its
   card in Settings, its part of the GPUs page, the window that sends a run there, and its runs in the Runs list are written and tested
   with made-up machines. They come once the app can also go on with a run whose machine SaladCloud took away. What you can see: a long
