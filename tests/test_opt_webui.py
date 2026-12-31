@@ -285,6 +285,7 @@ async def test_a_folder_read_after_cancel_changes_nothing(env, tmp_path, monkeyp
             assert await wait_until(entered.is_set)
             open_dialogs(user)[0].submit(None)
             assert await task is None
+            caplog.clear()  # only what the late read logs counts, not NiceGUI's own start-up warnings
             with caplog.at_level(logging.WARNING):
                 gate.set()
                 await asyncio.sleep(0.5)
