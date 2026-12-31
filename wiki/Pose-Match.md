@@ -16,6 +16,9 @@ dragged straight onto ComfyUI's page.
 
 ## Recent versions
 
+**0.9.6**: in the new look the left column is no longer cut off in a small window, and a long folder path in the library is
+shortened by whole folders, so the name of the last one stays readable.
+
 **0.9.5**: quitting asks first when a batch has ended and you have not saved its picks, and so do **Start again** and
 **Clear** in the Batch window. Nothing is asked when everything you picked has been saved.
 

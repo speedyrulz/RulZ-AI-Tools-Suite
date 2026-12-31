@@ -116,16 +116,18 @@ def shifted(text: str, seconds: int) -> str | None:
     return out.isoformat() if ok else None
 
 
-def text(when: str, weekday: bool = True) -> str:
+def text(when: str, weekday: bool = True, short: bool = False) -> str:
     """A date for people, with only what is known of it: "1987", "June 1987", "Sunday, June 14, 1987" or "Sunday,
-    June 14, 1987 · 03:30 PM". ``weekday=False``: without the day of the week (a birthday)."""
+    June 14, 1987 · 03:30 PM". ``weekday=False``: without the day of the week (a birthday). ``short=True``: a full
+    day as "Sun, Jun 14, 1987"."""
     p = parse(when)
     if p.month is None:
         return str(p.year)
     if p.day is None:
         return first_day(when).strftime("%B %Y")
     at = datetime.combine(first_day(when), p.time or time())
-    return at.strftime(("%A, " if weekday else "") + "%B %d, %Y" + (" · %I:%M %p" if p.time else ""))
+    day = ("%a, " if short else "%A, ") if weekday else ""
+    return at.strftime(day + ("%b %d, %Y" if short else "%B %d, %Y") + (" · %I:%M %p" if p.time else ""))
 
 
 # ---- the date of a photo ---------------------------------------------------------------------------------------------
@@ -153,10 +155,10 @@ def photo_date(photo) -> str | None:
     return date_of(photo.date_user, photo.taken_at)
 
 
-def known(photo) -> str:
+def known(photo, short: bool = False) -> str:
     """What is known about when the photo was taken, for people (see ``text``); "Unknown" without a date."""
     when = photo_date(photo)
-    return text(when) if when else "Unknown"
+    return text(when, short=short) if when else "Unknown"
 
 
 def month_key(photo) -> tuple[int, int | None] | None:

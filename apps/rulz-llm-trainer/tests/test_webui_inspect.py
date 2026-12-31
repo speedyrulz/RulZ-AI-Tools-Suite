@@ -285,7 +285,7 @@ async def test_refused_and_cut_rows(env, made):
         assert [c["label"] for c in table.columns] == ["File", "Line", "Reason", "Length (tokens)"]
         assert [(r["line"], r["reason"]) for r in table.rows] == [
             ("55", "Cut at a turn"), ("56", "Not valid JSON"),
-            ("57", "Longer than max_tokens (not even the first assistant turn fits)")]
+            ("57", "Longer than the longest sample allowed: not even the first answer fits")]
         assert table.rows[1]["length"] == "-" and int(table.rows[2]["length"].replace(",", "")) > 1500
         reasons = one(user, "refused-reason")
         assert reasons.options[""] == "All reasons (3)"

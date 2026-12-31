@@ -433,10 +433,37 @@ export function nextFocus(lengths: number[], pos: GridPos, key: string): GridPos
 
 // ---- report facts ----
 
+export type SpeedNumbers = 'Yes' | 'No' | 'Per layer only' | 'Some layers' | 'Some formats'
+
+/**
+ * What the report card says about speed. `meta.hasTiming` needs every time; without one of them the layers table can
+ * still have times, so the card and the summary line say which part is there.
+ */
+export function speedNumbers(meta: Pick<QuantReportMeta, 'hasTiming'>, report?: Pick<QuantReport, 'layers' | 'baseline_step_ms'> | null): SpeedNumbers {
+  if (meta.hasTiming) return 'Yes'
+  const layers = report?.layers ?? []
+  const timed = layers.filter((l) => timeSavedMs(l) !== null).length
+  if (timed === 0) return 'No'
+  if (timed < layers.length) return 'Some layers'
+  const every = layers.every((l) => l.allowed.every((f) => Number.isFinite(l.time_ms?.[f])))
+  if (!every) return 'Some formats'
+  // As computeHasTiming in main/quant/reports.ts: a whole step has a time above zero.
+  const step = report?.baseline_step_ms
+  return typeof step === 'number' && Number.isFinite(step) && step > 0 ? 'Yes' : 'Per layer only'
+}
+
+const SPEED_FACTS: Record<SpeedNumbers, string> = {
+  Yes: 'with speed numbers',
+  No: 'no speed numbers',
+  'Per layer only': 'speed numbers per layer only',
+  'Some layers': 'speed numbers for some layers',
+  'Some formats': 'speed numbers for some formats'
+}
+
 /** Report name as listed: the stored name. */
-export function reportFacts(meta: QuantReportMeta): string {
+export function reportFacts(meta: QuantReportMeta, report?: Pick<QuantReport, 'layers' | 'baseline_step_ms'> | null): string {
   const origin = meta.origin === 'measured' ? 'Measured here' : 'Imported'
-  return `${meta.modelName}, ${meta.layers.toLocaleString('en-US')} layers, ${origin.toLowerCase()}, ${meta.hasTiming ? 'with speed numbers' : 'no speed numbers'}`
+  return `${meta.modelName}, ${meta.layers.toLocaleString('en-US')} layers, ${origin.toLowerCase()}, ${SPEED_FACTS[speedNumbers(meta, report)]}`
 }
 
 /** "13.21 GB = 12.3 GiB (62% of bf16)": decimal GB first, the unit the VRAM target is set in (as in mqo). */

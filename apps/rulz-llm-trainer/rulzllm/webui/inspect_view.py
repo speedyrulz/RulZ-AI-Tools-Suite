@@ -25,6 +25,12 @@ WRITE_FAILED = "The samples could not be saved for viewing: "  # what rulzllm.pr
 REASON_TEXT = {
     "bad_tool_call_arguments": "Tool-call arguments are not a JSON object",
     "over_limit": "Longer than the limit (dropped)", "too_long": "Longer than the limit (dropped)",
+    # the data layer's words name the settings key; they stay as they are in reports and saved checks
+    "longer than max_tokens": "Longer than the longest sample allowed",
+    "longer than max_tokens (not even the first assistant turn fits)":
+        "Longer than the longest sample allowed: not even the first answer fits",
+    "longer than max_tokens (even with the middle turns dropped)":
+        "Longer than the longest sample allowed, even with the middle turns dropped",
     "not_prefix_stable": "Template is not prefix-stable", "template not prefix-stable": "Template is not prefix-stable",
 }
 SPLIT_TEXT = {"train": "Train", "held_out": "Held out"}

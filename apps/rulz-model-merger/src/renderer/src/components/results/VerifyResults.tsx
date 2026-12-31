@@ -220,17 +220,16 @@ export function VerifyResults() {
       <Card
         title={job.targetLabel ? `${job.request.target} (${job.targetLabel})` : job.request.target}
         description={`${verifyDate(job.createdAt)}, ${seedsText(result.samples.length)}, ${job.request.steps} steps${job.source ? `, original ${job.source}` : ''}`}
-        actions={
-          <div className="flex flex-wrap items-center justify-end gap-2">
+      >
+        <div className="space-y-4">
+          {/* A row of their own, as on the Sweeps tab: beside a long file name they wrapped. */}
+          <div className="flex flex-wrap items-center gap-2">
             <StatusChip tone={st.tone} label={st.label} busy={st.busy} />
             <Button size="sm" variant="ghost" disabled={deleting} onClick={() => setConfirm(true)}>
               <Trash2 size={14} />
               Delete verification
             </Button>
           </div>
-        }
-      >
-        <div className="space-y-4">
           <Field label="Verification">
             <select aria-label="Verification to show" className={SELECT_CLASS} value={job.id} onChange={(e) => select(e.target.value)}>
               {list.map((j) => (

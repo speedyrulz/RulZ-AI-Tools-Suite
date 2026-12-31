@@ -45,7 +45,8 @@ while the mouse is over the picture with the brush, or with **Show areas** on.
 - **The mark is never saved unfilled.** If the brush isn't set up, the app offers the setup first, and if you decline,
   nothing is saved or cropped. A picture that can't be filled is not written (a file already there stays as it was)
   and is listed with the reason; the others are saved.
-- A card shows **Remove** among its settings. **Filling…** or **Not filled** on it means its thumbnail still shows the
+- A card shows **Remove** in its red badge, or on the picture beside **Custom** when the slider values need that room.
+  **Filling…** or **Not filled** on it means its thumbnail still shows the
   mark; hover over the card to see why.
 - Strokes are remembered when you close the app. **Copy settings** never copies them.
 - The background workflow step does not use the Remove brush.

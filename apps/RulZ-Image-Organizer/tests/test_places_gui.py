@@ -237,7 +237,7 @@ def test_the_unread_photos_are_counted_beside_the_places(qapp, window, tmp_path)
     grid = _show_places(window, qapp)
     page = window.places.overview
     _wait(qapp, lambda: "not read yet" in page.status.text())
-    assert page.status.text() == "1 photo without a location · 1 photo not read yet (a scan reads them)"
+    assert page.status.text() == "1 photo without a location · 1 photo not read yet (a scan reads it)"
     assert grid.flat
 
 

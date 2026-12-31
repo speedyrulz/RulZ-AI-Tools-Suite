@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import html
 import re
+from dataclasses import replace
 from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
@@ -925,7 +926,10 @@ class EnvTable(QWidget):
 
 
 class GpuStrip(QWidget):
-    """Compact GPU usage shown in the status bar."""
+    """Compact GPU usage shown in the status bar. When the cards do not fit, all are shortened in steps: no bar,
+    then no name, then less space, then a compact form. Each keeps its number, memory, load and temperature."""
+
+    _LAST_STEP = 4
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -937,9 +941,15 @@ class GpuStrip(QWidget):
         self._empty.setObjectName("muted")
         self._layout.addWidget(self._empty)
         self._layout.addStretch(1)
+        self._gpus: list[GpuInfo] = []
+        self._step = 0
+        # The strip takes what the status bar has left; its text must not set the window's minimum width.
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
 
     def set_gpus(self, gpus: list[GpuInfo]):
-        if [g.uuid for g in gpus] != list(self._items):
+        self._gpus = list(gpus)
+        new_cards = [g.uuid for g in gpus] != list(self._items)
+        if new_cards:
             for label, bar in self._items.values():
                 label.deleteLater()
                 bar.deleteLater()
@@ -957,7 +967,62 @@ class GpuStrip(QWidget):
                 position += 2
                 self._items[gpu.uuid] = (label, bar)
         for gpu in gpus:
-            label, bar = self._items[gpu.uuid]
-            label.setText(f"GPU {gpu.index}  {gpu.short_name}   {gpu.memory_text}   {gpu.utilization}%   "
-                          f"{gpu.temperature}°C")
+            bar = self._items[gpu.uuid][1]
             bar.setValue(int(100 * gpu.memory_used / gpu.memory_total) if gpu.memory_total else 0)
+        self._fit(afresh=new_cards)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit()
+
+    @staticmethod
+    def _line(gpu: GpuInfo, step: int) -> str:
+        if step >= 4:
+            return (f"{gpu.index}: {gpu.memory_used / 1024:.1f}/{gpu.memory_total / 1024:.0f}G "
+                    f"{gpu.utilization}% {gpu.temperature}°C")
+        if step == 3:
+            return f"GPU {gpu.index} {gpu.memory_text} {gpu.utilization}% {gpu.temperature}°C"
+        name = f"{gpu.short_name}   " if step < 2 else ""
+        return f"GPU {gpu.index}  {name}{gpu.memory_text}   {gpu.utilization}%   {gpu.temperature}°C"
+
+    @staticmethod
+    def _spacing(step: int) -> int:
+        return 18 if step < 3 else 12
+
+    def _needed(self, step: int) -> int:
+        """The width of the cards at ``step`` with the widest values each can show, so that a new reading
+        alone never changes the step."""
+        width = 0
+        for gpu in self._gpus:
+            label, bar = self._items[gpu.uuid]
+            label.ensurePolished()
+            widest = replace(gpu, memory_used=gpu.memory_total, utilization=100, temperature=100)
+            width += label.fontMetrics().horizontalAdvance(self._line(widest, step)) + 2
+            if step == 0:
+                width += bar.width()
+        widgets = len(self._gpus) * (2 if step == 0 else 1)
+        margins = self._layout.contentsMargins()
+        return width + margins.left() + margins.right() + self._spacing(step) * (widgets - 1)
+
+    def _fit(self, afresh: bool = False):
+        if not self._gpus:
+            self.setToolTip("")
+            return
+        room = self.width()
+        step = next((s for s in range(self._LAST_STEP) if self._needed(s) <= room), self._LAST_STEP)
+        if not afresh and step < self._step:
+            # Back to a longer text only with room to spare: the RAM readout beside it gains and loses ", low"
+            # and a digit around its warning level, which must not flip the step each time.
+            spare = self._items[self._gpus[0].uuid][0].fontMetrics().horizontalAdvance(", low00")
+            step = next((s for s in range(step, self._step) if self._needed(s) + spare <= room), self._step)
+        self._step = step
+        full = "\n".join(self._line(g, 0) for g in self._gpus)
+        tip = plain(full) if step else ""
+        self.setToolTip(tip)
+        self._layout.setSpacing(self._spacing(step))
+        for gpu in self._gpus:
+            label, bar = self._items[gpu.uuid]
+            label.setText(self._line(gpu, step))
+            label.setAccessibleName(self._line(gpu, 0))
+            label.setToolTip(tip)
+            bar.setVisible(step == 0)

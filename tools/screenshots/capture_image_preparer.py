@@ -15,9 +15,8 @@ Run with the app's own venv (PySide6, OpenCV and numpy; no installs):
 * --auto-crop "the mountain" opens the Auto crop screen over the picture list (without the PyTorch/SAM setup
   check), types the text, captures it from a timer inside its event loop with PrintWindow (wincap.py), composited
   over the main window at its real position, and closes it.
-* For 04 the --crop-select pictures are selected first, as a user can, so Auto crop takes only those. The app
-  lays its picture strip out before the small pictures are made, so wider ones overlap their neighbours (with all
-  12 they do). The chosen names are wide enough not to; the script stops if any overlap or are cut off.
+* For 04 the --crop-select pictures are selected first, as a user can, so Auto crop takes only those and
+  they all fit in its picture strip without scrolling; the script stops if any overlap or are cut off.
 * The --shadow picture also gets a soft, bluish cloud shadow before the damage; 05 paints over it, soft edge
   included, as the wiki says to (Shadow areas, strokes added the way a brush stroke adds them).
 * The app runs from apps/RulZ-Image-Preparer in this repository; only the main window is grabbed (QWidget.grab()).
@@ -48,7 +47,7 @@ ap.add_argument("--shadow", default="Desert", help="file name start of the pictu
 ap.add_argument("--auto-crop", default="", metavar="TEXT",
                 help="also capture 04-auto-crop.png: the Auto crop screen with TEXT typed in, before Preview")
 ap.add_argument("--crop-picture", default="Alpine Haze", help="file name start of the picture Auto crop shows")
-ap.add_argument("--crop-select", default="Alpine Haze,Composition,Mountain Light,Peaks,Shapes", metavar="NAMES",
+ap.add_argument("--crop-select", default="Alpine Haze,Composition,Mountain Light,Peaks", metavar="NAMES",
                 help="file name starts of the pictures selected before Auto crop is opened (empty: all of them)")
 args = ap.parse_args()
 

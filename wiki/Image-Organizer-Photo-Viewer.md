@@ -56,7 +56,7 @@ While the photo is fitted (not zoomed in), drag it out of the window into Explor
 ## The info panel
 From top to bottom it shows:
 
-- **The photo:** the [date](#change-the-date) (the pencil beside it changes it), the size in pixels and megapixels, the file size, file name and folder.
+- **The photo:** the [date](#change-the-date) (the pencil beside it changes it; a date too long for one line is written short, and pointing at it shows it in full), the size in pixels and megapixels, the file size, file name and folder.
 - **The place**, if the photo has a GPS position. Click it to open that place, see [[Places|Image-Organizer-Places]].
 - **AI**, if [[AI tagging and search|Image-Organizer-AI-Tagging-and-Search]] is on or the photo already has AI results: its tags (click one to search for it), the Look for answers (a tick for found, a cross for not found), and the buttons **Tag with AI** (**Tag again** once the photo is tagged) and **Look for...**.
 - **People:** one row for every face found, with their age if they have a [[birthday|Image-Organizer-People-and-Corrections#birthdays-and-ages]].

@@ -446,6 +446,7 @@ class LibraryPage(QWidget):
         if shown == self._held_shown:
             return
         self._held_shown = shown
+        missing = {h.folder_id: h.missing for h in held}
         for _, frame, *_rest in self.held_rows:
             frame.hide()
             frame.deleteLater()
@@ -456,7 +457,8 @@ class LibraryPage(QWidget):
             row = QHBoxLayout(frame)
             row.setContentsMargins(14, 10, 14, 10)
             row.setSpacing(12)
-            text = label(f"RulZ kept {what} of {path} whose files are missing.", wrap=True)
+            whose = "file is" if missing[folder_id] == 1 else "files are"
+            text = label(f"RulZ kept {what} of {path} whose {whose} missing.", wrap=True)
             text.setTextFormat(Qt.PlainText)
             row.addWidget(text, 1)
             decide = button("Decide…")
@@ -574,13 +576,15 @@ class LibraryPage(QWidget):
         if not s["videos"]:
             self.video_state.setText("There are no videos in your folders yet.")
         elif not on:
-            self.video_state.setText(f"{plural(s['videos'], 'video')} in your library. Nobody is looked for in them.")
+            self.video_state.setText(f"{plural(s['videos'], 'video')} in your library. Nobody is looked for in "
+                                     f"{'it' if s['videos'] == 1 else 'them'}.")
         elif s["videos_pending"]:
+            which = "it" if s["videos"] == 1 else f"{s['videos_pending']:,} of them"
             self.video_state.setText(f"{plural(s['videos'], 'video')} in your library; people in "
-                                     f"{s['videos_pending']:,} of them haven't been looked for yet.")
+                                     f"{which} haven't been looked for yet.")
         else:
             self.video_state.setText(f"{plural(s['videos'], 'video')} in your library; people were looked for "
-                                     "in all of them.")
+                                     f"in {'it' if s['videos'] == 1 else 'all of them'}.")
 
     def _video_faces_toggled(self, on: bool) -> None:
         """Saved at once. The scan reads the switch while it runs, so a scan that is going stops looking at videos

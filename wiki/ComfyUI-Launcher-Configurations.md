@@ -67,7 +67,8 @@ stay on it. **Windows** starts a ComfyUI installed on Windows itself, with no `w
   process it started, including the real Python behind a venv's `python.exe`.
 - When ComfyUI restarts itself (for example **Restart** in ComfyUI-Manager), the launcher follows the new process:
   the log says "ComfyUI restarted itself", the server stays **Running**, and Stop still works.
-- The RAM bar and the low-RAM warning before a start use Windows RAM for a Windows configuration.
+- The RAM bar and the low-RAM warning before a start use Windows RAM for a Windows configuration. When every
+  configuration runs on Windows, the RAM bar appears once a server has run.
 
 ## Least used GPU
 

@@ -10,6 +10,7 @@ from .. import (backup, clustering, config, duplicates, export, import_names, re
                 transfer, xmp)
 from ..db import Database
 from ..faces import FaceEngine
+from .common import plural
 
 # Jobs the user can cancel, and that report with a title and a summary. The exports and sidecars only read the library
 # and the photos and write files elsewhere (or next to the photos); "duplicates" and
@@ -80,7 +81,7 @@ class _Thread(QThread):
                 r = clustering.regroup(db, self.arg)
                 _clear_undo(db)
                 self.changed.emit()
-                self.done.emit(f"Grouping updated · {r['new_people']} groups found")
+                self.done.emit(f"Grouping updated · {plural(r['new_people'], 'group')} found")
                 return
             if self.job == "remove":
                 self.progress.emit(0, 0, "Removing the folder from your library…")

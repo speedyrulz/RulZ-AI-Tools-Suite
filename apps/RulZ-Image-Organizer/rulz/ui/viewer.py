@@ -14,7 +14,7 @@ import numpy as np
 from PySide6.QtCore import (QEvent, QObject, QPoint, QPointF, QRect, QRectF, QRunnable, QSize, Qt, QThreadPool, QTimer,
                             Signal)
 from PySide6.QtGui import (QColor, QContextMenuEvent, QFont, QFontMetrics, QGuiApplication, QImage, QKeySequence,
-                           QPainter, QPen, QPixmap, QTextDocumentFragment)
+                           QPainter, QPen, QPixmap, QTextDocument, QTextDocumentFragment)
 from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QMenu, QScrollArea, QSizePolicy, QSlider, QToolButton,
                                QVBoxLayout, QWidget)
 
@@ -743,10 +743,41 @@ def _unbroken(text: str) -> str:
 
 class _DetailsLabel(QLabel):
     """The facts about the photo. Its path can break anywhere it needs to; ``text()`` and what is copied have none
-    of the marks that allow it."""
+    of the marks that allow it. A date that doesn't fit on one line is written short; the tooltip and screen
+    readers then have it in full."""
+
+    _facts = None  # (the date, the date written short, everything after it)
 
     def text(self) -> str:
         return _unbroken(super().text())
+
+    def set_facts(self, full: str, short: str, rest: str) -> None:
+        self._facts = full, short, rest
+        self._write()
+
+    def clear(self) -> None:
+        self._facts = None
+        self.setText("")
+        self.setToolTip("")
+        self.setAccessibleName("")
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        if self._facts and e.size().width() != e.oldSize().width():
+            self._write()
+
+    def _write(self) -> None:
+        full, short, rest = self._facts
+        self.ensurePolished()  # the font of the theme
+        line = QTextDocument()
+        line.setDefaultFont(self.font())
+        line.setDocumentMargin(0)
+        line.setHtml(f"<b>{full}</b>")
+        cut = line.idealWidth() > self.contentsRect().width()
+        self.setText(f"<b>{short if cut else full}</b>{rest}")
+        self.setToolTip(full if cut else "")
+        said = QTextDocumentFragment.fromHtml(f"<b>{full}</b>{rest}").toPlainText() if cut else ""
+        self.setAccessibleName(_unbroken(said))
 
     def _select_all(self) -> None:
         shown = QTextDocumentFragment.fromHtml(super().text()).toPlainText()
@@ -1254,7 +1285,7 @@ class ViewerPage(QWidget):
             # nothing of the previous photo may stay in the info panel
             self.title.setText("")
             self.position.setText("")
-            self.details.setText("")
+            self.details.clear()
             self.date_btn.setVisible(False)
             self._clear_rows()
             self.people_hint.setText("")
@@ -1719,8 +1750,9 @@ class ViewerPage(QWidget):
         if ph.is_video:  # the length first; a size in megapixels means little for a video
             facts = " · ".join(x for x in (video.clock(ph.duration_ms), dims, size_text(ph.size)) if x)
         where = self._place_html(ph)
-        self.details.setText(
-            f"<b>{taken}</b>{mark}<br>"
+        self.details.set_facts(
+            taken, dates.known(ph, short=True),
+            f"{mark}<br>"
             f"<span style='color:{theme.C['muted']}'>{facts}</span><br>{where}<br>"
             # as they are on disk: "&amp;" in a name is no "&", and two spaces stay two
             f"<span style='white-space:pre-wrap'>{html.escape(_breakable(os.path.basename(ph.path)))}</span><br>"

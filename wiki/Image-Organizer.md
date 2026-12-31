@@ -53,6 +53,7 @@ Everything runs on your own PC. Your photos and face data never leave your compu
 
 | Version | What changed |
 | --- | --- |
+| 2.11.6 | **Small fixes to the screens.** Counts of one are worded correctly ("1 person", "1 photo"). In the photo viewer a date too long for one line is written short; point at it to see it in full. |
 | 2.11.5 | **Fixes from an audit of the screens.** People, Albums and Photos put the keyboard on the grid when you open them, and Esc or Alt+Left goes back from a person, an album, a place, Unsorted faces or Duplicates. Long names, folder paths and dialog text are no longer cut off. A photo that can't be opened says why in plain words. Red text is easier to read, face suggestions say what their number means, and more buttons have names for screen readers. |
 | 2.11.4 | **Speed fixes from an audit.** Writing XMP sidecars for a folder of 3,000 photos takes 1.1 s of processor time instead of 6 s. During a long scan of a big library, most grouping passes look only at the new faces: 1.2 s instead of 32 s with 130,000 faces. The last pass still looks at all of them. **Who is this?** opens quickly with thousands of people, **Review suggestions** no longer freezes the window, and the Photos page refreshes with less work. (Measured on a Linux server's processor.) |
 | 2.11.3 | **Speed fixes from an audit.** Splitting a person with thousands of faces takes about a third less time when the PC is not busy with something else, and exporting a training set takes about half the time. |

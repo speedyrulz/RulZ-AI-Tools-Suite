@@ -49,8 +49,8 @@ Paint (`B`) to mark a shadow, Erase (`E`) to rub out, and more.
 every picture starts at 70, 40 and off. Setting **Shadow lift** to 0 turns the
 brightening off without losing what you painted.
 
-A picture with painted shadows shows **Shadows** on its card in the grid (in the red **Custom** badge), and its
-thumbnail shows the change.
+A picture with painted shadows shows **Shadows** on its card in the grid: in the red badge under its name, or, when the
+slider values need that room, on the picture beside **Custom**. Its thumbnail shows the change.
 
 </details>
 

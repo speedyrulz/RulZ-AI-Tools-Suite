@@ -958,6 +958,8 @@ never touches the adapter the trainer wrote to `<run folder>/export`.
 
 ## Recent versions
 
+- **0.15.8:** On the Monitor page the held-out loss no longer wraps: its step is on a line of its own. The empty band above
+  **Progress** is gone. The Data page says "Longer than the longest sample allowed" where it said "Longer than max_tokens".
 - **0.15.7:** Leaving **Settings** with unsaved changes by the browser's Back button, a reload or closing the tab now asks
   first. Before, only the links in the app asked.
 - **0.15.6:** **Fixes from an audit of the screens.** **Settings** asks before you leave with changes you have not saved,

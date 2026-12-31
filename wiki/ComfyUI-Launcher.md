@@ -84,6 +84,12 @@ in one window.
 
 ## What's new
 
+### 2.9.6
+
+With three or more cards the bar at the bottom shortens names and bars instead of cutting off the temperatures; five or
+more cards in a narrow window can still be cut. The bar shows **RAM** instead of "WSL RAM: no reading" when none of your
+configurations runs in WSL. The empty row in **ComfyUI install** is gone.
+
 ### 2.9.5
 
 Tab goes to the GPU choice that is ticked, and the arrow keys move between the choices. With several cards the same goes

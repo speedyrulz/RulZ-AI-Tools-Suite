@@ -89,6 +89,7 @@ environment, and several can run at the same time. Part of the RulZ AI Tools fam
   own. Off by default. See "Phone alerts" below.
 - **WSL RAM:** the status bar shows how much RAM WSL has available while a server in WSL is active (Windows RAM, labelled
   "RAM", while only servers on Windows run). It turns red with the word "low" under the limit set in Preferences.
+  With no configuration that runs in WSL it appears once there is a reading.
 - **Clean stop:** Stop sends Ctrl+C to ComfyUI. If it has not stopped after the waiting time, the launcher forces it.
   **Force stop**, shown while it is stopping, skips the wait.
 - **Asks before a render is stopped.** Stop, Restart and Stop all ask first when a server is rendering: now, when
@@ -603,7 +604,8 @@ A path you type is used as given, absolute or relative to the folder.
   started, including the real Python behind a venv's `python.exe`.
 - **When ComfyUI restarts itself** (for example **Restart** in ComfyUI-Manager), the launcher follows the new process: the
   log says "ComfyUI restarted itself", the server stays **Running**, and Stop still works.
-- **RAM:** the status bar shows WSL RAM while any WSL server runs, and otherwise Windows RAM, labelled "RAM". The low-RAM
+- **RAM:** the status bar shows WSL RAM while any WSL server runs, and otherwise Windows RAM, labelled "RAM". When every
+  configuration runs on Windows, it shows nothing until a server has run. The low-RAM
   warning and refusal before a start use Windows RAM for a Windows configuration.
 
 </details>

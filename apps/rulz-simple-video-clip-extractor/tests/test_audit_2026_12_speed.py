@@ -206,7 +206,7 @@ def test_a_cancelled_scan_never_starts_ffprobe_and_an_uncancelled_one_is_the_ffp
 
 # ------------------------------------------------------------------ P10: the ruler
 def _old_paint_ruler(self, p, a, span, left, right, top, bottom, x):
-    """_paint_ruler as it was before the audit."""
+    """_paint_ruler as it was before the audit, leaving out a label that does not fit (a later change)."""
     width = max(right - left, 1)
     step = next((s for s in waveform.TICK_STEPS if s / span * width >= 70), waveform.TICK_STEPS[-1])
     origin = self.timeline.start
@@ -234,7 +234,9 @@ def _old_paint_ruler(self, p, a, span, left, right, top, bottom, x):
         p.setPen(QPen(theme.Q_TL_TICK, 1))
         p.drawLine(QLineF(xx, top, xx, top + 5))
         p.setPen(theme.Q_MUTED)
-        p.drawText(QPointF(xx + 3, bottom - 2), waveform._label(t, step))
+        text = waveform._label(t, step)
+        if xx + 3 + p.fontMetrics().horizontalAdvance(text) <= right:   # (a cut-off one is left out, 2026-12-31)
+            p.drawText(QPointF(xx + 3, bottom - 2), text)
 
 
 def _strip(width: int, start: float, end: float, span: float) -> WaveformStrip:

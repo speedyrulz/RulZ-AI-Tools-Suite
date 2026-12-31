@@ -164,7 +164,7 @@ def _examine(db: Database, folder_id: int, new_root: str, progress, should_stop)
         before = len(plan.kept & plan.gone)
         expected = out.total - before
         if out.problem is None and (out.found * 2 < expected or (out.total and not out.found)):
-            out.problem = ((f"Only {out.found:,} of the {expected:,} photos and videos are there" if expected else
+            out.problem = ((f"Only {out.found:,} of the {expected:,} photos and videos are there" if expected > 1 else
                             "None of your photos and videos are there")
                            + (f", not counting {before:,} that {'was' if before == 1 else 'were'} missing before"
                               if before and expected else "")

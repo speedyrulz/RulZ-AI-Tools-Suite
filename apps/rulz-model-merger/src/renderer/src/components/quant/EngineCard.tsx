@@ -95,6 +95,9 @@ function LpipsInstall() {
   )
 }
 
+/** The engine check's note on the memory guard (MEMORY_GUARD_NOTE in main/quant/logic.ts): a plain fact, not a warning. */
+export const isMemoryGuardNote = (text: string): boolean => text.startsWith("Runs are protected by the engine's memory guard")
+
 /** Result of the engine check on this PC. */
 export function EngineCard({ compact = false }: { compact?: boolean }) {
   const probe = useQuant((s) => s.probe)
@@ -132,8 +135,15 @@ export function EngineCard({ compact = false }: { compact?: boolean }) {
             {p}
           </p>
         ))}
-        {probe?.warnings.map((w) => (
-          <p key={w} className="text-[13px] break-words text-warn-text">
+        {probe?.warnings
+          .filter((w) => !isMemoryGuardNote(w))
+          .map((w) => (
+            <p key={w} className="text-[13px] break-words text-warn-text">
+              {w}
+            </p>
+          ))}
+        {probe?.warnings.filter(isMemoryGuardNote).map((w) => (
+          <p key={w} className="text-[13px] break-words text-muted">
             {w}
           </p>
         ))}

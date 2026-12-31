@@ -80,6 +80,7 @@ uploaded.
 
 | Version | Highlights |
 | --- | --- |
+| **0.19.6** | **Small fixes to the screens.** The small pictures at the bottom of **Auto crop** no longer overlap while they load. **Custom** is a badge on the picture, so the values on its card are no longer cut off. |
 | **0.19.5** | **Fixes from an audit of the screens.** Removing pictures that have painted areas, a crop box or their own values asks first. When pictures in the output folder would be replaced, Enter cancels, and the button says that pictures are replaced. Auto crop opens in **What to crop**, the card Enter would open is marked, and Shift+Left and Shift+Right move the compare divider. Screen readers hear the names of the pictures and of the Auto crop controls. |
 | **0.19.4** | **Smaller install.** A new install downloads about 160 MB instead of 330 MB. A copy you already have keeps what it has. |
 | **0.19.3** | **Speed fixes from an audit.** With many pictures in the list, the thumbnails of the cards you see are read first, also after you scroll, instead of after all the ones above them. |

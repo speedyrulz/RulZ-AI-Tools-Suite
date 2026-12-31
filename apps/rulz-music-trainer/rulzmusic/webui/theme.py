@@ -297,10 +297,15 @@ EXTRA_CSS = r'''
   border-radius: 8px; padding: 8px 12px; }
 .rz-metric .v { font-size: 16px; font-weight: 600; color: var(--rz-heading); font-variant-numeric: tabular-nums; }
 .rz-metric .k { font-size: 12px; color: var(--rz-muted); }
-.rz-song-head { display: grid; grid-template-columns: minmax(120px, 2fr) 56px minmax(80px, 3fr) 64px 96px 118px 96px 84px;
+/* File takes up to 224px (a 28-character name) before Caption grows */
+.rz-song-head { display: grid; grid-template-columns: minmax(120px, 224px) 44px minmax(80px, 1fr) 56px 96px 104px 80px 84px;
   gap: 12px; align-items: center; width: 100%; font-size: 13px; }
 .rz-song-head > div { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.rz-song-cols { font-size: 12px; color: var(--rz-muted); padding: 0 52px 0 16px; }  /* the rows' arrow is on the right */
+.rz-song-head > div.rz-song-name { display: flex; }
+.rz-song-name > div { white-space: pre; }
+.rz-song-name > div:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.rz-song-name > div:last-child { flex: none; }
+.rz-song-cols { font-size: 12px; color: var(--rz-muted); padding: 0 56px 0 17px; }  /* the rows' border and arrow */
 /* half a screen: every column may shrink, so the row stays inside its card (the full name is in the opened row) */
 @media (max-width: 959px) {
   .rz-song-head { grid-template-columns: minmax(0, 3fr) 40px minmax(0, 2fr) 52px 58px 86px 80px 72px;

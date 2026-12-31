@@ -931,6 +931,11 @@ def _button_row(dlg: _Base, *left, right=()) -> None:
     dlg.lay.addLayout(row)
 
 
+def _noun_for(n: int, noun: str) -> str:
+    """"photos" or "items" as said after the number ``n``."""
+    return noun[:-1] if n == 1 else noun
+
+
 class HeldDialog(_Base):
     """A scan kept photos whose files are gone. ``choice``: "find", "remove" or "later" (also Esc)."""
 
@@ -938,7 +943,7 @@ class HeldDialog(_Base):
         super().__init__(parent, "Photos are missing", 500)
         self.choice = "later"
         one = missing == 1
-        self.text = _plain(f"{missing:,} of {total:,} {noun} in {path} {'is' if one else 'are'} not there any more. "
+        self.text = _plain(f"{missing:,} of {total:,} {_noun_for(total, noun)} in {path} {'is' if one else 'are'} not there any more. "
                            f"RulZ kept {'its' if one else 'their'} names, albums and favourites.")
         self.lay.addWidget(self.text)
         self.remove_btn = button("Remove it" if one else "Remove them", danger=True)
@@ -979,7 +984,7 @@ class FoundDialog(_Base):
 
     def __init__(self, parent, check, noun: str):
         super().__init__(parent, "Find folder", 520)
-        self.text = _plain(f"{check.found:,} of {check.total:,} {noun} found in {check.new}.")
+        self.text = _plain(f"{check.found:,} of {check.total:,} {_noun_for(check.total, noun)} found in {check.new}.")
         self.lay.addWidget(self.text)
         self.missing = None
         if check.missing:
@@ -1015,7 +1020,7 @@ class RestoredDialog(_Base):
         lay.setSpacing(8)
         for folder_id, path, found, total in rows:
             row = QHBoxLayout()
-            lb = _plain(f"{path}: {found:,} of {total:,} {noun} found")
+            lb = _plain(f"{path}: {found:,} of {total:,} {_noun_for(total, noun)} found")
             self.labels.append(lb)
             row.addWidget(lb, 1)
             if found < total:

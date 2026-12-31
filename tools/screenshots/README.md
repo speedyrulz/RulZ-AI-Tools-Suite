@@ -136,7 +136,7 @@ Traps:
 - Full figures are square pictures, or the square tiles cut off the heads.
 - Hair that hangs behind the head is drawn under the body, or it looks like a beard.
 - People fit the 1360x860 window as two rows of six (6 named, 6 unnamed). More would cut the last row's names.
-- Months are set in `scenes()`: Marcus, Priya and the standing figures have a few pictures in each of a few months, so a person's page, a search and the Standing filter show real-looking rows. The three viewer pictures are dated June: a long date line wraps in the info panel at 1360 px.
+- Months are set in `scenes()`: Marcus, Priya and the standing figures have a few pictures in each of a few months, so a person's page, a search and the Standing filter show real-looking rows. The three viewer pictures are dated June; a date too long for one line of the info panel is written short.
 - It runs without `pillow_heif`.
 
 ## image-tournament (WinForms)
@@ -256,9 +256,8 @@ crop's Preview aren't used, so no model is loaded (the script stops if PyTorch o
 and `05-shadow-areas.png` paints over the whole shadow, soft edge included, at Shadow lift 85. `--auto-crop` also
 saves `04-auto-crop.png`: the Auto crop screen over the picture list, showing the first `Alpine Haze` picture
 (`--crop-picture`, which must be one of the selected ones), with the text typed in before Preview is pressed. The
-`--crop-select` pictures (7 of the 12 by default) are selected first, as a user can, so Auto crop takes only those: the
-app lays its thumbnail strip out before the thumbnails are made, and with all 12 they overlap. The script stops if any
-in the strip overlap or are cut off. The screen is opened the way the Auto crop button opens it, but without the
+`--crop-select` pictures (6 of the 12 by default) are selected first, as a user can, so Auto crop takes only those and
+they all fit in its thumbnail strip without scrolling. The script stops if any in the strip overlap or are cut off. The screen is opened the way the Auto crop button opens it, but without the
 PyTorch and SAM setup check and the model warm-up. Its `Keep near-duplicates` box only shows after a real search with
 "Each match separately", so it is not in the picture.
 
@@ -434,7 +433,7 @@ that is never looked at, two graphics cards (RTX 5090, 4090) and the log text. S
 the port watcher and the Python search; `wsl.exe`, `subprocess.Popen` and network connections stop the script.
 There is no tray icon. The window is 1280x860 at 100 % (`--size` changes it).
 
-Traps: with three cards the status strip is cut off at 1280 px, so there are two. The repository has no pictures of
+Traps: with three cards or more the status strip shortens its text, so there are two. The repository has no pictures of
 the Preferences dialog, so the script takes none.
 
 ## rulz-music-trainer (NiceGUI)
@@ -601,7 +600,7 @@ poses, shortlist, batch).
 
 Traps: the windows are never put on a screen (`WA_DontShowOnScreen`), because Windows limits a shown window to the
 screen's size. The library's source list must name the drive letter, not the folder behind it; the script checks
-that. The new look shortens the middle of the library path in its narrow list, even a short one. The Settings dialog
+that. The new look's narrow list shortens a long library path by whole folders and keeps the last name whole. The Settings dialog
 is resized to the height its contents need.
 
 ## model-merger (Electron)

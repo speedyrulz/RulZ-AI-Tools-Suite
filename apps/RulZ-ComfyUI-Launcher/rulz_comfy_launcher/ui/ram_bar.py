@@ -1,7 +1,8 @@
 """Compact WSL RAM readout for the status area, next to the GPU strip."""
 from __future__ import annotations
 
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QProgressBar, QWidget
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QProgressBar, QStatusBar, QWidget
 
 from ..wslmem import MemInfo, is_low
 from . import theme
@@ -26,6 +27,9 @@ class RamBar(QWidget):
         self._warn_percent = 0
         self._stale = True   # no live reading right now (never read, or the monitor stopped)
         self._wsl = True     # the reading is WSL's ("WSL RAM"); False: Windows' ("RAM")
+        self._had_reading = False   # of the source shown now
+        self._hide_empty = False    # no configuration runs in WSL: nothing to show before a first reading
+        self._shown = True
         layout = QHBoxLayout(self)
         layout.setContentsMargins(8, 2, 8, 2)
         layout.setSpacing(8)
@@ -45,7 +49,13 @@ class RamBar(QWidget):
         self._info = info
         self._warn_percent = warn_percent
         self._stale = info is None
+        self._had_reading = self._had_reading or info is not None
         self._render()
+        self._update_shown()
+
+    def set_hide_without_reading(self, hide: bool) -> None:
+        self._hide_empty = bool(hide)
+        self._update_shown()
 
     def set_source(self, wsl: bool) -> None:
         """Whose memory is shown: WSL's, or Windows' (only configurations that run on Windows are active).
@@ -54,7 +64,13 @@ class RamBar(QWidget):
             self._wsl = bool(wsl)
             self._info = None
             self._stale = True
+            self._had_reading = False
             self._render()
+            self._update_shown()
+
+    @property
+    def has_reading(self) -> bool:
+        return self._had_reading
 
     @property
     def title(self) -> str:
@@ -69,6 +85,20 @@ class RamBar(QWidget):
         self._render()
 
     # -- drawing --------------------------------------------------------------
+    def _update_shown(self) -> None:
+        shown = self._had_reading or not self._hide_empty
+        if shown == self._shown:
+            return
+        self._shown = shown
+        bar = self.parentWidget()
+        if not shown:
+            self.hide()
+        elif isinstance(bar, QStatusBar) and bar.currentMessage():
+            # Showing now would draw over the message; the status bar shows the widget when the message goes.
+            self.setAttribute(Qt.WidgetAttribute.WA_WState_ExplicitShowHide, False)
+        else:
+            self.show()
+
     def _render(self) -> None:
         info = self._info
         low = (not self._stale) and is_low(info, self._warn_percent)

@@ -90,7 +90,7 @@ from rulz_comfy_launcher.ui import theme  # noqa: E402
 # ---------------------------------------------------------------------------------------------------------
 # made-up machine
 # ---------------------------------------------------------------------------------------------------------
-# Two cards: with a third one the status strip of a 1280 pixel wide window cuts off the temperatures.
+# Two cards: with a third one the status strip of a 1280 pixel wide window shortens its text.
 GPUS = [
     GpuInfo(0, "GPU-5a1e0c3d-0000-4000-8000-000000000001", "NVIDIA GeForce RTX 5090", "00000000:01:00.0",
             3120, 32607, 4, 41),

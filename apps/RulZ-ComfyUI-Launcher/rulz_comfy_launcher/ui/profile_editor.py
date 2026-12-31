@@ -89,6 +89,7 @@ class ProfileEditor(QWidget):
         grid.setVerticalSpacing(8)
         grid.setColumnStretch(1, 3)
         grid.setColumnStretch(3, 3)
+        self._grid = grid
 
         self.name = QLineEdit()
         self.name.setPlaceholderText("A name for this configuration")
@@ -181,6 +182,7 @@ class ProfileEditor(QWidget):
         self.browse.setToolTip("Pick the ComfyUI folder")
         self.browse.clicked.connect(self._browse_folder)
         folder_box = QWidget()
+        self._folder_box = folder_box
         folder_row = QHBoxLayout(folder_box)
         folder_row.setContentsMargins(0, 0, 0, 0)
         folder_row.setSpacing(8)
@@ -203,14 +205,15 @@ class ProfileEditor(QWidget):
         grid.addWidget(self.port, 1, 3, Qt.AlignmentFlag.AlignLeft)
         grid.addWidget(self.distro_label, 2, 0)
         grid.addWidget(self.distro, 2, 1)
-        grid.addWidget(_label("Listen on", "The address ComfyUI accepts connections on (--listen)."), 2, 2)
+        self.listen_label = _label("Listen on", "The address ComfyUI accepts connections on (--listen).")
+        grid.addWidget(self.listen_label, 2, 2)
         grid.addWidget(self.listen, 2, 3)
         grid.addWidget(self.folder_label, 3, 0)
         grid.addWidget(folder_box, 3, 1)
         grid.addWidget(self.user_label, 3, 2)
         grid.addWidget(self.user, 3, 3)
         grid.addWidget(self.python_label, 4, 0)
-        grid.addWidget(self.python, 4, 1)
+        grid.addWidget(self.python, 4, 1, 1, 3)
         for r, c in ((0, 0), (1, 0), (1, 2), (2, 0), (2, 2), (3, 2), (4, 0)):
             grid.itemAtPosition(r, c).widget().setBuddy(grid.itemAtPosition(r, c + 1).widget())
         self.comfy_dir.setAccessibleName(self.folder_label.text())   # in a box with Browse: no buddy reaches it
@@ -506,6 +509,7 @@ class ProfileEditor(QWidget):
                        self.pre_commands, self.env.importer):
             widget.setVisible(not windows)
         self.browse.setVisible(windows)
+        self._place_fields(windows)
         self.options.set_windows(windows)
         self.folder_label.setToolTip(_FOLDER_TIP_WINDOWS if windows else _FOLDER_TIP_WSL)
         self.comfy_dir.setPlaceholderText("C:\\ComfyUI" if windows else WSL_DEFAULT_DIR)
@@ -521,6 +525,15 @@ class ProfileEditor(QWidget):
         self._show_python_found()
         if not windows and self._profile is not None and self._distros is None:
             self.distros_wanted.emit()
+
+    def _place_fields(self, windows: bool):
+        """Without the distro and the Linux user, Listen on and the folder share one row: no empty cell."""
+        cells = (((2, 0), (2, 2)) if windows else ((2, 2), (3, 0)))
+        for (row, column), label, field in zip(cells, (self.listen_label, self.folder_label),
+                                               (self.listen, self._folder_box)):
+            for offset, widget in enumerate((label, field)):
+                self._grid.removeWidget(widget)
+                self._grid.addWidget(widget, row, column + offset)
 
     def _show_python_found(self):
         """Under the python field of a Windows configuration: the interpreter a start would use."""
