@@ -83,6 +83,7 @@ The newest versions in short. The boxes under the table hold the details and eve
 | Version | What changed |
 | --- | --- |
 | 5.37.1 | Nothing new to see: groundwork for SaladCloud as a second cloud. |
+| 5.37.0 | **When the queue pauses because a run could not start, the app says why.** Runs, the run's own page, GPUs and the Fleet queue show the reason. |
 | 5.36.3 | The classic UI: headings and labels are in normal letters instead of capitals. |
 | 5.36.2 | A rented machine's GPU stays listed when its driver leaves out a reading such as the temperature. The SaladCloud image passed its first test on a real machine. |
 | 5.36.1 | Three fixes to the screens: the disk bar on GPUs shows how full the disk is, the filters of Rent work with the keyboard on a phone, and Runs shows Best likeness in full on a tablet. |
@@ -149,6 +150,11 @@ The newest versions in short. The boxes under the table hold the details and eve
 
 - **5.37.1: Groundwork for SaladCloud.** Nothing changes in the app yet, and SaladCloud cannot be chosen. The part that orders,
   starts, limits and stops a SaladCloud machine is in place, tested against a pretend SaladCloud only: nothing was rented for it.
+- **5.37.0: The reason a queued run did not start is on the screen.** The queue pauses when a run cannot start, for example because a
+  Turbo LoRA belongs to another model. The new UI only said "Paused". Runs and the run's page now name the run and the reason.
+  - For a rented machine the reason is also on its card under GPUs and in the Fleet queue on your PC. The PC needs 5.37.0 for that,
+    the rented machine does not.
+  - **Resume** tries the same settings again. To change them, remove the waiting run and queue it again.
 - **5.36.3: headings in normal letters.** The classic UI shows its headings, groups and labels in normal letters instead of capitals. Nothing
   else changes.
 - **5.36.2: A GPU stays listed when its driver leaves out a reading.** Some machines give no temperature or no load. The app then

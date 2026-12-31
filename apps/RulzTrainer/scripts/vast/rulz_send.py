@@ -54,7 +54,7 @@ from rulz_ids import VAST  # noqa: E402
 from rulz_market import MarketError  # noqa: E402
 
 from rulztrainer import drivelib, ignoremask, storage  # noqa: E402  (standard library only)
-from rulztrainer.train_queue import QueueLock  # noqa: E402  (standard library only)
+from rulztrainer.train_queue import QueueLock, file_names  # noqa: E402  (standard library only)
 
 STEPS = (("rent", "Rent the instance"), ("boot", "Instance starting"), ("reach", "Connect"),
          ("setup", "RulZ AI Trainer ready"), ("update", "Update RulZ AI Trainer"), ("files", "Model files"),
@@ -3094,7 +3094,7 @@ class SendManager:
         line = next((r for r in q["recent"] if r.get("id") == sid
                      and (r.get("time") or 0) >= (s.get("queueing") or 0)), None)
         if line and line.get("error"):
-            self._fail(sid, f"The instance refused the run: {clean(line['error'])}", step="queue")
+            self._fail(sid, f"The instance refused the run: {clean(file_names(line['error']))}", step="queue")
             return
         if not in_queue and not found and not line:
             self._fail(sid, "The run is no longer in the queue: it was removed before it started.", step="queue")

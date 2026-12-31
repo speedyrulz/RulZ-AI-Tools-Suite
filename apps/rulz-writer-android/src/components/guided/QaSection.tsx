@@ -109,7 +109,7 @@ function Form({ round }: { round: GuidedRound }) {
     <div className="space-y-4">
       {round.recap && (
         <Card>
-          <p className="text-[13px] font-medium tracking-wide text-faint uppercase">Here is what I plan for this scene</p>
+          <p className="text-[13px] font-medium text-faint">Here is what I plan for this scene</p>
           <p className="text-[14.5px] whitespace-pre-wrap">{round.recap}</p>
         </Card>
       )}

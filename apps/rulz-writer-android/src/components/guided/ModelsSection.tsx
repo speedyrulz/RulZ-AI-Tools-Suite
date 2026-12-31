@@ -64,7 +64,7 @@ export function ModelsSection() {
   if (!open) return null
   return (
     <section className="space-y-3 rounded-2xl border border-border bg-panel p-3">
-      <h3 className="text-[13px] font-medium tracking-wide text-faint uppercase">Models</h3>
+      <h3 className="text-[13px] font-medium text-faint">Models</h3>
       {error && <p className="text-[14px] text-danger">{error}</p>}
       {!error && !models && <p className="text-[14px] text-faint">Loading…</p>}
       {models && (
