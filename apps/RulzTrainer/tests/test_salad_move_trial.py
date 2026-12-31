@@ -29,7 +29,22 @@ class World(MoveWorld):
 
     def __init__(self, tmp_path, monkeypatch):
         super().__init__(tmp_path, monkeypatch)
-        self.said, self.trains, self.break_at = [], True, None
+        self.said, self.trains, self.break_at, self.goes_on = [], True, None, True
+
+    def box(self, name):
+        """The trainer's log says from which state a run goes on (rulztrainer/trainer.py)."""
+        box = super().box(name)
+        if not hasattr(box, "plain"):
+            box.plain = box.write
+
+            def write(path, size=5):
+                box.plain(path, size)
+                state = str((box.configs.get(path.partition("/")[0]) or {}).get("resume_state") or "")
+                if path.endswith("/train.log") and state and self.goes_on:
+                    box.out[path] += f"\nINFO Resumed training state from {state} at step {int(state[-6:])}\n".encode()
+
+            box.write = write
+        return box
 
     def sleep(self, seconds):
         self.cloud.sleep(seconds)
@@ -158,6 +173,17 @@ def test_a_run_that_began_again_from_the_start_is_no_proof(w, monkeypatch):
     assert got["state"] == "done" and got["machines"] == 2 and got["went_on_from"] is None and not got["passed"]
 
 
+def test_a_run_that_did_not_use_its_state_is_no_proof(w):
+    """Whatever the app asked for: the trainer's own log has to say it."""
+    w.goes_on = False
+    part = w.drive(w.moves())
+    assert part.results["went_on_from"] and part.results["last_step"] == 100 and not part.results["passed"]
+
+
+def test_the_trainer_still_writes_the_line_that_proves_it():
+    assert 'log.info("Resumed training state from %s at step %d"' in (REPO / "rulztrainer/trainer.py").read_text(encoding="utf-8")
+
+
 def test_a_run_that_makes_no_step_ends_at_its_spending_limit(w):
     w.trains = False
     part = w.drive(w.moves())
@@ -269,7 +295,7 @@ def shifted(w, seconds):
 
 @pytest.mark.parametrize(
     "seconds, held, why",
-    [(-300, 0, "before that time"), (600, 0, "only the second time"), (600, 700, "did not look")],
+    [(-300, 0, "before that time"), (600, 0, "only a later one"), (600, 700, "did not look")],
 )
 def test_an_end_at_another_time_is_no_proof(w, seconds, held, why):
     part, real = w.alone(), w.sleep
@@ -286,6 +312,35 @@ def test_an_end_at_another_time_is_no_proof(w, seconds, held, why):
     w.sleep = sleep
     w.drive(part)
     assert why in part.results["planned_end"]["why"] and not part.results["passed"]
+
+
+@pytest.mark.parametrize("minute", range(26, 38))
+def test_the_next_planned_end_is_not_taken_for_the_first(w, minute):
+    """The first one does nothing, and without a wait before the start the one at the full hour would come right after it."""
+    w.cloud.t += minute * 60
+    part, real = w.alone(), w.cloud.pass_time
+
+    def pass_time(step):
+        end = part.market.rentals()[-1]["end"] if part.rid else None
+        w.cloud.ignore_schedule = bool(end) and abs(w.cloud.t - end) < 30
+        real(step)
+
+    w.cloud.pass_time = pass_time
+    w.drive(part)
+    assert not part.results["planned_end"]["works"] and "later" in part.results["planned_end"]["why"]
+
+
+def test_a_machine_that_went_away_before_the_planned_end_is_no_proof(w):
+    part, real, lost = w.alone(), w.sleep, []
+
+    def sleep(seconds):
+        real(seconds)
+        if not lost and part.billed > 120:
+            lost.append(w.lose(1e8, next(iter(w.cloud.groups))))
+
+    w.sleep = sleep
+    w.drive(part)
+    assert "last seen running" in part.results["planned_end"]["why"] and not part.results["passed"]
 
 
 @pytest.mark.parametrize("what", ["early", "ignore_schedule"])
@@ -374,7 +429,7 @@ def test_ctrl_c_in_the_middle_of_any_request_leaves_nothing(w, share):
 
 def test_a_window_that_cannot_be_written_to_leaves_nothing(w):
     """The program that reads the output is gone: every line fails."""
-    says = []
+    says, at = [], w.cloud.t + 1500
 
     def note(text):
         says.append(text)
@@ -382,7 +437,7 @@ def test_a_window_that_cannot_be_written_to_leaves_nothing(w):
             raise OSError("the pipe is closed")
 
     run, alone = w.moves(note), w.alone(note)
-    mt.drive((run, alone), lambda: w.cloud.t, w.sleep, note)
+    mt.drive((run, alone), lambda: w.cloud.t, w.sleep, note, lambda: int(w.cloud.t > at))
     assert not w.cloud.groups and w.cloud.bill < 0.3 and run.results["removed"] and alone.results["removed"]
 
 
@@ -405,6 +460,84 @@ def test_a_machine_whose_record_is_lost_is_stopped_all_the_same(w, how):
         assert part.results["removed"] and not w.cloud.groups
     else:  # (nobody can say that all is well)
         assert "removed" not in part.results and any("*** A MACHINE MAY STILL BE RUNNING" in line for line in w.said)
+
+
+def test_a_stop_that_never_left_this_pc_is_asked_for_again(w):
+    """The market is held up by something else, and its first try fails."""
+    part, w.cloud.ignore_schedule = w.alone(), True
+    tries, destroy, tick = [], part.market.destroy, part.market.tick
+
+    def once(rid, *more):
+        tries.append(rid)
+        if len(tries) == 1:
+            raise OSError("held")
+        return destroy(rid, *more)
+
+    part.market.destroy = once
+    part.market.tick = lambda: tick() if not part.finishing or len(tries) > 1 else []
+    begun = w.cloud.t
+    w.drive_open(part, lambda: 4 * (w.cloud.t > begun + 3 * 3600))
+    assert len(tries) == 2 and not w.cloud.groups and part.results["removed"]
+
+
+def test_one_answer_that_a_group_does_not_exist_proves_nothing(w):
+    """Its record is lost, and SaladCloud says once that there is no such group."""
+    part, real, wrong = w.alone(), w.cloud.answer, []
+
+    def answer(method, path, body):
+        name = path.rpartition("/")[2]
+        if part.finishing and len(wrong) < 2 and name in w.cloud.groups:
+            wrong.append(path)
+            raise tm.http(404)
+        return real(method, path, body)
+
+    def sleep(seconds, real=w.sleep):
+        real(seconds)
+        if w.cloud.bill and not part.finishing:
+            part.market.path.unlink()
+            raise KeyboardInterrupt
+
+    w.cloud.answer, w.sleep = answer, sleep
+    w.drive(part)
+    assert wrong and part.results["removed"]
+
+
+def test_a_group_that_is_gone_with_its_record_ends_it(w):
+    part = w.alone()
+
+    def sleep(seconds, real=w.sleep):
+        real(seconds)
+        if w.cloud.bill and not part.finishing:
+            part.market.path.unlink()
+            w.cloud.groups.clear()
+            raise KeyboardInterrupt
+
+    w.sleep, begun = sleep, w.cloud.t
+    w.drive_open(part, lambda: 4 * (w.cloud.t > begun + 3 * 3600))
+    assert part.results["removed"]
+
+
+def test_an_answer_that_nobody_can_read_does_not_put_the_alarm_off(w, monkeypatch):
+    part, w.cloud.stops_work, w.cloud.scales, w.cloud.ignore_schedule = w.alone(), False, False, True
+    real, begun = w.cloud.shown, w.cloud.t
+    w.cloud.shown = lambda g: real(g) | {"scaling-actions": 5, "current_state": [1]} if part.finishing else real(g)
+    w.drive_open(part, lambda: 4 * (w.cloud.t > begun + 2 * 3600))
+    assert any("*** A MACHINE MAY STILL BE RUNNING" in line for line in w.said) and "removed" not in part.results
+
+
+def test_a_group_is_not_said_to_cost_nothing_while_nobody_can_see_it(w):
+    """It was stopped, but not removed, and then SaladCloud cannot be reached."""
+    part, real, begun = w.alone(), w.cloud.answer, w.cloud.t
+
+    def answer(method, path, body):
+        if method == "DELETE":
+            w.cloud.off = True
+            raise tm.http(400)
+        return real(method, path, body)
+
+    w.cloud.answer = answer
+    w.drive_open(part, lambda: 4 * (w.cloud.t > begun + 4 * 3600))
+    assert w.cloud.off and "removed" not in part.results
 
 
 @pytest.mark.parametrize("minutes", [5, 14, 25])
@@ -536,7 +669,7 @@ def test_one_test_alone_costs_less_and_needs_one_machine(w, cli, tmp_path, capsy
     w.cloud.quota = (3, 2)
     assert cli("run", "--gpu", "RTX 3090 (24 GB)", "--only", "alone", "--spend", typed=["yes"]) == 0
     got = json.loads(report(tmp_path))
-    assert got["alone"]["passed"] and "run" not in got and got["stopped"] and "at most $0.20" in capsys.readouterr().out
+    assert got["alone"]["passed"] and "run" not in got and got["stopped"] and "at most $0.30" in capsys.readouterr().out
 
 
 def test_the_whole_test_and_its_report(w, cli, tmp_path, capsys):
@@ -588,6 +721,13 @@ def test_a_window_that_was_closed_is_cleared_up_by_stop(w, cli, monkeypatch, tmp
     monkeypatch.setattr(mt.sm, "SaladMarket", functools.partial(mt.sm.SaladMarket, now=lambda: w.cloud.t, sleep=w.cloud.sleep))
     assert cli("stop") == 0 and not w.cloud.groups
     assert "Nothing of the last test runs" in capsys.readouterr().out and mt.last_one()["stopped"]
+
+
+def test_stop_without_any_record_does_not_say_that_nothing_runs(w, cli, capsys):
+    mt.save_state("rulz-move-0a1b2c3d", False)
+    assert cli("stop") == 0
+    out = capsys.readouterr().out
+    assert "Look in the SaladCloud Portal" in out and "Nothing of the last test runs" not in out
 
 
 def test_a_second_window_begins_nothing(w, cli, capsys):
