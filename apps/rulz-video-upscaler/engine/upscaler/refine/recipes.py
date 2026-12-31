@@ -7,7 +7,9 @@ from .ltx_tiled import SPATIAL_SCALE, TILE_LONG, TILE_MODES, TILE_SHORT, _axis_t
 MODEL = "ltx2_25_22B_distilled"
 REFINE_LORA = "https://huggingface.co/DeepBeepMeep/LTX-2/resolve/main/ltx-2.5-22b-ic-lora-refine-details-1.0.safetensors"
 HDR_LORA = "https://huggingface.co/DeepBeepMeep/LTX-2/resolve/main/ltx-2.5-22b-ic-lora-sdr-to-hdr-1.0.safetensors"  # WanGP adds it itself
-DECODER = "vae=NAD Diffusion Decoder"
+# WanGP's "config": "" is the normal decoder of the model. The NAD Diffusion Decoder loses small faces where 8 frames share a
+# latent, all but the first of a shot; it stays for HDR, where it is given whole frames in between that only it can use.
+DECODER, HDR_DECODER = "", "vae=NAD Diffusion Decoder"
 SEED = 78355457
 WINDOW, OVERLAP = 481, 17  # frames of one pass of the model; a longer clip is made in several, which overlap
 GENERAL = "sharp photographic detail, crisp natural texture, fine surface detail, clean edges, natural film grain, high resolution footage"
@@ -75,7 +77,8 @@ def room_settings(clip_path, frames, width, height, speed="fast", hdr=False, spa
     hdr = LTX's conversion of normal colours to HDR, in the two phases of hdr_two_phase.py.
     -> (WanGP's settings, what ltx_tiled has to know)"""
     if hdr:
-        return {**_settings(clip_path, GENERAL, frames, width, height), "guidance_phases": 2, "video_prompt_type": "|VG&"}, {"kind": "room", "tiles": TILES}
+        return {**_settings(clip_path, GENERAL, frames, width, height), "guidance_phases": 2,
+                "video_prompt_type": "|VG&", "config": HDR_DECODER}, {"kind": "room", "tiles": TILES}
     settings = _settings(clip_path, GENERAL, frames, width, height, spare)
     if speed == "fast":
         settings["custom_sigmas"] = FROM_VIDEO

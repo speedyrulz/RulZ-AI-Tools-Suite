@@ -27,12 +27,13 @@ def test_fast_starts_from_the_clip():
 def test_full_starts_from_noise():
     settings, how = recipes.room_settings("clip.mp4", 78, 1920, 1088, "full", spare=8)
     assert settings["custom_sigmas"] == "" and settings["num_inference_steps"] == 8 and settings["guidance_phases"] == 1
-    assert how["plain"] and not how["from_video"]
+    assert how["plain"] and not how["from_video"] and settings["config"] == ""
 
 
-def test_hdr_keeps_its_two_phases():
+def test_hdr_keeps_its_two_phases_and_its_decoder():
     settings, how = recipes.room_settings("clip.mp4", 78, 1920, 1088, "fast", hdr=True, spare=8)
     assert settings["guidance_phases"] == 2 and settings["video_prompt_type"] == "|VG&" and settings["custom_sigmas"] == ""
+    assert "NAD" in settings["config"]
     assert settings["video_length"] == 81 and how == {"kind": "room", "tiles": "quality"}
 
 
