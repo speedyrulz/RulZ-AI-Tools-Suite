@@ -1,7 +1,7 @@
 // The window's state: main's last state, the window's own copy of the open project, and what is only on the screen (page, chosen
 // box, open dialog, messages). Main stays the owner of everything that is kept.
 import { centreAt, clockOf, keyFrames, MAX_BOXES, retime, sameClock, shotOfBox, type Shot } from '@shared/geometry'
-import { LICENCES, type Answer, type Api, type AppState, type Box, type FolderKind, type LinkId, type Photo, type Project, type SettingsPatch } from '@shared/types'
+import { LICENCES, type Answer, type Api, type AppState, type Box, type FolderKind, type H3Basis, type LinkId, type Photo, type Project, type SettingsPatch } from '@shared/types'
 import { addBox, boxesIn, boxOf, copyBox, dropKey, patchBox, placeBox, removeBox, setMoves } from './lib/boxes'
 import { History, snapshotOf, type Snapshot } from './lib/history'
 import { isActive, startCheck, usesBoxes } from './lib/jobtext'
@@ -15,6 +15,7 @@ export type Page = 'upscale' | 'results' | 'engine'
 
 export type DialogState =
   | { kind: 'license'; which: 'ltx' | 'wangp'; busy: boolean }
+  | { kind: 'h3'; busy: boolean }
   | { kind: 'settings' }
   | { kind: 'log'; lines: string[] | null; problem: string | null }
   | { kind: 'remove'; id: string }
@@ -551,6 +552,12 @@ export class Store {
     if (!a.ok) return
     if (which === 'ltx') await this.start(true)
     else await this.install(true)
+  }
+
+  async agreeH3(basis: H3Basis): Promise<void> {
+    this.set({ dialog: { kind: 'h3', busy: true } })
+    const a = await this.run(this.api.agreeH3(basis))
+    this.set({ dialog: a.ok ? null : { kind: 'h3', busy: false } })
   }
 
   // ---------- keys ----------

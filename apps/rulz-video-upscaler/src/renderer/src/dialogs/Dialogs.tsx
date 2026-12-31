@@ -1,7 +1,7 @@
 // Every dialog of the window. The store says which one is open.
 import { useLayoutEffect, useRef, useState } from 'react'
 import { Copy, ExternalLink, FolderOpen, Monitor, Moon, Sun } from 'lucide-react'
-import type { FolderKind, LinkId } from '@shared/types'
+import type { FolderKind, H3Basis, LinkId } from '@shared/types'
 import { bytesText } from '../lib/format'
 import type { DialogState, State, Store } from '../store'
 import { copyText } from '../ui/copy'
@@ -62,6 +62,47 @@ function LicenseDialog(props: { store: Store; which: 'ltx' | 'wangp'; busy: bool
       <p className="vu-p">In short:</p>
       <ul className="vu-list">{l.points.map((p) => <li key={p}>{p}</li>)}</ul>
       <p className="vu-p">The full text counts: <LinkButton store={store} link={l.link}>{l.name}</LinkButton></p>
+    </Dialog>
+  )
+}
+
+const H3_CHOICES: { value: H3Basis; label: string }[] = [
+  { value: 'outside', label: 'I am outside the US, the EU, the UK and South Korea, and use the results only there' },
+  { value: 'permission', label: 'I have my own written permission from MiniMax for where I am' }
+]
+
+function H3Dialog(props: { store: Store; busy: boolean }): React.JSX.Element {
+  const { store, busy } = props
+  const [basis, setBasis] = useState<H3Basis | null>(null)
+  return (
+    <Dialog
+      id="vu-h3" title="The license of MiniMax H3" onClose={() => store.openDialog(null)}
+      foot={
+        <>
+          <button type="button" className="rz-btn rz-btn--ghost" data-autofocus onClick={() => store.openDialog(null)}>Not now</button>
+          <button type="button" className="rz-btn rz-btn--primary" disabled={busy || basis === null} onClick={() => { if (basis) void store.agreeH3(basis) }}>I agree</button>
+        </>
+      }
+    >
+      <p className="vu-p">TaoMate draws with MiniMax H3, a model by MiniMax. Neither is part of this app.</p>
+      <p className="vu-p">In short:</p>
+      <ul className="vu-list">
+        <li>The license does not cover the US, the EU, the UK and South Korea, also not for the results. There you need permission from MiniMax first: <LinkButton store={store} link="h3-permission">Ask MiniMax</LinkButton></li>
+        <li>TaoMate's own files leave out the same places. They are for academic research and demonstration only, not for commercial use, also with a permission from MiniMax.</li>
+        <li>Say clearly that your results were made with AI when you show them in public.</li>
+        <li>Do not imitate a person without their consent, and do not harm, deceive or harass anyone. The full list is in Section V and Exhibit A of the license.</li>
+        <li>Do not use the results to improve other AI models.</li>
+      </ul>
+      <fieldset className="vu-choices">
+        <legend className="vu-field__label">Which is true for you?</legend>
+        {H3_CHOICES.map((c) => (
+          <label key={c.value} className="vu-choice">
+            <input type="radio" name="vu-h3-basis" value={c.value} checked={basis === c.value} onChange={() => setBasis(c.value)} />
+            <span>{c.label}</span>
+          </label>
+        ))}
+      </fieldset>
+      <p className="vu-p">The full text counts: <LinkButton store={store} link="h3-licence">MiniMax H3 Community License Agreement</LinkButton></p>
     </Dialog>
   )
 }
@@ -186,6 +227,8 @@ export function Dialogs(props: { store: Store; s: State }): React.JSX.Element | 
   switch (d.kind) {
     case 'license':
       return <LicenseDialog store={store} which={d.which} busy={d.busy} />
+    case 'h3':
+      return <H3Dialog store={store} busy={d.busy} />
     case 'settings':
       return <SettingsDialog store={store} s={s} />
     case 'log':

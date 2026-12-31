@@ -590,16 +590,24 @@ describe('calls', () => {
   it('refuse arguments that make no sense', async () => {
     const a = await startApp()
     const bad: [string, ...unknown[]][] = [
-      ['setSettings', { outputDir: 'C:\\' }], ['setSettings', null], ['pickFolder', 'windows'], ['clearFolder', 'engine'], ['agree', 'all'], ['openDropped', 5], ['openDropped', 'clip.mp4'], ['openResultAsSource', '../x'],
+      ['setSettings', { outputDir: 'C:\\' }], ['setSettings', null], ['pickFolder', 'windows'], ['clearFolder', 'engine'], ['agree', 'all'], ['agree', 'h3'], ['agreeH3'], ['agreeH3', 'us'], ['openDropped', 5], ['openDropped', 'clip.mp4'], ['openResultAsSource', '../x'],
       ['saveProject', null], ['saveProject', { stamp: 'x' }], ['stop'], ['stop', 'yes'], ['showResult', 'a', -1], ['showResult', 'a', 0.5], ['playResult', {}, 0], ['removeResult', 'a', 1], ['openLink', 'https://example.com'], ['openLink', 'toString'], ['openLink', '__proto__'], ['openFolder', a.root], ['dropPhoto', '..\\a.png']
     ]
     for (const [name, ...args] of bad) expect(await a.call(name, ...args), name).toMatchObject({ ok: false, message: expect.stringMatching(/\.$/) })
     expect(a.used.filter(([what]) => what !== 'keepAwake')).toEqual([])
   })
 
+  it('keep the H3 license with the reason the person gave', async () => {
+    const a = await startApp()
+    await a.call('agreeH3', 'us')
+    expect(a.state().settings.h3Licence).toBeNull()
+    expect((await a.call('agreeH3', 'permission')).ok).toBe(true)
+    expect(a.state().settings.h3Licence).toEqual({ version: '2026-08-02', basis: 'permission' })
+  })
+
   it('open only known links', async () => {
     const a = await startApp()
-    for (const link of ['ltx-licence', 'wangp-licence', 'wangp', 'morpho', 'driver', 'vcredist', 'wiki', 'ltx']) expect((await a.call('openLink', link)).ok, link).toBe(true)
+    for (const link of ['ltx-licence', 'wangp-licence', 'wangp', 'morpho', 'driver', 'vcredist', 'wiki', 'ltx', 'h3-licence', 'h3-permission']) expect((await a.call('openLink', link)).ok, link).toBe(true)
     expect(a.used.every(([what, url]) => what === 'openLink' && String(url).startsWith('https://'))).toBe(true)
   })
 

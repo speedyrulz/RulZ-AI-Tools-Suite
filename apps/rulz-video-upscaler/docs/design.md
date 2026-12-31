@@ -145,8 +145,29 @@ finished file. HDR sources are turned into normal colours first, and the result 
   accepted before the install. The app must stay free.
 - **LTX-2.5 models** (LTX-2.x Community License): shown and accepted before the first download, with the points that touch the
   person: free below $10 million yearly revenue, say that results are AI-made, no pictures of real people without their consent.
+- **MiniMax H3 and TaoMate-RefVSR** (prepared, not used by any render yet), see below.
 
-No model is part of the setup program. WanGP downloads them, about 43 GB, only after both yeses.
+No model is part of the setup program. WanGP downloads the LTX-2.5 models, about 43 GB, only after both yeses (WanGP and LTX).
+
+### MiniMax H3 and TaoMate
+
+What the two licences ask for, and what has to be true before a TaoMate render may ship:
+
+- **The MiniMax H3 Community License** (2026-08-02, a copy is in `licenses/`) leaves out the US, the EU, the UK and South Korea,
+  also for the results. People there need MiniMax's permission themselves. So the app asks which of the two is true: outside
+  these places, or with a permission of one's own. It asks, it does not look up where the PC is. The answer is kept in
+  `h3Licence` with the version of the text. `agreeH3` takes nothing else.
+- **TaoMate-RefVSR's files** by TaoLiveAIGC are under the same H3 licence, with the same places left out, and are for academic
+  research and demonstration, not for commercial use.
+- Done: the text, the dialog (`kind: 'h3'`), the setting and the links. Nothing opens the dialog yet.
+- Open, with the render: main refuses to start a TaoMate render or download without a current `h3Licence`; "MiniMax H3" beside
+  the results; the README, `THIRD_PARTY_NOTICES.md`, About and the wiki; safeguards against forbidden use and a way to report
+  it (section V.5); the row in the table above.
+- Open, to be decided first: **where the model comes from.** WanGP 24.11 downloads pruned and converted copies from
+  `DeepBeepMeep/MiniMax-H3` on Hugging Face, not MiniMax's own files from `MiniMaxAI/MiniMax-H3`.
+  TaoMate's two files come from there too, as converted copies. TaoMate's page asks to get the base model from its original
+  publisher.
+- Open, to be decided first: whether a permission from MiniMax also covers TaoLiveAIGC's files.
 
 ## Rules for the build
 

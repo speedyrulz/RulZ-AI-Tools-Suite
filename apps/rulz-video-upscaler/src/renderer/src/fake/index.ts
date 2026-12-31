@@ -1,6 +1,6 @@
 // An in-memory stand-in for main, for working on the window in a plain browser. ?scene= picks what it starts with, ?theme= the
 // theme. Loaded only when there is no real `window.upscaler`.
-import { LICENCES, type Answer, type Api, type AppState, type Box, type Job, type OpenSource, type Project, type Result, type SourceInfo } from '@shared/types'
+import { H3_LICENCE, LICENCES, type Answer, type Api, type AppState, type Box, type Job, type OpenSource, type Project, type Result, type SourceInfo } from '@shared/types'
 import { clockOf } from '@shared/geometry'
 import type { Store } from '../store'
 import { clip, DEMO, picture } from './demo'
@@ -61,7 +61,7 @@ export async function makeFakeApi(): Promise<Api> {
     seq: 1, version: '1.0.0', opening: null,
     settings: {
       theme, outputDir: 'C:\\Users\\You\\Videos\\RulZ Video Upscaler', engineDir: 'C:\\Users\\You\\AppData\\Local\\RulZ Video Upscaler\\engine', engineSource: own ? 'own' : 'app',
-      ownWangp: own ? 'D:\\AI\\Wan2GP' : null, extraModels: null, gpu: null, keepLoaded: 5, licences: { ltx: withFile && scene !== 'open' ? LICENCES.ltx : null, wangp: engineOff ? null : LICENCES.wangp }
+      ownWangp: own ? 'D:\\AI\\Wan2GP' : null, extraModels: null, gpu: null, keepLoaded: 5, licences: { ltx: withFile && scene !== 'open' ? LICENCES.ltx : null, wangp: engineOff ? null : LICENCES.wangp }, h3Licence: null
     },
     engine: {
       status: scene === 'no-engine' ? 'missing' : scene === 'installing' ? 'installing' : scene === 'broken' ? 'broken' : 'ready', source: own ? 'own' : 'app', folder: engineOff ? null : 'C:\\engine\\wangp', version: engineOff ? null : own ? '25.0' : '24.11',
@@ -143,6 +143,7 @@ export async function makeFakeApi(): Promise<Api> {
       return ok()
     },
     agree: (which) => (settings({ licences: { ...state.settings.licences, [which]: LICENCES[which] } }), ok()),
+    agreeH3: (basis) => (settings({ h3Licence: { version: H3_LICENCE, basis } }), ok()),
     openDialog: async () => {
       before ||= await clip(640, true)
       push({ source: { ...open(video), revision: state.seq } })

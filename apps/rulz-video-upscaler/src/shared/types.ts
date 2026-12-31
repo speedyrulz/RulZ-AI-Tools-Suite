@@ -237,7 +237,13 @@ export interface Settings {
   keepLoaded: 0 | 5 | 15 | 60
   /** Versions of the licences the person agreed to, null: not yet. */
   licences: { ltx: string | null; wangp: string | null }
+  /** The licence of MiniMax H3 the person agreed to, and why it covers them. null: not yet. */
+  h3Licence: { version: string; basis: H3Basis } | null
 }
+
+/** The H3 licence leaves out the US, the EU, the UK and South Korea: the person is elsewhere, or MiniMax allowed it in writing. */
+export const H3_BASES = ['outside', 'permission'] as const
+export type H3Basis = (typeof H3_BASES)[number]
 
 /** What the window may change by itself. Folders go through `pickFolder`. */
 export type SettingsPatch = Partial<Pick<Settings, 'theme' | 'gpu' | 'keepLoaded'>>
@@ -260,7 +266,7 @@ export interface AppState {
 /** Every call answers with this: a sentence when it did not work. */
 export type Answer<T = null> = { ok: true; value: T } | { ok: false; message: string }
 
-export type LinkId = 'ltx-licence' | 'wangp-licence' | 'wangp' | 'morpho' | 'driver' | 'vcredist' | 'wiki' | 'ltx'
+export type LinkId = 'ltx-licence' | 'wangp-licence' | 'wangp' | 'morpho' | 'driver' | 'vcredist' | 'wiki' | 'ltx' | 'h3-licence' | 'h3-permission'
 
 /** What preload puts on `window.upscaler`. */
 export interface Api {
@@ -273,6 +279,7 @@ export interface Api {
   /** Forget the chosen folder: 'wangp' goes back to the app's own copy, 'models' to none. */
   clearFolder(kind: 'wangp' | 'models'): Promise<Answer>
   agree(licence: 'ltx' | 'wangp'): Promise<Answer>
+  agreeH3(basis: H3Basis): Promise<Answer>
 
   openDialog(): Promise<Answer>
   /** A file dropped on the window. */
@@ -312,3 +319,4 @@ export interface Api {
 
 /** Versions of the licence texts the app shows. A new version asks again. */
 export const LICENCES = { ltx: '2026-11-11', wangp: '2.0' } as const
+export const H3_LICENCE = '2026-08-02'
