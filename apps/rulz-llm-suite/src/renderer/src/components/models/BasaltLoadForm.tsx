@@ -1,6 +1,6 @@
 import { AlertTriangle, LoaderCircle } from 'lucide-react'
 import { useEffect } from 'react'
-import { BASALT_ADAPTER_ARCHS, BASALT_DRAFTERS, kvFormatsOf, kvOf } from '@shared/basalt'
+import { BASALT_ADAPTER_ARCHS, BASALT_DRAFTERS, hasLookup, kvFormatsOf, kvOf } from '@shared/basalt'
 import type { AppMode } from '@shared/modes'
 import type { BasaltLoad, LoadConfig, ModelEntry } from '@shared/types'
 import { basaltCards, GPU_MODES, hasDrafter, kvLabel, mainCard, oneRequestOnly, VISION_LABELS, visionModesOf, withHelper, withMainCard } from '../../lib/basaltModels'
@@ -9,7 +9,7 @@ import { openTarget } from '../../hooks/usePageTarget'
 import { useApp } from '../../stores/app'
 import { useBasalt } from '../../stores/basalt'
 import { useModels } from '../../stores/models'
-import { Button, Field, Input, NumberInput, Select } from '../ui'
+import { Button, Field, Input, NumberInput, Select, Switch } from '../ui'
 import { AdapterPicker } from './AdapterPicker'
 import { AdvancedSection, ApiSampling, ContextLengthField, ThinkingSettings } from './loadFormParts'
 
@@ -95,6 +95,19 @@ export function BasaltLoadForm({
               <NumberInput value={b.draftWindow} placeholder="Auto" min={2} max={32} onChange={(v) => setBasalt({ draftWindow: whole(v, 2, 32) })} />
             </Field>
           )}
+        </div>
+      )}
+
+      {hasLookup(arch) && (
+        <div className="space-y-1">
+          <Field
+            inline
+            label="Faster repeated text"
+            hint="Copies longer passages that already appeared in the chat, so repeating long text or code is faster. Basalt uses it only where it expects more from it than from the drafter. The output quality is unchanged."
+          >
+            <Switch checked={b.suffixDraft && b.drafter !== 'off'} disabled={b.drafter === 'off'} onCheckedChange={(v) => setBasalt({ suffixDraft: v })} />
+          </Field>
+          {b.drafter === 'off' && <p className="text-[11px] text-faint">Off while speculative decoding is off: Basalt then drafts nothing.</p>}
         </div>
       )}
 

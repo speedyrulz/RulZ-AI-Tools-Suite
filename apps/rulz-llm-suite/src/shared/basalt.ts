@@ -55,6 +55,16 @@ export function kvOf(architecture: string | undefined, choice: string): string |
 
 export const BASALT_DRAFTERS: Record<BasaltDrafter, string> = { dmtp: 'DMTP', dflash2: 'DFlash2', mtp: 'MTP' }
 
+/**
+ * The architectures that take --suffix-draft (prompt lookup, "Faster repeated text"), as Basalt's data/flags.toml lists
+ * them: every model but GLM, Mistral 5 Nano and Muse Glimmer 1.5. Basalt has it on by default; another model refuses the
+ * option, so it is only passed for these.
+ */
+export const BASALT_LOOKUP_ARCHS: readonly string[] = ['qwen4exp', 'deepseek41', 'qwen35', 'qwen35moe', 'hy4flash', 'inkling2', 'ernie55', 'gemma4']
+
+/** The model has Basalt's prompt lookup. */
+export const hasLookup = (architecture: string | undefined): boolean => !!architecture && BASALT_LOOKUP_ARCHS.includes(architecture)
+
 /** The architectures whose adapters (LoRA) Basalt can load. */
 export const BASALT_ADAPTER_ARCHS: readonly string[] = ['qwen4exp', 'museglimmer', 'mistral5', 'deepseek41']
 

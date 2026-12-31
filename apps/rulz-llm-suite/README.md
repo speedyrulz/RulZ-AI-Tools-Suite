@@ -1316,8 +1316,12 @@ runs on llama.cpp and a `.basalt` model on Basalt; both can be loaded at once.
 
 <details><summary>Load settings, memory and what is not available</summary>
 
-- A Basalt model has its own load settings: context length, GPU, KV cache format, drafter and draft window, reading images,
-  parallel requests, thinking, sampling defaults, the VRAM and RAM to leave free, and extra arguments.
+- A Basalt model has its own load settings: context length, GPU, KV cache format, drafter and draft window, faster repeated
+  text, reading images, parallel requests, thinking, sampling defaults, the VRAM and RAM to leave free, and extra arguments.
+- **Faster repeated text** (0.110.0) is Basalt's own prompt lookup (`--suffix-draft`), which it has on by default: it copies
+  longer passages that already appeared in the chat when it expects more from them than from the drafter. The switch can
+  turn it off, the load-settings benchmark can compare it, and the API's `ngramSuffix` sets it. GLM, Mistral 5 Nano and
+  Muse Glimmer 1.5 do not have it, and nothing drafts while speculative decoding is off.
 - The memory estimate comes from Basalt's own planner. **Partly in RAM** is normal for mixture-of-experts models: the experts
   that do not fit on the card stay in RAM, and more of them move there as a long chat takes their room.
 - Releases of `jesdga95/basalt` are checked against a signature key built into the app, and every download against its sha256.

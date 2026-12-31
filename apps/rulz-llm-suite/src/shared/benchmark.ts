@@ -1,7 +1,7 @@
 // Load-settings benchmark: the same prompts run over every combination of a few load settings, measuring
 // speed and VRAM, so the settings can be chosen by measurement instead of by the estimate alone.
 // Pure; shared by main and renderer.
-import { isBasalt, kvFormatsOf } from './basalt'
+import { hasLookup, isBasalt, kvFormatsOf } from './basalt'
 import type { EngineBuildChoice, KvCacheType, LoadConfig, MemoryEstimate, ModelEntry } from './types'
 import { KV_CACHE_TYPES } from './types'
 
@@ -23,7 +23,7 @@ export type BenchAxisKey =
   | 'draft'
   /** Least confidence the draft needs to go on drafting (LoadConfig.draftPMin). Measured with the draft on. */
   | 'draftPMin'
-  /** Faster repeated text (LoadConfig.ngramSuffix). */
+  /** Faster repeated text (LoadConfig.ngramSuffix; a Basalt model's prompt lookup, LoadConfig.basalt.suffixDraft). */
   | 'ngramSuffix'
   | 'contextLength'
   | 'batchSize'
@@ -73,7 +73,7 @@ export const BENCH_AXIS_KEYS: readonly BenchAxisKey[] = [
 ]
 
 /** What can be varied for a Basalt model; Basalt works out the rest itself or does not have it. */
-export const BASALT_AXIS_KEYS: readonly BenchAxisKey[] = ['kvFormat', 'draft', 'contextLength']
+export const BASALT_AXIS_KEYS: readonly BenchAxisKey[] = ['kvFormat', 'draft', 'ngramSuffix', 'contextLength']
 
 /** Every setting there is, in the order they are named and shown. */
 const ALL_AXIS_KEYS: readonly BenchAxisKey[] = BENCH_AXIS_KEYS.flatMap((k): BenchAxisKey[] => (k === 'cacheType' ? [k, 'kvFormat'] : [k]))
@@ -409,6 +409,7 @@ export function comboConfig(base: LoadConfig, combo: BenchCombo, engine?: 'basal
       if (cfg.basalt.drafter === 'off') cfg.basalt.drafter = 'auto'
       cfg.basalt.draftWindow = combo.draft
     }
+    if (combo.ngramSuffix !== undefined) cfg.basalt.suffixDraft = combo.ngramSuffix
     if (combo.contextLength !== undefined) cfg.contextLength = combo.contextLength
     return cfg
   }
@@ -706,6 +707,7 @@ export function benchModelProblem(axes: BenchAxis[], model: Pick<ModelEntry, 'en
       const bad = axis.values.find((v) => v !== 'off' && !isIntIn(v, MIN_DRAFT_WINDOW, MAX_DRAFT_WINDOW))
       if (bad !== undefined) return `Draft window: Basalt takes ${MIN_DRAFT_WINDOW} to ${MAX_DRAFT_WINDOW} tokens, not ${bad}.`
     }
+    if (axis.key === 'ngramSuffix' && !hasLookup(model.info?.architecture)) return 'This model has no faster repeated text (prompt lookup) in Basalt.'
     if (axis.key === 'kvFormat') {
       const formats = kvFormatsOf(model.info?.architecture)
       if (!formats.length) return 'This model has no KV formats to choose from.'

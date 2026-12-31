@@ -128,6 +128,12 @@ export interface BasaltLoad {
   drafter: 'auto' | 'off' | BasaltDrafter
   /** Tokens per draft window (--spec), 2 to 32; null = Basalt's default for the model. */
   draftWindow: number | null
+  /**
+   * Faster repeated text: Basalt's prompt lookup (--suffix-draft), which drafts from an earlier repeat in the chat beside
+   * the drafter. true = Basalt's own default, which has it on; false = --suffix-draft 0. Only some models have it
+   * (BASALT_LOOKUP_ARCHS), and nothing drafts while `drafter` is 'off'.
+   */
+  suffixDraft: boolean
   /** The vision encoder: 'dynamic' = on the GPU only while it reads an image, 'gpu' = always on the GPU, 'cpu', or 'off'. */
   vision: 'dynamic' | 'gpu' | 'cpu' | 'off'
   /** VRAM left free on the main GPU, in MiB (--vram-reserve-mib); null = Basalt's default. */

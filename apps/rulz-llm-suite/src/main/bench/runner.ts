@@ -150,7 +150,8 @@ const OPTION_LEFT_OUT = /^\[option skipped\]\s+(Automatic GPU cache|Faster repea
 /** Whether a combination is about the option a log line names: llama.cpp's by the names of the load form, Basalt's as it takes them. */
 const MEASURES: Record<string, (combo: BenchCombo) => boolean> = {
   'Automatic GPU cache': (c) => c.cpuMoe === 'cache',
-  'Faster repeated text': (c) => c.ngramSuffix === true,
+  // Off counts too: a Basalt model has it on unless it is turned off.
+  'Faster repeated text': (c) => c.ngramSuffix !== undefined,
   '--kv': (c) => c.kvFormat !== undefined,
   '--spec': (c) => c.draft !== undefined,
   '--max-context': (c) => typeof c.contextLength === 'number'

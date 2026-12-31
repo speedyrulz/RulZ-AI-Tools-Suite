@@ -12,7 +12,7 @@ import { buildServerArgs } from '../src/main/engine/args'
 const V11 = new Set([
   'model', 'alias', 'host', 'port', 'gpu', 'gpu-mode', 'max-context', 'kv', 'max-running', 'spec', 'drafter', 'vision', 'vram-reserve-mib', 'ram-reserve-mib', 'resident-budget-gib',
   'conversation-cache-mib', 'health-loading', 'fit-max-tokens', 'more-samplers', 'gbnf-grammar', 'totals-file', 'image-remote-only', 'reasoning-effort', 'reasoning-budget-tokens', 'temperature', 'top-k',
-  'top-p', 'min-p', 'repetition-penalty', 'presence-penalty', 'xtc-probability', 'xtc-threshold', 'seed'
+  'top-p', 'min-p', 'repetition-penalty', 'presence-penalty', 'xtc-probability', 'xtc-threshold', 'seed', 'suffix-draft'
 ])
 /** The owner's PC: the older card has the lower number. */
 const GPUS = [
@@ -111,6 +111,38 @@ describe('the command line of a Basalt server', () => {
     expect(missing.notes[0]).toContain('[option skipped] Drafter DFlash2')
     // Only this architecture has the option: elsewhere it would stop the start.
     expect(build({ basalt: { drafter: 'mtp' } }, { model: model('qwen35moe') }).args).not.toContain('--drafter')
+  })
+
+  it('faster repeated text: Basalt has it on, so only turning it off is passed, and only to a model that has it', () => {
+    expect(build().args).not.toContain('--suffix-draft')
+    const off = build({ basalt: { suffixDraft: false } })
+    expect(valueOf(off.args, 'suffix-draft')).toBe('0')
+    expect(off.notes).toEqual([])
+    // It sits beside the drafter's own settings, which stay as they are.
+    const both = build({ basalt: { suffixDraft: false, drafter: 'mtp', draftWindow: 8 } })
+    expect([valueOf(both.args, 'drafter'), valueOf(both.args, 'spec'), valueOf(both.args, 'suffix-draft')]).toEqual(['mtp', '8', '0'])
+    // With drafting off nothing drafts, so there is nothing to turn off.
+    const noDraft = build({ basalt: { suffixDraft: false, drafter: 'off' } })
+    expect(noDraft.args).not.toContain('--suffix-draft')
+    expect(valueOf(noDraft.args, 'spec')).toBe('0')
+    // GLM, Mistral 5 Nano and Muse Glimmer 1.5 refuse the option: they have no prompt lookup.
+    for (const arch of ['glm5next', 'mistral5', 'museglimmer']) {
+      const none = build({ basalt: { suffixDraft: false } }, { model: model(arch) })
+      expect(none.args).not.toContain('--suffix-draft')
+      expect(none.notes.filter((n) => n.includes('repeated'))).toEqual([])
+    }
+    expect(valueOf(build({ basalt: { suffixDraft: false } }, { model: model('qwen35moe') }).args, 'suffix-draft')).toBe('0')
+  })
+
+  it('faster repeated text: the extra arguments decide when they name it, and an older Basalt says it cannot', () => {
+    const extra = build({ basalt: { suffixDraft: false }, extraArgs: '--suffix-draft 5' })
+    expect(extra.args.filter((a) => a === '--suffix-draft')).toHaveLength(1)
+    expect(valueOf(extra.args, 'suffix-draft')).toBe('5')
+    expect(extra.notes).toEqual(['[option skipped] Faster repeated text: the extra argument --suffix-draft decides'])
+    const old = { flags: new Set([...V11].filter((f) => f !== 'suffix-draft')), gpus: GPUS, version: '0.3.0' }
+    const tooOld = build({ basalt: { suffixDraft: false } }, { launch: old })
+    expect(tooOld.args).not.toContain('--suffix-draft')
+    expect(tooOld.notes).toEqual(['[option skipped] Faster repeated text: Basalt 0.3.0 cannot turn it off'])
   })
 
   it('the image encoder: beside the engine where the model can, inside it where it must', () => {

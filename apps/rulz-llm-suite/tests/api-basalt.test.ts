@@ -329,6 +329,26 @@ describe('the load settings of a Basalt model over the API', () => {
     expect((await call({ config: { gpuLayers: 7 }, dry_run: true })).status).toBe(400)
   })
 
+  it('turn faster repeated text (Basalt’s prompt lookup) off and on as ngramSuffix, where the model has it', async () => {
+    const { call, saved, modes } = await settings()
+    expect((await call()).entry.config).toMatchObject({ ngramSuffix: true })
+    const off = await call({ config: { ngramSuffix: false } })
+    expect(off.status).toBe(200)
+    expect(off.entry.config).toMatchObject({ ngramSuffix: false })
+    expect(saved()).toEqual({ ...DEFAULT_LOAD_CONFIG, basalt: { ...DEFAULT_LOAD_CONFIG.basalt, suffixDraft: false } })
+    expect((await call({ config: { ngramSuffix: true } }, 're')).status).toBe(200)
+    expect(modes.re?.load?.basalt.suffixDraft).toBe(true)
+    // llama.cpp's own switch is never touched for a Basalt model.
+    expect([saved().ngramSuffix, modes.re?.load?.ngramSuffix]).toEqual([false, false])
+    // A model without prompt lookup has nothing to turn on, so it is refused like llama.cpp's settings; off is what it shows.
+    const glimmer = await settings({ model: { info: { architecture: 'museglimmer', contextLength: 131072 } as ModelEntry['info'] } })
+    expect((await glimmer.call()).entry.config).toMatchObject({ ngramSuffix: false })
+    const refused = await glimmer.call({ config: { ngramSuffix: true } })
+    expect(refused.status).toBe(400)
+    expect(refused.entry.error!.message).toMatch(/^ngramSuffix does nothing for pack, because it runs on Basalt/)
+    expect((await glimmer.call({ config: { ngramSuffix: false } })).status).toBe(200)
+  })
+
   it('stay as they were for a llama.cpp model', async () => {
     const { call, saved, planned } = await settings({ engine: null })
     const { entry } = await call()

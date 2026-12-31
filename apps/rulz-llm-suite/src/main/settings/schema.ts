@@ -110,6 +110,7 @@ export const loadConfigSchema = z.object({
       kv: z.string().regex(/^[a-z0-9]{2,12}$/).catch(B.kv),
       drafter: z.enum(['auto', 'off', 'dmtp', 'dflash2', 'mtp']).catch(B.drafter),
       draftWindow: whole((n) => n.min(2).max(32)).nullable().catch(B.draftWindow),
+      suffixDraft: z.boolean().catch(B.suffixDraft),
       vision: z.enum(['dynamic', 'gpu', 'cpu', 'off']).catch(B.vision),
       vramReserveMiB: whole((n) => n.min(256).max(65536)).nullable().catch(B.vramReserveMiB),
       ramReserveMiB: whole((n) => n.min(0).max(1048576)).nullable().catch(B.ramReserveMiB),
