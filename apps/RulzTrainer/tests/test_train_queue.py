@@ -7,7 +7,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from rulztrainer.train_queue import TrainQueue  # noqa: E402
+from rulztrainer.train_queue import TrainQueue, file_names, start_errors  # noqa: E402
 
 
 def _starter(log, ok=True):
@@ -138,3 +138,33 @@ def test_threads_of_one_process_still_take_turns(tmp_path):
     for t in threads:
         t.join()
     assert len(q.snapshot()["waiting"]) == 40
+
+
+def test_a_paused_queue_says_which_waiting_run_could_not_start_and_why(tmp_path):
+    q = TrainQueue(tmp_path / "q.json")
+    a, b = q.add({"job_name": "a"}), q.add({"job_name": "b"})
+    assert start_errors(q.snapshot()) == {}
+    q.set_paused(True)
+    assert start_errors(q.snapshot()) == {}  # (paused by hand: no run failed)
+    q.set_paused(False)
+    q.advance(False, _starter([], ok=False))
+    assert start_errors(q.snapshot()) == {a["id"]: "Dataset folder not found"}
+    q.move(b["id"], -1)  # another run goes first: the failed one is still named
+    assert start_errors(q.snapshot()) == {a["id"]: "Dataset folder not found"}
+    q.set_paused(False)
+    assert start_errors(q.snapshot()) == {}
+    q.advance(False, _starter([], ok=False))
+    q.remove(a["id"])
+    assert list(start_errors(q.snapshot())) == [b["id"]]
+
+
+def test_start_errors_take_anything_an_instance_answers():
+    odd = {"paused": True, "waiting": [{"id": 1}, "x", {}], "recent": ["y", {"id": 1, "error": ["no"]}, {"error": "z"}]}
+    assert start_errors(odd) == {"1": "['no']"}
+    assert start_errors(None) == {} and start_errors({"paused": True, "waiting": None, "recent": None}) == {}
+
+
+def test_file_names_keep_the_file_and_leave_links_and_repos():
+    assert file_names("turbo_lora: /workspace/my_loras/x.safetensors (a krea2 file)") == \
+        "turbo_lora: x.safetensors (a krea2 file)"
+    assert file_names("krea/Krea-2-Raw and https://a.b/c/d") == "krea/Krea-2-Raw and https://a.b/c/d"

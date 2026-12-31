@@ -2,6 +2,7 @@
 // is drawn greyed and why, the start key of a press, the destroy steps, the order of offers, the spend alerts).
 // Contracts: docs/new-ui-contract-p6-vast.md, -fleet.md, -relay.md. No React in this file.
 
+import { startError } from './runsModel'
 import { gbText } from './format'
 
 // ---------------------------------------------------------------- shapes
@@ -24,6 +25,8 @@ export interface FleetLine {
   accept: boolean
   error: string | null
   age: number | null
+  /** The run that could not start and paused the instance's own queue (since 5.37.0). */
+  queue_stopped?: QueueStop | null
   run: null | { job: string; stage: string | null; step: number | null; total: number | null; running: boolean; eta: number | null }
   trainer: { version: string | null; commit: string | null }
   newer: null | { version: string | null; behind: number | null }
@@ -273,7 +276,7 @@ export interface EventsAnswer { events: FleetEvent[]; last_seq: number }
 /** The live `fleet` topic (docs/new-ui-contract-p6-relay.md). */
 export interface FleetTopic {
   available: boolean
-  instances?: { id: number; label: string | null; gpu: string | null; dph: number | null; state: string; trainer: string | null; capability: string; age: number | null; job: string | null; error: string | null }[]
+  instances?: { id: number; label: string | null; gpu: string | null; dph: number | null; state: string; trainer: string | null; capability: string; age: number | null; job: string | null; error: string | null; queue_stopped?: QueueStop | null }[]
   runs?: Record<string, { state: string; step: number | null; total: number | null; loss: number | null; eta: number | null; stage: string | null; instance: number | null; label: string | null }>
 }
 
@@ -423,6 +426,11 @@ export function hoursText(h: number | null | undefined): string {
 
 export interface StateLook { label: string; tone: 'ok' | 'warn' | 'danger' | 'accent' | 'neutral' }
 
+export interface QueueStop { job: string; error: string }
+
+/** What the GPUs page and the Fleet queue say of an instance whose own queue paused because a run could not start. */
+export const queueStopText = (s: QueueStop): string => `The queue there paused because ${s.job || 'a run'} could not start. ${startError(s.error)}`
+
 const FLEET_STATE_LABEL: Record<string, string> = {
   running: 'Training', idle: 'Idle', stale: 'Not heard from lately', unreachable: 'Not reachable', new: 'Looking', off: 'Fleet off', gone: 'Gone', updating: 'Updating'
 }
@@ -436,6 +444,7 @@ export function stateLook(i: VastInstance): StateLook {
   if (i.update_job?.state === 'going' || i.fleet?.updating) return { label: 'Updating', tone: 'accent' }
   if (i.fleet) {
     const s = i.fleet.state
+    if (i.fleet.queue_stopped && (s === 'idle' || s === 'starting')) return { label: 'Queue paused', tone: 'warn' }
     const tone = s === 'running' ? 'ok' : s === 'idle' ? 'neutral' : s === 'unreachable' || s === 'gone' ? 'danger' : s === 'stale' ? 'warn' : 'neutral'
     return { label: FLEET_STATE_LABEL[s] ?? (s || 'Unknown'), tone }
   }
@@ -452,7 +461,7 @@ export function overlayFleet(list: VastInstance[], topic: FleetTopic | null): Va
     if (!t || !i.fleet) return i
     const run = t.job ? { job: t.job, stage: i.fleet.run?.stage ?? null, step: i.fleet.run?.step ?? null, total: i.fleet.run?.total ?? null, running: true, eta: i.fleet.run?.eta ?? null } : null
     const trainer = t.trainer ? { ...i.fleet.trainer, version: t.trainer } : i.fleet.trainer
-    return { ...i, fleet: { ...i.fleet, state: i.fleet.updating ? i.fleet.state : t.state, error: t.error, run, trainer, age: t.age } }
+    return { ...i, fleet: { ...i.fleet, state: i.fleet.updating ? i.fleet.state : t.state, error: t.error, queue_stopped: t.queue_stopped, run, trainer, age: t.age } }
   })
 }
 
