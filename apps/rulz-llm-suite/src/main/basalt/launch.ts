@@ -3,7 +3,7 @@
 // Options are named as in Basalt's data/flags.toml. `basalt serve` takes the server's own ([server]) and passes the
 // engine's ([engine]) on as typed; an option the model does not have, or a value out of range, stops the start, so this
 // file leaves out what cannot work and says so in the log.
-import { BASALT_ADAPTER_ARCHS, BASALT_DRAFTERS, basaltAdapterBlock, basaltEffort, hasControlVector, hasLookup, isBasalt, kvOf, type BasaltGpu } from '@shared/basalt'
+import { BASALT_ADAPTER_ARCHS, BASALT_DRAFTERS, basaltAdapterBlock, basaltEffort, canDecensor, hasControlVector, hasLookup, isBasalt, kvOf, type BasaltGpu } from '@shared/basalt'
 import { splitArgs } from '@shared/engineOptions'
 import type { LoadConfig, ModelEntry } from '@shared/types'
 import type { BasaltLaunch } from './runtime'
@@ -214,6 +214,8 @@ export function buildBasaltArgs({ launch, model, config, port, alias, contextLen
     const file = (config.decensorFile ?? '').trim()
     if (!has('adapter')) skip(what, `Basalt ${launch.version ?? 'of this version'} cannot load control vectors`)
     else if (!hasControlVector(arch)) skip(what, `Basalt has no control vector for this kind of model${arch ? ` (${arch})` : ''}`)
+    // Basalt steers it, but every map is made by llama.cpp, which cannot read this model at all.
+    else if (!canDecensor(arch)) skip(what, `no llama.cpp build can make a refusal map for this kind of model${arch ? ` (${arch})` : ''}`)
     else if (adapterBlock) skip(what, adapterBlock.replace(/^Basalt loads none/, 'Basalt loads no control vector'))
     else if (config.decensor === 'auto') skip(what, 'Basalt cannot work a map out itself, so choose a map file made for this model')
     else if (!file) skip(what, 'no map file is chosen')

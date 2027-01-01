@@ -78,6 +78,19 @@ export const BASALT_ADAPTER_ARCHS: readonly string[] = ['qwen4exp', 'museglimmer
  */
 export const hasControlVector = (architecture: string | undefined): boolean => !!architecture && BASALT_ADAPTER_ARCHS.includes(architecture)
 
+/**
+ * The architectures a refusal map can be MADE for: those Basalt applies a control vector to (BASALT_ADAPTER_ARCHS) and a
+ * llama.cpp build of the fork can also extract one from, which is where every map comes from. Mistral 5 Nano is the one
+ * Basalt steers but llama.cpp cannot load: it has mistral3, mistral4 and mistral-large4, no mistral5, in its architectures,
+ * its converter and gguf-py alike. A map from another model is refused by Basalt anyway, because its width is the wrong
+ * one. Add an architecture here once a llama.cpp build can read that model (the names differ: Basalt's `museglimmer` is
+ * llama.cpp's `muse-glimmer`).
+ */
+export const BASALT_DECENSOR_ARCHS: readonly string[] = ['qwen4exp', 'museglimmer', 'deepseek41']
+
+/** A refusal map can be made for this model, so the decensor is worth offering for it. */
+export const canDecensor = (architecture: string | undefined): boolean => !!architecture && BASALT_DECENSOR_ARCHS.includes(architecture)
+
 /** The KV formats Qwen4's batch windows have kernels for; fp16 only while it is not resident (--kv-resident). */
 const QWEN4EXP_BATCH_KV: readonly string[] = ['int8', 'k8v5', 'nvfp4', 'fp16']
 /** Basalt's core::kElasticKvBaseBatch: a Qwen4 start at or below this context keeps no batch slot, so it takes no adapter. */

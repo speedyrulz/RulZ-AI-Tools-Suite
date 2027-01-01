@@ -537,7 +537,7 @@ const BASALT_LOAD_KEYS = new Set<string>(['contextLength', 'parallel', 'thinking
 /** Faster repeated text, for a Basalt model that has prompt lookup (hasLookup). */
 const BASALT_LOOKUP_KEY: RemoteLoadKey = 'ngramSuffix'
 /**
- * The decensor, for a Basalt model that takes a control vector (hasControlVector): the map's strength is the control
+ * The decensor, for a Basalt model a refusal map can be made for (canDecensor): the map's strength is the control
  * vector's scale. The map file itself is not among the API's keys, for llama.cpp either, so a client can switch the
  * decensor off, turn it on for a map already chosen in the app, or change its strength. 'auto' is refused below.
  */

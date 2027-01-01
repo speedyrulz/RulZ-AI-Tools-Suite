@@ -1346,9 +1346,10 @@ runs on llama.cpp and a `.basalt` model on Basalt; both can be loaded at once.
   Another repository (a fork) can be named under **Advanced**; its releases have the checksums only.
 - Requests written for llama-server are translated. The request log says what was left out, such as DRY. Pictures and files
   must be in the request itself: Basalt is started so that it opens no files or web addresses named in one.
-- **Decensor** works for the models Basalt can apply a control vector to (Qwen4, Muse Glimmer 1.5, Mistral 5 Nano and
-  DeepSeek 4.1), from a **map file**: Basalt cannot work one out itself, so make the map once by loading the same model's
-  GGUF with **Decensor ▸ On**, then choose that file here. It needs a newer Basalt than 0.11.0, and it is left out, with a
+- **Decensor** works for the models a refusal map can be made for (Qwen4, Muse Glimmer 1.5 and DeepSeek 4.1), from a
+  **map file**: Basalt cannot work one out itself, so make the map once by loading the same model's GGUF with
+  **Decensor ▸ On**, then choose that file here. Basalt steers Mistral 5 Nano as well, but no llama.cpp build can read
+  that model to make it a map, so the setting is not offered for it. It needs a newer Basalt than 0.11.0, and it is left out, with a
   line in the load log, with the `k8v4` KV format or while the GPUs share the work as tensors.
 - Not available for Basalt models: embeddings, quantizing, quality measurements, custom chat templates, Fast
   resume and rentals. LoRA adapters need a newer Basalt than 0.11.0.

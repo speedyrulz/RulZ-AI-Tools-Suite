@@ -274,6 +274,11 @@ describe('the command line of a Basalt server', () => {
       build(change, over).notes.find((n) => n.startsWith('[option skipped] Decensor:')) ?? ''
     expect(why(on, {})).toContain('Basalt 0.11.0 cannot load control vectors')
     expect(why(on, { launch, model: model('gemma4') })).toContain('Basalt has no control vector for this kind of model (gemma4)')
+    // Basalt steers Mistral 5 Nano, but llama.cpp has no mistral5 to extract a map from, so there is none to choose.
+    expect(why(on, { launch, model: model('mistral5') })).toContain('no llama.cpp build can make a refusal map for this kind of model (mistral5)')
+    for (const arch of ['qwen4exp', 'museglimmer', 'deepseek41']) {
+      expect(why(on, { launch, model: model(arch) }), arch).toBe('')
+    }
     expect(why({ ...on, basalt: { kv: 'k8v4' } })).toContain('Basalt loads no control vector for this model with the k8v4 KV cache format')
     expect(build(on, { launch, contextLength: 4096 }).notes.join(' ')).toContain('[option skipped] Decensor: Basalt loads no control vector for this model with a context of 4,096 tokens or less')
     expect(why(on, { launch, mapMissing: true })).toContain('the map file was not found')
