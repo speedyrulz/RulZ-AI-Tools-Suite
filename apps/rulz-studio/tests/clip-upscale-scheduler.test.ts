@@ -137,7 +137,9 @@ describe('the hold', () => {
     await look(h)
     await h.scheduler.stop()
     expect(Object.keys(JSON.parse(readFileSync(join(h.appData, 'jobs.json'), 'utf8')) as object).join()).not.toMatch(/hold/i)
-    h.library.close()
+    // it leaves the folder to the next one, which has its files open
+    h.close(true)
+    open.splice(open.indexOf(h), 1)
     const again = rig({ dirs: { root: h.root, appData: h.appData }, fakes: h.fakes })
     await again.scheduler.start()
     await waitFor(() => again.job(id).state === 'queued')

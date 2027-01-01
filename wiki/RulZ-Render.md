@@ -12,6 +12,8 @@ your servers, shows live previews and files every result in a gallery that remem
   sharper, as a new clip beside the original. **Upscale new clips** on the Video page does it by itself. It starts when
   ComfyUI on your PC has nothing to do, and the Queue page shows the progress. See [Upscale a clip](#upscale-a-clip). Tried
   with both apps and a stand-in for the AI model, not yet with a real upscale started from here.
+
+  Also fixed: setting up a rented card again could say that it failed to start when everything was there already.
 - **0.23.6**: in the light theme the red *Running* and *Combined* labels and chosen trigger words are easier to read on grey
   rows. The red *Grid* label on a Gallery picture has a solid background, so you can read it on any picture.
 - **0.23.5**: fixes from a second audit of the screens. **Save look** and a painted mask ask before your unsaved work is

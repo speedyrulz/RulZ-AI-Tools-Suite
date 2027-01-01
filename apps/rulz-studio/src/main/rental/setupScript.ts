@@ -132,7 +132,8 @@ rz_launch(){
   pid=$!
   rz_set "$R/lock/$name/pid" "$pid"
   for i in $(seq 1 100); do
-    [ -f "$R/lock/$name/ready" ] && { echo "RZ_RESULT started"; return 0; }
+    # The folder is gone: the worker had little or nothing to do and has ended already. Its markers say how.
+    if [ -f "$R/lock/$name/ready" ] || [ ! -d "$R/lock/$name" ]; then echo "RZ_RESULT started"; return 0; fi
     sleep 0.1
   done
   kill "$pid" 2>/dev/null; rm -rf "$R/lock/$name"
