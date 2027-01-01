@@ -386,7 +386,7 @@ The usual pages set up the base racer; below the switch you then set:
    and whether only when the probe seeds agree), and drop a racer when it stops improving (and after how many probes),
    with the cost in training steps.
 
-The review offers *Start the race*, or *Adjust in all settings* to continue on the Train tab, whose Configuration race
+The review offers *Start the race*, or *All settings* to continue on the Train tab, whose Configuration race
 section has the same rows.
 
 </details>

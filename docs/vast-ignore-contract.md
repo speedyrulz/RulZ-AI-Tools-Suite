@@ -83,12 +83,12 @@ UTF-8 JSON, no BOM, 2-space indent:
 
 ## Writing (ignore, un-ignore, favorite, un-favorite)
 
-1. Take the lock: create `vast-machines.json.lock` next to the file exclusively (O_CREAT|O_EXCL / `wx`) and write
-   a random token into it (pid plus random hex). If writing the token fails, delete the lock and fail.
-   If the lock exists, retry every 100 ms for up to 3 s. A lock file older than 30 s is stale: take it over by
-   **renaming** it to `vast-machines.json.lock.stale-<pid>-<random>` (only one app's rename can succeed), then
-   check the renamed file, because another app may have taken the stale lock over and made its own fresh lock
-   between our look and our rename:
+1. Take the lock: create `vast-machines.json.lock` next to the file exclusively (O_CREAT|O_EXCL / `wx`) and write a
+   random token into it (pid plus random hex). If writing the token fails, delete the lock and fail.
+   - If the lock exists, retry every 100 ms for up to 3 s.
+   - A lock file older than 30 s is stale: take it over by **renaming** it to
+     `vast-machines.json.lock.stale-<pid>-<random>` (only one app's rename can succeed), then check the renamed file,
+     because another app may have taken the stale lock over and made its own fresh lock between our look and our rename:
    - Its mtime is still older than 30 s: it really was the stale lock. Delete the renamed file and retry the
      exclusive create.
    - It is fresh: we moved another app's live lock. Put it back with an exclusive hard link from the renamed name to
@@ -97,16 +97,24 @@ UTF-8 JSON, no BOM, 2-space indent:
    - The renamed file cannot be checked, or the file system has no hard links: delete the renamed file as before.
 
    Never delete a stale lock by its own name.
+
    Every retry, the stale path included, waits 100 ms and counts against the 3 s limit: a lock that can neither be
    created nor taken over within 3 s fails with a clear error and changes nothing.
-   **Known limit:** plain files give no fully atomic takeover. A narrow window is left: while a live lock sits under
-   the renamed name, a third app can create a new lock, and then the put-back fails and two apps may write, so one
-   change can be lost. This needs an app that crashed holding the lock plus three apps writing within milliseconds.
-   If the lock's owner finishes during that window, its release finds no lock and the put-back leaves its lock
-   behind, which blocks writers until it is 30 s old and is taken over as stale. On a file system without hard
-   links the old behaviour stays (two apps taking over the same stale lock at once may both write). Apps that
-   follow the older version of this step stay compatible: same names, tokens and timings. The worst case is one
-   lost mark, so this is accepted.
+
+   **Known limit:** plain files give no fully atomic takeover.
+
+   A narrow window is left: while a live lock sits under the renamed name, a third app can create a new lock, and then
+   the put-back fails and two apps may write, so one change can be lost.
+
+   This needs an app that crashed holding the lock plus three apps writing within milliseconds.
+
+   If the lock's owner finishes during that window, its release finds no lock and the put-back leaves its lock behind,
+   which blocks writers until it is 30 s old and is taken over as stale.
+
+   On a file system without hard links the old behaviour stays (two apps taking over the same stale lock at once may
+   both write). Apps that follow the older version of this step stay compatible: same names, tokens and timings.
+
+   The worst case is one lost mark, so this is accepted.
 2. Re-read the file under the lock. **If it exists but cannot be parsed, or `version` is greater than 1, refuse to
    write** and report the error: never replace a damaged or newer list with a fresh one.
 3. Change only the one machine being changed. Adding a machine already in that list updates its `note` only if a
@@ -162,9 +170,11 @@ The 15% is a named constant (`FAVORITE_PRICE_MARGIN = 0.15`) in each app.
 
 ## Model Merger
 
-The Windows side (Electron main) reads the file and writes the ids into `job.json` as
-`"ignore_machines": [12345, ...]` and `"favorite_machines": [23456, ...]`. The engine in WSL skips offers whose
-`machine_id` is in `ignore_machines` and applies the automatic-pick rule above with `favorite_machines`. A missing
-key means an empty list. Both lists come from one read of the file per job. If that read reports an error, the
-run still starts with empty lists, but the error is shown to the user (in the run log and the price check), never
-dropped silently.
+The Windows side (Electron main) reads the file and writes the ids into `job.json` as `"ignore_machines": [12345, ...]`
+and `"favorite_machines": [23456, ...]`. The engine in WSL skips offers whose `machine_id` is in `ignore_machines` and
+applies the automatic-pick rule above with `favorite_machines`.
+
+A missing key means an empty list. Both lists come from one read of the file per job.
+
+If that read reports an error, the run still starts with empty lists, but the error is shown to the user (in the run log
+and the price check), never dropped silently.

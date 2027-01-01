@@ -22,6 +22,10 @@ in one window.
 - **Browser:** opens ComfyUI when the server is ready, or the **RulZFlow page** instead if you tick that option.
 - **Checks before starting:** a port used twice, a port another program already uses, options that exclude each other,
   missing values and two configurations on the same GPU (a warning you can accept).
+
+<details>
+<summary>More: stopping and restarting, notifications, phone alerts, logs and more</summary>
+
 - **Clean stop:** **Stop** sends Ctrl+C to ComfyUI and forces it only after the waiting time in **Preferences**.
   **Force stop**, shown while it is stopping, skips the wait, and a server stopped before ComfyUI has started ends at once.
 - **Asks before a render is stopped:** **Stop**, **Restart** and **Stop all** ask first when a server is rendering, and
@@ -56,6 +60,8 @@ in one window.
 - **Logs:** one per server, shown the way a terminal shows them, with search (Ctrl+F), error lines in red,
   **Save log...** and, if you want, a file for every run.
 - **Dark or light:** black and red, or white and red, like the other RulZ apps.
+
+</details>
 
 ## Start here
 

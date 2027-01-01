@@ -254,6 +254,9 @@ A finished test can be scored later with **Score this test**, and **Draw the gri
 
 How to read it:
 
+<details>
+<summary>What the scores and the answer mean</summary>
+
 - 0 is a stranger and 100 is as alike as the person's own photos are to each other. When the test has pictures without
   the LoRA (strength 0 or no file), 0 is the average of those.
 - **Best** needs an average lead of at least 4 points over every other column and more than half of the direct
@@ -263,6 +266,9 @@ How to read it:
   photos in clothing or framing. If there are face scores, RulZ Render then says so and judges by the faces alone; the table still shows the body as
   "not counted" and the grid says "Faces only".
 - With the second face scorer, RulZ Render warns when it prefers another column than the first.
+
+</details>
+
 - A high score can also come from an overcooked LoRA. Your own eye decides.
 
 A failed or stopped scoring never costs you the test: the grid is drawn without scores. One test is scored at a time,
@@ -590,6 +596,10 @@ Render, as before.
 
 - **One job at a time per server.** RulZ Render keeps at most one of its jobs waiting in each server's queue, so it can
   still choose the best server for the next one, and your own ComfyUI jobs are never pushed back by a long list.
+
+<details>
+<summary>RAM, models already loaded and which card is picked</summary>
+
 - **RAM rule.** All servers on this PC share its memory (all WSL servers share the WSL VM's), and two servers loading
   big models at once can crash it.
 
@@ -612,6 +622,9 @@ Render, as before.
   so free VRAM is shown on the Queue page but never makes a job wait.
 - **nvfp4 recipes** (Krea 2 Turbo, MiniMax H3 Image) prefer an RTX 50 card; after that, the server measured faster
   for that recipe, then the one with fewer jobs. **Video recipes** are stricter: only an RTX 50 card, never another.
+
+</details>
+
 - **Notification.** When the render queue runs empty after at least a minute of work (not when you only cancelled), the RulZ
   AI Tools Suite launcher shows one notification for the whole queue.
 

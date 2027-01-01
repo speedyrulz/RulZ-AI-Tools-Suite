@@ -72,11 +72,14 @@ stay on it. **Windows** starts a ComfyUI installed on Windows itself, with no `w
 
 ## Least used GPU
 
-With **Least used**, the cards you tick are the ones it may choose from (none ticked: any card). When the server
-starts, the launcher picks the one with the most free memory that its other servers are not using, and the log
-says which card and why. If every allowed card is in use, it takes the one with the most free memory anyway. With
-**Start checked**, the configurations of one batch get different cards where possible. A crash restart keeps the
-card of the first start; **Restart** picks again.
+With **Least used**, the cards you tick are the ones it may choose from (none ticked: any card).
+
+When the server starts, the launcher picks the one with the most free memory that its other servers are not using, and
+the log says which card and why.
+
+If every allowed card is in use, it takes the one with the most free memory anyway. With **Start checked**, the
+configurations of one batch get different cards where possible. A crash restart keeps the card of the first start;
+**Restart** picks again.
 
 ## GPU numbers
 

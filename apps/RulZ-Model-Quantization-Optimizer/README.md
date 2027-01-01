@@ -319,11 +319,14 @@ step, run at the end of calibration with the model still loaded.
 model, and the vast.ai estimate includes them. When the report has model scores, the dashboard uses them by default
 ("Error score" switch in the Optimize card); each score has its own error budget, because the units differ.
 
-`build` targets of kind `vram_target` take `"metric": "auto" | "layer" | "model"` the same way. The Job Builder turns
-the test on by default since a check on FLUX.2 Klein 9B (2026-12-18, RTX 5060 Ti, 7 GB mixes, 12 seeds): the mix chosen
-with the model score was closer to the original than the layer score's mix on 10 of 12 seeds (mean SSIM 0.832 against
-0.804; LPIPS 0.100 against 0.122; the different-seed floor was 0.477), at the same size and speed. It costs time: its
-640 extra evaluations took 33 minutes, so calibration took 44 minutes instead of about 11.
+`build` targets of kind `vram_target` take `"metric": "auto" | "layer" | "model"` the same way.
+
+The Job Builder turns the test on by default since a check on FLUX.2 Klein 9B (2026-12-18, RTX 5060 Ti, 7 GB mixes, 12
+seeds): the mix chosen with the model score was closer to the original than the layer score's mix on 10 of 12 seeds
+(mean SSIM 0.832 against 0.804; LPIPS 0.100 against 0.122; the different-seed floor was 0.477), at the same size and
+speed.
+
+It costs time: its 640 extra evaluations took 33 minutes, so calibration took 44 minutes instead of about 11.
 
 </details>
 
@@ -339,10 +342,12 @@ example, is MiniMax H3 without 8 of its 50 blocks and without any retraining. Ea
 smaller and every sampling step shorter. Which blocks a model can spare differs per model, so measure first:
 
 1. **Find the blocks.** `python -m mqo depth job.json` runs the job's workflow and, at a few sampling steps, runs the
-   model again with one block skipped at a time. Then it skips the least important 2, 4, 6 ... blocks together, plus
-   any set you name. Everything is compared with the full model at the same step, on prompts and seeds the
-   single-block runs did not use when the job has enough of them. It prints a table and writes `depth.json`. Nothing
-   is changed on disk. Example job: `examples/minimax-h3-ref2va/depth_job.json`.
+   model again with one block skipped at a time.
+   - Then it skips the least important 2, 4, 6 ... blocks together, plus any set you name. Everything is compared with
+     the full model at the same step, on prompts and seeds the single-block runs did not use when the job has enough of
+     them.
+   - It prints a table and writes `depth.json`. Nothing is changed on disk. Example job:
+     `examples/minimax-h3-ref2va/depth_job.json`.
 2. **Write the smaller model.** `python -m mqo blocks prune model.safetensors --drop 6-11,13,15 --out smaller.safetensors`
    copies the file without those blocks and renumbers the rest. Weights are copied byte for byte, so int8, w6a8, nvfp4 and
    mixed files work as they are. The source is only read, and an existing output file is never replaced. ComfyUI's
@@ -361,6 +366,9 @@ In the app these are the goals **Find removable blocks**, **Remove blocks** and 
 by their worst effect on any one of them. `python -m mqo blocks list model.safetensors` shows the stacks of a model,
 how many blocks each has and their size.
 
+<details>
+<summary>Good to know: block numbers, where the test runs, and models that are refused</summary>
+
 - Blocks are counted from 0 in the file you give. When you prune an already pruned file, use its own numbers.
 - The block test always runs on this PC, also for a job with `"target": "vast"`. It uses the GPU of
   `local.cuda_device`; without that setting it runs on the CPU, which is far too slow for a real model.
@@ -368,6 +376,8 @@ how many blocks each has and their size.
   is streamed from RAM.
 - Some models are refused, because ComfyUI expects a fixed number of blocks (Stable Diffusion 3, HiDream, OmniGen2,
   Mochi and others) or uses block numbers for something else (Chroma, Wan VACE and others).
+
+</details>
 
 ### MiniMax H3, measured
 
@@ -422,10 +432,12 @@ Python that has it: `python -m pytest tests/test_vast_machines.py`.
 ## Limits
 
 - A few layers are never w6a8 or nvfp4, not even with a pin, because ComfyUI recognises the model by their width and
-  both formats store it narrower: two kinds in SD / SDXL models and one in CogVideoX (the names are in `docs/CONTRACTS.md`). They can
-  be int8. Versions before 0.4.1 allowed it, and ComfyUI answered "Could not detect model type" for the SDXL file. A
-  `report.json` from then still works; a recipe that puts such a layer in nvfp4 is refused, so save the mix again
-  from its report.
+  both formats store it narrower: two kinds in SD / SDXL models and one in CogVideoX (the names are in
+  `docs/CONTRACTS.md`).
+  - They can be int8. Versions before 0.4.1 allowed it, and ComfyUI answered "Could not detect model type" for the SDXL
+    file.
+  - A `report.json` from then still works; a recipe that puts such a layer in nvfp4 is refused, so save the mix again
+    from its report.
 - The per-layer error sum is a ranking aid, not an exact prediction; `verify` measures the real result. The same
   holds for the model score: its square root assumes the groups' errors add up independently.
 - The model-output test reads the quantized weights from the model file, so a LoRA in the workflow is counted as

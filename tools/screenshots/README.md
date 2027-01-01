@@ -4,13 +4,15 @@ How the launcher's screenshots (`docs/screenshots/`), each app's catalog gallery
 the README pictures in `apps/<folder>/docs/screenshots/` were made, and how to make them again. `01-*` is each app's
 card thumbnail; the launcher lists every file in that folder.
 
-Everything shown is demo content made for the purpose: procedurally drawn pictures, header-only model files,
-scripted model replies, made-up accounts and instances, fresh settings folders and blank app profiles. The people
-in RulZ Image Organizer and RulZ Pose and Body Match are drawings. No real photos, faces, chats, datasets, training
-samples, accounts or app settings appear, and none of the app repos or
-their `%APPDATA%`/`%LOCALAPPDATA%`/registry settings are written to. Window captures take one window only
-(`QWidget.grab()`, `PrintWindow`, the DevTools protocol or Playwright), so nothing else on the desktop can end up
-in a picture.
+Everything shown is demo content made for the purpose: procedurally drawn pictures, header-only model files, scripted
+model replies, made-up accounts and instances, fresh settings folders and blank app profiles. The people in RulZ Image
+Organizer and RulZ Pose and Body Match are drawings.
+
+No real photos, faces, chats, datasets, training samples, accounts or app settings appear, and none of the app repos or
+their `%APPDATA%`/`%LOCALAPPDATA%`/registry settings are written to.
+
+Window captures take one window only (`QWidget.grab()`, `PrintWindow`, the DevTools protocol or Playwright), so nothing
+else on the desktop can end up in a picture.
 
 ## Workspace
 
@@ -98,25 +100,36 @@ versions, GPU names and driver.
 
 Run from the suite's root, after the apps' catalog images are in place (the cards show them).
 `make_demo_launcher_profile.mjs` writes the profile that `--user-data-dir` starts the launcher with (a new folder each
-time). Its installs are made up: empty folders under the install folder, whose program is a batch file that does
-nothing. It also lists every app as hidden from the search for installs, so the installs that are really on the PC
-are not found. The Installed section is therefore demo content, and no real app can be started during a picture
-run. That matters since Tiles view, where one click on a tile starts an installed app. The install folder makes the
-install dialog show an `R:\` path instead of one with your user name. The script imports the catalog's TypeScript
-file, which needs Node 22.18 or newer.
+time).
+
+Its installs are made up: empty folders under the install folder, whose program is a batch file that does nothing. It
+also lists every app as hidden from the search for installs, so the installs that are really on the PC are not found.
+
+The Installed section is therefore demo content, and no real app can be started during a picture run. That matters since
+Tiles view, where one click on a tile starts an installed app.
+
+The install folder makes the install dialog show an `R:\` path instead of one with your user name. The script imports
+the catalog's TypeScript file, which needs Node 22.18 or newer.
 
 The first plan picks Dark, then captures the home page as cards and as a list, the Rulz Training Captioner page, its
-install dialog (closed with Cancel; nothing is installed) and the home page in light mode, at 1400x900. The second
-plan captures the home page as tiles (`home-tiles.png`) and clicks nothing. The third plan captures the home page
-with the Start here panel (`home-start-here.png`), which shows only while nothing is installed, then opens RulZ
-Coding Agent's page with a step of that panel and captures its Works with box (`app-works-with.png`).
+install dialog (closed with Cancel; nothing is installed) and the home page in light mode, at 1400x900.
+
+The second plan captures the home page as tiles (`home-tiles.png`) and clicks nothing.
+
+The third plan captures the home page with the Start here panel (`home-start-here.png`), which shows only while nothing
+is installed, then opens RulZ Coding Agent's page with a step of that panel and captures its Works with box
+(`app-works-with.png`).
 
 The version numbers next to the phone apps and the apps that are not installed come from GitHub, which answers 60
-requests an hour from one PC without a sign-in. A launcher with a new profile asks about every app, so about three
-starts fit in an hour. Past that, an app's page says "GitHub's request limit was reached" under Details and the
-phone apps show no version: wait for the time it names before you take pictures. Run npm from PowerShell (from Git
-Bash its install scripts can't find node), and add `--force-device-scale-factor=1` on a scaled screen (it is in the
-commands above).
+requests an hour from one PC without a sign-in.
+
+A launcher with a new profile asks about every app, so about three starts fit in an hour.
+
+Past that, an app's page says "GitHub's request limit was reached" under Details and the phone apps show no version:
+wait for the time it names before you take pictures.
+
+Run npm from PowerShell (from Git Bash its install scripts can't find node), and add `--force-device-scale-factor=1` on
+a scaled screen (it is in the commands above).
 
 ## image-organizer (PySide6)
 
@@ -125,11 +138,23 @@ set CUDA_VISIBLE_DEVICES=-1
 IO -B hidden_desktop.py -- IO -B capture_image_organizer.py --work R:\io-demo --photos R:\Photos --out R:\final
 ```
 
-One run makes all 20 files (README, catalog gallery and wiki) under their repo paths below `--out`. It takes a few minutes, so start it in the background. `--work` (app data) must be a new folder or one a capture script made, and is cleared on every run. `--photos` is where the demo photos go, under the same rule; only its `Camera Roll` and `Wallpapers` folders are cleared. The Library and the viewer show this path, so name a short one such as `R:\Photos`. Without `--photos` the pictures go to `Photos` below `--work`.
+One run makes all 20 files (README, catalog gallery and wiki) under their repo paths below `--out`. It takes a few minutes, so start it in the background.
+
+`--work` (app data) must be a new folder or one a capture script made, and is cleared on every run. `--photos` is where the demo photos go, under the same rule; only its `Camera Roll` and `Wallpapers` folders are cleared.
+
+The Library and the viewer show this path, so name a short one such as `R:\Photos`. Without `--photos` the pictures go to `Photos` below `--work`.
 
 The library is made up: `make_demo_people.py` draws 12 people with first names (portraits, pairs, full figures standing and sitting), and `make_demo_images.py` adds landscapes. No photo of a real person is used. `RULZ_DATA_DIR`, `APPDATA`, `LOCALAPPDATA`, `USERPROFILE` and `TEMP` point below `--work`, and the script stops if Python opened a file under your real profile.
 
-The app's face models run on the CPU and find every drawn face, but cannot tell the drawings apart (the scan puts them all in one person). So after the scan the script writes with the app's own `Database` methods: who is who, six names, the expressions and poses, and "not the same person" for every pair (or People would ask "Same person?" about everyone). One of Marcus's faces is left unsorted on purpose: it is the one "Review suggestions" shows. Its real score would be far above the grouping threshold (0.40), so the script writes it a made-up embedding and checks that the app then offers it at 33 to 38%. The script also sets the Library status to "Up to date.", because a second scan would regroup the drawings.
+The app's face models run on the CPU and find every drawn face, but cannot tell the drawings apart (the scan puts them all in one person).
+
+So after the scan the script writes with the app's own `Database` methods: who is who, six names, the expressions and poses, and "not the same person" for every pair (or People would ask "Same person?" about everyone).
+
+One of Marcus's faces is left unsorted on purpose: it is the one "Review suggestions" shows.
+
+Its real score would be far above the grouping threshold (0.40), so the script writes it a made-up embedding and checks that the app then offers it at 33 to 38%.
+
+The script also sets the Library status to "Up to date.", because a second scan would regroup the drawings.
 
 Traps:
 - The face finder misses very large faces: keep a drawn head at about 0.27 of the picture's height or less.
@@ -157,11 +182,16 @@ IO -B hidden_desktop.py -- IO -B capture_image_tournament.py --exe "R:\tt-build\
 IO -B hidden_desktop.py -- IO -B capture_image_tournament.py --exe "R:\tt-build\RulZ Image Tournament.exe" --data R:\tt-data-new --images R:\tt-photos --out R:\out-readme\image-tournament --new-look --shots 06-new-look-preview.png,,
 ```
 
-`--pair` swaps one image for itself plus a warmer colour grade, so the first match is a "which edit?" comparison;
-it changes the folder, so give it a copy. The script waits for the first match, captures it (PrintWindow, client
-area), posts `V` for the split view and wheel-zooms both images together. It never presses Keep or an arrow key, so
-no file is moved; `--data` must be a fresh folder (the script refuses one that has a saved tournament). The app runs
-DPI-unaware for that process only, so the images keep their size on a scaled screen.
+`--pair` swaps one image for itself plus a warmer colour grade, so the first match is a "which edit?" comparison; it
+changes the folder, so give it a copy.
+
+The script waits for the first match, captures it (PrintWindow, client area), posts `V` for the split view and
+wheel-zooms both images together.
+
+It never presses Keep or an arrow key, so no file is moved; `--data` must be a fresh folder (the script refuses one that
+has a saved tournament).
+
+The app runs DPI-unaware for that process only, so the images keep their size on a scaled screen.
 
 `hidden_desktop.py` keeps the windows off your screen. `--new-look` starts the app with `ui=new` on
 `make_demo_numbered.py`'s nine pictures and captures the whole window at 1440x900, title bar included
@@ -192,14 +222,20 @@ rem Close the app with CDP Browser.close.
 ```
 
 `--user-data-dir` gives the app a blank profile with the three demo chats and no MCP servers, and the made-up home
-folder keeps it from reading this user's keys and tokens. `re.kitDir` is an empty folder (the default is a path on the
-developer's PC, and its practice tasks would show). Nothing of the PC's hardware shows: the memory meters come from the
-stand-in `nvidia-smi` (first on `PATH`) and from `demo_machine_preload.cjs` (RAM), and the engine version and devices
-in Settings from the stand-in `llama-server` in `enginePath`. No model can be loaded. Without the two backgrounding
-flags the rail can highlight the wrong page. `choose-your-look` needs a new profile folder each run. The plan saves the
-README set (`chat-dark`, `chat-light`, `choose-your-look`, `load-model`, `my-models`) and the gallery pages (Reverse
-Engineering, MCP Tools, Developer, Settings); the gallery's `01-chat` is `chat-dark`, `02-my-models` is `my-models` and
-`03-load-model` is `load-model`.
+folder keeps it from reading this user's keys and tokens.
+
+`re.kitDir` is an empty folder (the default is a path on the developer's PC, and its practice tasks would show).
+
+Nothing of the PC's hardware shows: the memory meters come from the stand-in `nvidia-smi` (first on `PATH`) and from
+`demo_machine_preload.cjs` (RAM), and the engine version and devices in Settings from the stand-in `llama-server` in
+`enginePath`. No model can be loaded.
+
+Without the two backgrounding flags the rail can highlight the wrong page. `choose-your-look` needs a new profile folder
+each run.
+
+The plan saves the README set (`chat-dark`, `chat-light`, `choose-your-look`, `load-model`, `my-models`) and the gallery
+pages (Reverse Engineering, MCP Tools, Developer, Settings); the gallery's `01-chat` is `chat-dark`, `02-my-models` is
+`my-models` and `03-load-model` is `load-model`.
 
 ## coding-agent (Electron)
 
@@ -214,12 +250,15 @@ python -B tools\screenshots\hidden_desktop.py --log R:\ca.log -- node tools\scre
 The script starts the app's own stand-in for RulZ LLM Suite (`tests/helpers/mockRulz.ts`) with scripted replies and
 drives the built app with Playwright: the first-run wizard, a to-do list app built with one approval (`npm install`,
 which installs nothing), **Run my app**, a second task that edits `style.css` (the diff), the light look, and Settings
-with *Let my phone connect* on (the QR code holds a throw-away pairing code for `127.0.0.1`). The QR code also holds
-the computer's name, so the script loads `demo_machine_preload.cjs` into the app, which names it `demo-pc`, and stops
-before the first picture if that did not take. Settings, projects and an empty MCP config go in
-`R:\out\coding-agent\work`, so the real ones are never read. Ports 3000 and 7432 must be free. The third argument names
-the `electron.exe` to use when `npm ci` skipped Electron's download. Set `USERPROFILE`, `APPDATA` and `LOCALAPPDATA` to
-a made-up home folder first.
+with *Let my phone connect* on (the QR code holds a throw-away pairing code for `127.0.0.1`).
+
+The QR code also holds the computer's name, so the script loads `demo_machine_preload.cjs` into the app, which names it
+`demo-pc`, and stops before the first picture if that did not take.
+
+Settings, projects and an empty MCP config go in `R:\out\coding-agent\work`, so the real ones are never read. Ports 3000
+and 7432 must be free. The third argument names the `electron.exe` to use when `npm ci` skipped Electron's download.
+
+Set `USERPROFILE`, `APPDATA` and `LOCALAPPDATA` to a made-up home folder first.
 
 ## training-captioner (PySide6)
 
@@ -233,12 +272,17 @@ set TC="%LOCALAPPDATA%\Programs\RulZ AI Tools\Rulz Training Captioner\.venv\Scri
 
 `RULZ_CAPTIONER_DIR` points the app's settings at `--appdata` (use a fresh folder each run), so
 `settings.json`/`prompts.json` are created there, and the user folders point there too; `--app-dir` makes the Settings
-dialog show an `R:\` llama-server path (an empty placeholder file). Images are added with `MainWindow._add()` (what
-drag-and-drop calls). Three captions are deleted so the grid shows the "missing" state. The demo captions are all
-different, so no card is marked "duplicate". The Settings dialog is captured with PrintWindow and composited over the
-main window at its real position. `--new-look-folder` (12 pictures of its own; the captions of a copy are rewritten, one
-of them into a refusal) adds `06-new-look.png`. The "Choose your look" dialog's bottom margin is trimmed a few pixels
-so the picture stays 528x374. No llama-server is started.
+dialog show an `R:\` llama-server path (an empty placeholder file).
+
+Images are added with `MainWindow._add()` (what drag-and-drop calls). Three captions are deleted so the grid shows the
+"missing" state. The demo captions are all different, so no card is marked "duplicate".
+
+The Settings dialog is captured with PrintWindow and composited over the main window at its real position.
+`--new-look-folder` (12 pictures of its own; the captions of a copy are rewritten, one of them into a refusal) adds
+`06-new-look.png`.
+
+The "Choose your look" dialog's bottom margin is trimmed a few pixels so the picture stays 528x374. No llama-server is
+started.
 
 ## image-preparer (PySide6)
 
@@ -249,17 +293,26 @@ IO -B hidden_desktop.py --log R:\ip.log -- IO -B capture_image_preparer.py --ima
 
 The app runs from `apps\RulZ-Image-Preparer`. `--config` and `--out` must be new, empty or made by this script before.
 The demo pictures are copied into `--config\photos` with blotchy color noise added and saved as low-quality JPEGs, so
-there is something to clean up. The app's QSettings (registry) are swapped for an .ini in `--config`, and
-`LOCALAPPDATA`, `APPDATA`, `USERPROFILE` and `TEMP` point below it. Best quality (AI) mode, the Remove brush and Auto
-crop's Preview aren't used, so no model is loaded (the script stops if PyTorch or onnxruntime got imported). `02` and
-`03` open the `Hillside` picture (`--closeup`). `--shadow` (`Desert`) gets a soft cloud shadow and only light damage,
-and `05-shadow-areas.png` paints over the whole shadow, soft edge included, at Shadow lift 85. `--auto-crop` also
-saves `04-auto-crop.png`: the Auto crop screen over the picture list, showing the first `Alpine Haze` picture
-(`--crop-picture`, which must be one of the selected ones), with the text typed in before Preview is pressed. The
-`--crop-select` pictures (6 of the 12 by default) are selected first, as a user can, so Auto crop takes only those and
-they all fit in its thumbnail strip without scrolling. The script stops if any in the strip overlap or are cut off. The screen is opened the way the Auto crop button opens it, but without the
-PyTorch and SAM setup check and the model warm-up. Its `Keep near-duplicates` box only shows after a real search with
-"Each match separately", so it is not in the picture.
+there is something to clean up.
+
+The app's QSettings (registry) are swapped for an .ini in `--config`, and `LOCALAPPDATA`, `APPDATA`, `USERPROFILE` and
+`TEMP` point below it.
+
+Best quality (AI) mode, the Remove brush and Auto crop's Preview aren't used, so no model is loaded (the script stops if
+PyTorch or onnxruntime got imported). `02` and `03` open the `Hillside` picture (`--closeup`).
+
+`--shadow` (`Desert`) gets a soft cloud shadow and only light damage, and `05-shadow-areas.png` paints over the whole
+shadow, soft edge included, at Shadow lift 85.
+
+`--auto-crop` also saves `04-auto-crop.png`: the Auto crop screen over the picture list, showing the first `Alpine Haze`
+picture (`--crop-picture`, which must be one of the selected ones), with the text typed in before Preview is pressed.
+
+The `--crop-select` pictures (6 of the 12 by default) are selected first, as a user can, so Auto crop takes only those
+and they all fit in its thumbnail strip without scrolling. The script stops if any in the strip overlap or are cut off.
+
+The screen is opened the way the Auto crop button opens it, but without the PyTorch and SAM setup check and the model
+warm-up. Its `Keep near-duplicates` box only shows after a real search with "Each match separately", so it is not in the
+picture.
 
 The windows go to a monitor at 100 % display scaling if there is one, because Windows draws title bars at the monitor's
 scaling; without one Qt is scaled with `QT_SCALE_FACTOR` and title bars come out at the display's scaling.
@@ -272,18 +325,28 @@ scaling; without one Qt is scaled with `QT_SCALE_FACTOR` and title bars come out
 
 Any venv with the app's requirements works, and `ffmpeg` and `ffprobe` must be on PATH. That venv has no OpenCV, which
 the Distortion repair window needs: `--cv2-path` adds a site-packages folder that has it (same Python version; the one
-above is only read). `--videos`, `--out` and `--readme` must be new, empty or made by this script before; so must
-`--config`, which is cleared. The harness copies the repo's own `samples\test_pattern_10s.mp4` and
-`samples\skin_cast.mp4` + `skin_reference.png` (a drawn cartoon face) to `--videos`, and makes a video of a drawn
-building facade and one of six scenes. The app's own `SIMPLECUT_SETTINGS_INI` points its preferences at `--config`, so
-defaults are shown and the registry is left alone; `LOCALAPPDATA`, `APPDATA`, `USERPROFILE` and `TEMP` point there too.
+above is only read).
+
+`--videos`, `--out` and `--readme` must be new, empty or made by this script before; so must `--config`, which is
+cleared.
+
+The harness copies the repo's own `samples\test_pattern_10s.mp4` and `samples\skin_cast.mp4` + `skin_reference.png` (a
+drawn cartoon face) to `--videos`, and makes a video of a drawn building facade and one of six scenes.
+
+The app's own `SIMPLECUT_SETTINGS_INI` points its preferences at `--config`, so defaults are shown and the registry is
+left alone; `LOCALAPPDATA`, `APPDATA`, `USERPROFILE` and `TEMP` point there too.
+
 The theme is applied once more before the main window is made, as the app's `main()` does; without that the menu and
-status bar text is smaller until the theme is switched. Modal dialogs are moved to the middle of the main window,
-captured from a timer inside their own event loop and then cancelled; nothing is exported or played. The Export
-dialog's Output line and the colour match window's photo name are set to `R:\Videos\...`, whatever `--videos` is. The
-encoder list is fixed in the app's code, so no made-up GPU is needed. `distortion-repair.png` and
-`05-distortion-repair.png` are the same grab. There is no `export-dialog.png` in the README set. Windows are placed on a
-100 % monitor as for Image Preparer.
+status bar text is smaller until the theme is switched.
+
+Modal dialogs are moved to the middle of the main window, captured from a timer inside their own event loop and then
+cancelled; nothing is exported or played.
+
+The Export dialog's Output line and the colour match window's photo name are set to `R:\Videos\...`, whatever `--videos`
+is. The encoder list is fixed in the app's code, so no made-up GPU is needed. `distortion-repair.png` and
+`05-distortion-repair.png` are the same grab.
+
+There is no `export-dialog.png` in the README set. Windows are placed on a 100 % monitor as for Image Preparer.
 
 ## rulz-trainer (new UI and classic NiceGUI)
 
@@ -314,10 +377,14 @@ with the Chrome channel. Copy the results to apps/RulzTrainer/docs/screenshots. 
 rulz-trainer`, and restore `catalog/rulz-trainer/README.md` if only its line endings changed.
 
 `rulz_trainer_fake_fleet.py` swaps `rulz_fleet.Fleet` for one over `tests/test_vast_fleet.py`'s fake machines (no ssh,
-no vast.ai) with demo run names, then runs `webui.py`. Nothing shown is read from the PC: `rulz_trainer_fake_pc.py`
-makes up its GPUs (an idle RTX 5090 and RTX 3090, as in the mock server), system memory and free disk space for the
-classic UI. The demo server for 09 and 10 gets the same memory and disk, and no nvidia-smi, so its rail has no GPU
-meters. 08 and 11 come from `web/dev/mock-server.mjs`, which has its own made-up readings; a copy of it is run with the
+no vast.ai) with demo run names, then runs `webui.py`.
+
+Nothing shown is read from the PC: `rulz_trainer_fake_pc.py` makes up its GPUs (an idle RTX 5090 and RTX 3090, as in the
+mock server), system memory and free disk space for the classic UI.
+
+The demo server for 09 and 10 gets the same memory and disk, and no nvidia-smi, so its rail has no GPU meters.
+
+08 and 11 come from `web/dev/mock-server.mjs`, which has its own made-up readings; a copy of it is run with the
 fixture's personal names replaced by `demo`.
 
 Use Chrome, not Edge, for the headless browser: a new Edge profile signs itself in to the Windows account and starts
@@ -368,11 +435,14 @@ match, the rest don't). So the checklist, confidence figures and reasons in the 
 
 `capture_hf_manager.py` runs the app from the suite checkout on a made-up account: who the token belongs to, the
 namespace listing, repo summaries, branches, history and file listings are replaced with "demo-user" (organization
-"demo-lab") and its repos, so nothing reaches huggingface.co. The vast.ai page gets a made-up attached instance
-(`203.0.113.24`, an address range reserved for documentation) with demo folders and transfers; no ssh is run and
-nothing reaches vast.ai. Settings go to the workspace with a fake token, and `HF_TOKEN` and the hf CLI login are
-hidden, so no real token or account is read. Any venv with the app's requirements works (`nicegui`,
-`huggingface_hub`), for example the launcher's install:
+"demo-lab") and its repos, so nothing reaches huggingface.co.
+
+The vast.ai page gets a made-up attached instance (`203.0.113.24`, an address range reserved for documentation) with
+demo folders and transfers; no ssh is run and nothing reaches vast.ai.
+
+Settings go to the workspace with a fake token, and `HF_TOKEN` and the hf CLI login are hidden, so no real token or
+account is read. Any venv with the app's requirements works (`nicegui`, `huggingface_hub`), for example the launcher's
+install:
 
 ```bat
 start "" VENV\python.exe -B capture_hf_manager.py --app "<suite>\apps\RulZ-Huggingface-Manager" --data R:\hf-data --port 8799 --choose-look
@@ -400,20 +470,30 @@ IO -B hidden_desktop.py -- powershell -ExecutionPolicy Bypass -File "<suite>\too
 IO -B -c "from PIL import Image; [Image.open(rf'R:\grid-out-readme\{n}.png').convert('RGB').save(rf'..\..\apps\RulZ-Image-Grid\docs\screenshots\{n}.jpg', quality=90, optimize=True, progressive=True) for n in ('01-dark', '02-light', '03-export-dark', '04-choose-your-look', '05-new-look-preview')]"
 ```
 
-The app keeps `settings.ini` in `%APPDATA%\RulZ Image Grid`; since 1.2.0 it uses
-`<RULZ_IMAGEGRID_DATA>\RulZ Image Grid` instead when that variable is set. The script sets it to `-Data`, which
-must be a new folder. It copies `build.ps1`, `src\` and `assets\` to `-Build` (also a new folder) and builds them
-there, so no `bin\` folder appears in the repo. Then it compiles `capture_image_grid.cs` against the built
-`RulZ Image Grid.exe` with the same Roslyn csc and runs it. The harness opens the main window off screen with a
-fresh `Settings` object and never activates a window. It adds the pictures with the app's own `AddFiles` (what a
-drop calls), in the order they were drawn, then types 4 columns and the row and column labels into the side panel.
-It captures the dark look, the Export window over the main window, the light look (switched with the toolbar
-checkbox) and the "Choose your look" dialog. Windows are captured one at a time: PrintWindow for
-the title bar (drawn inactive, because no window is activated) and `RenderTargetBitmap` for the content, because
-PrintWindow gets no WPF content on a hidden desktop. The Export window is placed over the main window at its
-real position, with a drawn shadow. The harness process is DPI-unaware and scales the DWM frame
-bounds back to 96 DPI, so the images are 1600x1000 on a scaled screen. Nothing is saved or exported. `-Readme` writes the README set as PNGs, and the last command saves
-them as the README's JPEGs. The gallery's `03-export` is the README's `03-export-dark`.
+The app keeps `settings.ini` in `%APPDATA%\RulZ Image Grid`; since 1.2.0 it uses `<RULZ_IMAGEGRID_DATA>\RulZ Image Grid`
+instead when that variable is set. The script sets it to `-Data`, which must be a new folder.
+
+It copies `build.ps1`, `src\` and `assets\` to `-Build` (also a new folder) and builds them there, so no `bin\` folder
+appears in the repo. Then it compiles `capture_image_grid.cs` against the built `RulZ Image Grid.exe` with the same
+Roslyn csc and runs it.
+
+The harness opens the main window off screen with a fresh `Settings` object and never activates a window.
+
+It adds the pictures with the app's own `AddFiles` (what a drop calls), in the order they were drawn, then types 4
+columns and the row and column labels into the side panel.
+
+It captures the dark look, the Export window over the main window, the light look (switched with the toolbar checkbox)
+and the "Choose your look" dialog.
+
+Windows are captured one at a time: PrintWindow for the title bar (drawn inactive, because no window is activated) and
+`RenderTargetBitmap` for the content, because PrintWindow gets no WPF content on a hidden desktop.
+
+The Export window is placed over the main window at its real position, with a drawn shadow. The harness process is
+DPI-unaware and scales the DWM frame bounds back to 96 DPI, so the images are 1600x1000 on a scaled screen.
+
+Nothing is saved or exported. `-Readme` writes the README set as PNGs, and the last command saves them as the README's
+JPEGs. The gallery's `03-export` is the README's `03-export-dark`.
+
 With `-Photos` it then switches to the new look, dark, with the nine numbered pictures in three columns, and saves
 `05-new-look-preview.png` (1440x900).
 
@@ -447,7 +527,13 @@ The script needs a Python with numpy, soundfile, PyYAML, torch and Playwright, w
 
 It makes all the demo content: eight short songs synthesized with numpy, with invented captions, lyrics, a few `.json` files and a rights file, and a finished 1200-step run `neon-lofi` (config, status with a random loss curve and the trainer's own learning-rate schedule, sample WAVs, placeholder checkpoints and exports, `train.log`). The Wizard and Train pictures show the wizard's own recipe for eight songs (800 steps), not the finished run's 1200.
 
-The app can rent vast.ai machines, so it gets a made-up home folder, empty vast.ai state and machine list, a stand-in `vastai` that only fails, no token or key variables, and a dead proxy (port 7895). The Rent GPUs and Fleet tabs are never opened. The Wizard's GPU line is made up (RTX 5090, 32 GB): a small launcher in `--work` replaces the app's GPU detection. The launcher also writes `--work\audit.log` (files opened in the real home folder and in the demo folder, outside connections, programs started), and the script fails if the app reached outside. Before each picture it stops if the page shows the user or computer name, a `Users` or `AppData` path, the folder behind the drive letter, or an error message.
+The app can rent vast.ai machines, so it gets a made-up home folder, empty vast.ai state and machine list, a stand-in `vastai` that only fails, no token or key variables, and a dead proxy (port 7895). The Rent GPUs and Fleet tabs are never opened.
+
+The Wizard's GPU line is made up (RTX 5090, 32 GB): a small launcher in `--work` replaces the app's GPU detection.
+
+The launcher also writes `--work\audit.log` (files opened in the real home folder and in the demo folder, outside connections, programs started), and the script fails if the app reached outside.
+
+Before each picture it stops if the page shows the user or computer name, a `Users` or `AppData` path, the folder behind the drive letter, or an error message.
 
 It writes `01-monitor.png` (progress, loss chart and sample players, scrolled past the Run queue and "When all work is done" cards, so the page header is not in it), `02-dataset.png` (first song opened), `03-wizard.png` (the four steps and Create run), `04-train.png` (the Train page after Create run) and `05-monitor-light.png` (as 01). The run name on the Train page reads `neon-lofi-2`, because the demo run holds `neon-lofi`. The README set in `apps/rulz-music-trainer/docs/screenshots/` and the gallery in `catalog/music-trainer/screenshots/` are the same five files.
 
@@ -460,7 +546,15 @@ python -B tools\screenshots\hidden_desktop.py --log R:\llm-trainer.log -- python
 
 The script itself needs only Playwright, PyYAML and Chrome (headless, 1600 wide at scale 1). `--webui-python` names the Python with nicegui, torch and PyYAML; the default is the app's `.venv`, which a checkout may not have. `--work` is a new folder, or one an earlier run made. Its path shows in the pictures, so keep `R:\llm-trainer`. Ports `--port` and 7895 must be free. `--work` must be on NTFS (for the sparse file).
 
-It makes all the demo content: a finished run `demo-qwen3-8b-chat` (one epoch, 75 steps) with complete placeholder checkpoints and an export, a shorter stopped run, the results of a data check, a fit estimate and a fit check, and one sparse stand-in file in the GGUF base cache. The data check's report is not typed in: 214 made-up row lengths go through the app's own `SourceReport`, `assemble`, `step_plan` and `step_shape` (stdlib only), and the run's log uses the same step plan. The row lengths are scaled until one epoch takes 75 steps. The fit estimate comes from the app's own `fitplan.estimate`, for Qwen3-8B's shape and the made-up card; only the measured fit is typed in. The app gets a made-up home folder and a dead proxy, and its GPU detection is replaced by one made-up card (RTX 5060 Ti, 16 GB, the card the fit estimate was calibrated on). No training, data check or fit check is started. `--work\audit.log` and the page checks are the same as for Music Trainer.
+It makes all the demo content: a finished run `demo-qwen3-8b-chat` (one epoch, 75 steps) with complete placeholder checkpoints and an export, a shorter stopped run, the results of a data check, a fit estimate and a fit check, and one sparse stand-in file in the GGUF base cache.
+
+The data check's report is not typed in: 214 made-up row lengths go through the app's own `SourceReport`, `assemble`, `step_plan` and `step_shape` (stdlib only), and the run's log uses the same step plan. The row lengths are scaled until one epoch takes 75 steps.
+
+The fit estimate comes from the app's own `fitplan.estimate`, for Qwen3-8B's shape and the made-up card; only the measured fit is typed in.
+
+The app gets a made-up home folder and a dead proxy, and its GPU detection is replaced by one made-up card (RTX 5060 Ti, 16 GB, the card the fit estimate was calibrated on). No training, data check or fit check is started.
+
+`--work\audit.log` and the page checks are the same as for Music Trainer.
 
 Traps: `os.truncate` writes zeros, so it fills a sparse file on disk (use `make_sparse` from `make_demo_gguf.py`). A checkpoint counts as complete only with all five of its files. Icon names are text in the page, so the page check hides icons before it reads. The learning rate is a copy of the trainer's cosine formula (`rulzllm.train` imports torch): check it when the schedule changes. A fit check gives advice only when a run does not fit.
 
@@ -475,11 +569,13 @@ python -B tools/screenshots/capture_workflow_to_bucket.py --root R:\web\wf
 ```
 
 It gives the app a fresh user profile, Hugging Face home and cache under `--root`, a fake ComfyUI folder with sparse
-model files, a made-up workflow and a made-up login (`demo-user`), and runs it in-process on port 7891. The model
-sources are real public Hub search results (read-only, no token), so which repositories are picked can change; the VAE
-is set to Upload from local. Nothing is written to Hugging Face. It writes the model table, the custom node packs
-(`02-models-and-packs.png` starts at the "3. Models" card) and the dry-run plan to
-`catalog/workflow-to-bucket/screenshots/` (`--out` for another folder).
+model files, a made-up workflow and a made-up login (`demo-user`), and runs it in-process on port 7891.
+
+The model sources are real public Hub search results (read-only, no token), so which repositories are picked can change;
+the VAE is set to Upload from local. Nothing is written to Hugging Face.
+
+It writes the model table, the custom node packs (`02-models-and-packs.png` starts at the "3. Models" card) and the
+dry-run plan to `catalog/workflow-to-bucket/screenshots/` (`--out` for another folder).
 
 ## model-library (NiceGUI)
 
@@ -487,11 +583,14 @@ is set to Upload from local. Nothing is written to Hugging Face. It writes the m
 python -B capture_model_library.py --work R:\model-library --out R:\out\model-library --readme R:\out-readme\model-library
 ```
 
-The script needs Python with Playwright (the `chrome` channel, headless). The web app is started from this checkout
-with the launcher's Model Library venv (`--server-python` changes it) on port 8821. `--work` must be a new folder. It
-gets a ComfyUI models folder, a Trainer output folder with one run record and an LLM folder, all small files with real
-safetensors or GGUF headers that can't be loaded. Settings, the holding folder and the user folders are inside it, and
-`RULZ_ML_TEST_ROOT` makes the app refuse anything outside and never start WSL. The free space shown is made up.
+The script needs Python with Playwright (the `chrome` channel, headless). The web app is started from this checkout with
+the launcher's Model Library venv (`--server-python` changes it) on port 8821. `--work` must be a new folder.
+
+It gets a ComfyUI models folder, a Trainer output folder with one run record and an LLM folder, all small files with
+real safetensors or GGUF headers that can't be loaded.
+
+Settings, the holding folder and the user folders are inside it, and `RULZ_ML_TEST_ROOT` makes the app refuse anything
+outside and never start WSL. The free space shown is made up.
 
 So that the table's columns are whole, the folders have short labels (ComfyUI, Trainer, LLM Suite), `01`-`06` are taken
 as at a browser zoom of 95 % (1280x800 pictures) and `07-new-look` (1270x800) with the new look's page size at 75 %.
@@ -507,11 +606,14 @@ python -B tools/screenshots/capture_quantization_optimizer.py --root R:\web-fix
 ```
 
 It serves a copy of the app under `--root` on port 8871 (never the app's own 8765), with a fresh data folder and user
-profile, empty keys and a fake ComfyUI folder. The jobs are stand-ins that print the log lines of a real run: nothing
-is loaded, rented or downloaded. The graphics card names are real. `01-jobs.png` and `03-jobs-light.png` show the same
-selected job, in the dark and the light theme. It writes the four pictures to
-`catalog/quantization-optimizer/screenshots/` and the app's `docs/screenshots/`; then run `python tools/sync_catalog.py
-quantization-optimizer`, and restore the catalog `README.md` if only its line endings changed.
+profile, empty keys and a fake ComfyUI folder.
+
+The jobs are stand-ins that print the log lines of a real run: nothing is loaded, rented or downloaded. The graphics
+card names are real. `01-jobs.png` and `03-jobs-light.png` show the same selected job, in the dark and the light theme.
+
+It writes the four pictures to `catalog/quantization-optimizer/screenshots/` and the app's `docs/screenshots/`; then run
+`python tools/sync_catalog.py quantization-optimizer`, and restore the catalog `README.md` if only its line endings
+changed.
 
 ## trainer-optimizer (NiceGUI)
 
@@ -549,11 +651,16 @@ node tools\screenshots\capture_file_manager.mjs R:\fm-work R:\final\file-manager
 
 It saves `01-details`, `02-icons`, `03-search` and `04-light` (1440x900). The app's own main process and preload do not
 run: `file-manager-main.cjs` opens the built page without a preload, so the page uses its own stand-in for
-`window.files` (`src/renderer/src/fake.ts`). Everything is made up (`C:\Users\Demo`, the drives and their free space, the
-files) and no real file can be listed, copied or deleted. The dates count back from today. The script changes two things
-in the stand-in from outside: the thumbnails in Pictures are drawn by `make_demo_images.py`, and the search no longer
-reports an unreadable folder. It opens the window through `hidden_desktop.py` (`SHOTS_DESKTOP` names the desktop), uses
-port 9351 and closes the app at the end.
+`window.files` (`src/renderer/src/fake.ts`).
+
+Everything is made up (`C:\Users\Demo`, the drives and their free space, the files) and no real file can be listed,
+copied or deleted. The dates count back from today.
+
+The script changes two things in the stand-in from outside: the thumbnails in Pictures are drawn by
+`make_demo_images.py`, and the search no longer reports an unreadable folder.
+
+It opens the window through `hidden_desktop.py` (`SHOTS_DESKTOP` names the desktop), uses port 9351 and closes the app
+at the end.
 
 ## rulz-studio (Electron)
 
@@ -569,11 +676,14 @@ node tools\screenshots\capture_render.mjs R:\render-work R:\final\rulz-studio
 
 It saves `01-detail-dark`, `02-create-dark` and `03-gallery-dark` (1344x841). The app's main process does not run:
 `render-main.cjs` opens the built page without a preload, so the page uses its own stand-in for `window.studio`
-(`src/renderer/src/dev/fakeStudio.ts`). No library, settings file or ComfyUI server is opened. The script fills the
-stand-in from outside: six drawn pictures (`render_demo_pictures.py`: a travel poster and five scenes), their prompts
-and settings, an Ideogram 4.6 recipe, two made-up idle cards and no jobs. It opens the window through
-`hidden_desktop.py` (`SHOTS_DESKTOP` names the desktop) and uses port 9352. If the stand-in's shape changes
-(`fake.state`, `library.mediaUrl`), the script stops with a message instead of saving a picture.
+(`src/renderer/src/dev/fakeStudio.ts`). No library, settings file or ComfyUI server is opened.
+
+The script fills the stand-in from outside: six drawn pictures (`render_demo_pictures.py`: a travel poster and five
+scenes), their prompts and settings, an Ideogram 4.6 recipe, two made-up idle cards and no jobs.
+
+It opens the window through `hidden_desktop.py` (`SHOTS_DESKTOP` names the desktop) and uses port 9352. If the
+stand-in's shape changes (`fake.state`, `library.mediaUrl`), the script stops with a message instead of saving a
+picture.
 
 ## pose-match (PySide6)
 
@@ -589,11 +699,16 @@ to `apps/RulZ-Pose-and-Body-Match/docs/images/` and `catalog/pose-match/screensh
 `rulz-demo-folder.txt`, and deletes and redraws only the PNG files in it.
 
 The app runs from `apps/RulZ-Pose-and-Body-Match` with its real windows and real scoring, but **no pose model runs**.
-The window is told it uses the NLF engine, so it shows that engine's label; behind it a stand-in answers with the
-joints each demo picture was drawn from. The graphics card (RTX 5090) is made up, and the library pictures are
-figures the script draws. For the main window and the new look, the script analyses the library, closes the window
-and opens it again, so that no run summary with times shows. The default engine runner, `subprocess.Popen` and
-network connections stop the script. Nothing is copied to the clipboard.
+
+The window is told it uses the NLF engine, so it shows that engine's label; behind it a stand-in answers with the joints
+each demo picture was drawn from.
+
+The graphics card (RTX 5090) is made up, and the library pictures are figures the script draws. For the main window and
+the new look, the script analyses the library, closes the window and opens it again, so that no run summary with times
+shows.
+
+The default engine runner, `subprocess.Popen` and network connections stop the script. Nothing is copied to the
+clipboard.
 
 The script runs itself twice: at 100 % for the whole windows and at 200 % for the close-ups (search options, similar
 poses, shortlist, batch).
@@ -620,12 +735,14 @@ the same as the README's) below `R:\out\merger`, under their paths in the reposi
 picture `11`. `--only` goes through all the pages too and only saves fewer pictures. `python` needs Pillow and numpy.
 Ports 9341 (or `--port`) and 8389 must be free.
 
-The script starts `make_demo_merger.py` first. That script fills `R:\merger\demo` with the app's own folder
-(settings, history, sweeps, a verification, a measurement report), models and LoRAs that are only a header (sparse
-files: 11.5 GiB on the page, a few KB on the disk, so the drive must be NTFS), drawn sample pictures and a stand-in
-ComfyUI: a small web server with an empty Python environment. The app then runs on a desktop of its own, and the script
-presses its buttons over the DevTools port. Forms are filled with **Reopen** on the History page, and the stand-in
-ComfyUI is started with the app's own **Start server** button.
+The script starts `make_demo_merger.py` first.
+
+That script fills `R:\merger\demo` with the app's own folder (settings, history, sweeps, a verification, a measurement
+report), models and LoRAs that are only a header (sparse files: 11.5 GiB on the page, a few KB on the disk, so the drive
+must be NTFS), drawn sample pictures and a stand-in ComfyUI: a small web server with an empty Python environment.
+
+The app then runs on a desktop of its own, and the script presses its buttons over the DevTools port. Forms are filled
+with **Reopen** on the History page, and the stand-in ComfyUI is started with the app's own **Start server** button.
 
 No model, engine or real ComfyUI runs. The script writes a `preload.cjs` that is loaded before the app's code. It:
 
@@ -640,10 +757,13 @@ No model, engine or real ComfyUI runs. The script writes a `preload.cjs` that is
   does not find them there.
 
 The report in `08` is the FLUX.2 Klein 9B one from the app's tests, without the folder and the card it was measured on.
+
 That report is older than w6a8 and has no time for a whole step, so `make_demo_merger.py` makes both up: the w6a8 sizes
-follow the engine's `formats.py`, the w6a8 error lies between int8 and nvfp4, its time is about 9% above int8, and the step
-time is the sum of the layer times plus 17%. When the tests get a report with w6a8, use that one and remove this part. The
-error budget of 0.2 gives a mix with 8, 6 and 4 cells; the script waits for a 6.
+follow the engine's `formats.py`, the w6a8 error lies between int8 and nvfp4, its time is about 9% above int8, and the
+step time is the sum of the layer times plus 17%.
+
+When the tests get a report with w6a8, use that one and remove this part. The error budget of 0.2 gives a mix with 8, 6
+and 4 cells; the script waits for a 6.
 
 The numbers in `14` are those of the README's example under **Verifying**: change both together. `10` and `13` show the
 same two picked cells side by side, once dark and once light. All merge models are bf16, so the check in `04` has no warning.

@@ -530,7 +530,7 @@ model.
 - A caption cut off by *Max new tokens* is still saved, with a warning in the log, and shows up under
   **Needs review**.
 - The caption check uses no model: it reads the text only, so it is quick even on 20,000 captions, and it can
-  be wrong. When a flagged caption is fine, select it and use **Edit ▸ Mark Selected as Checked**; the mark
+  be wrong. When a flagged caption is fine, select it and use **Edit ▸ Mark as checked**; the mark
   stays away until the caption changes or the app closes.
 - Images you remove (or clear) during a run are skipped instead of captioned for nothing.
 - When a captioning job that ran a minute or more ends (not one you stopped), the RulZ AI Tools Suite launcher shows a notification.

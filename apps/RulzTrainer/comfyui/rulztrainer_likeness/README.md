@@ -49,20 +49,24 @@ Load `workflows/RulzTrainer Likeness Scoring.json` for a ready-made workflow.
   (ArcFace R100, about 360 MB, downloaded once). The two score on different scales: with a run's scale loaded, pick
   the run's own model. A run of the other model (or of another `body_score`) keeps the references' own face (or
   body) scale; runs from before 3.19.0 count as `buffalo_l`.
-- `gold_face` (`adaface`): the trainer's held-out gold face (`face_gold`). AdaFace ViT-Base (the trainer's default
-  since 3.14.0) or FaceNet (VGGFace2, the one before), which nothing trains on, scores the same detected face against its own embeddings of the references. A run that trains against ArcFace
-  (the reward stage, the identity loss on its arcface backend, identity alignment) can raise the ArcFace face score
-  without raising the likeness; the gold face shows when that happens. `off` skips it. With a run's scale
-  loaded, pick the run's own gold scorer: a run's FaceNet scale is not used for AdaFace scores (or the reverse).
+- `gold_face` (`adaface`): the trainer's held-out gold face (`face_gold`). AdaFace ViT-Base (the trainer's default since
+  3.14.0) or FaceNet (VGGFace2, the one before), which nothing trains on, scores the same detected face against its own
+  embeddings of the references.
+  - A run that trains against ArcFace (the reward stage, the identity loss on its arcface backend, identity alignment)
+    can raise the ArcFace face score without raising the likeness; the gold face shows when that happens. `off` skips
+    it.
+  - With a run's scale loaded, pick the run's own gold scorer: a run's FaceNet scale is not used for AdaFace scores (or
+    the reverse).
 
 **RulZ AI Trainer Likeness Score**: scores the images and averages them.
 - `images` and/or `image_paths`: one image, a batch, files or folders.
 - `face_weight` / `body_weight`: 0.7 / 0.3 as in the trainer.
-- `normalize` (on): the trainer's scale. 0 = what a stranger scores. The references' own level (a typical
-  reference's best match among the others, measured from 2 or more references) is stretched 1.35x above the stranger
-  and the scale curved by 1.5, so the references' level reads about 64 and a score still has room to grow past it;
-  capped at 100. The body's 100 also sits at least halfway from the stranger to a perfect match. The gold face has
-  its own scale, shaped like the face's. The 0 is a default stranger score unless:
+- `normalize` (on): the trainer's scale. 0 = what a stranger scores.
+  - The references' own level (a typical reference's best match among the others, measured from 2 or more references) is
+    stretched 1.35x above the stranger and the scale curved by 1.5, so the references' level reads about 64 and a score
+    still has room to grow past it; capped at 100.
+  - The body's 100 also sits at least halfway from the stranger to a perfect match. The gold face has its own scale,
+    shaped like the face's. The 0 is a default stranger score unless:
   - `baseline_paths` / `baseline_images`: images from the base model without the LoRA. Their mean score is the 0,
     as the trainer's step-0 probe sets it.
   - `trainer_run`: a RulZ AI Trainer job folder. Its `likeness.jsonl` gives the exact scale that run used.

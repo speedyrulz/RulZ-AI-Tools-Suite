@@ -349,10 +349,13 @@ doing so when you resume them. In a config of your own, set `data.detect: all`.
 
 ### The same rows in several exports
 
-A new export of LLM Suite holds the old chats again, and a duplicated chat gives the same rows twice. **Check data** says how
-many rows are exact copies of another one, how many samples come out the same, and which chats went on after an earlier
-export. A copy has the same messages and tools, or the same document text. Its title, rating, file and line do not count.
-Two switches on the Data page act on this. Both are off, so nothing changes unless you turn them on:
+A new export of LLM Suite holds the old chats again, and a duplicated chat gives the same rows twice.
+
+**Check data** says how many rows are exact copies of another one, how many samples come out the same, and which chats
+went on after an earlier export. A copy has the same messages and tools, or the same document text.
+
+Its title, rating, file and line do not count. Two switches on the Data page act on this. Both are off, so nothing
+changes unless you turn them on:
 
 - **Leave out exact copies** uses only the first of them. A row that brings a new task ID stays, and so does a row that only has
   the same ID as another one but other content. Rows left out are counted under **Refused**.
@@ -1144,10 +1147,11 @@ never touches the adapter the trainer wrote to `<run folder>/export`.
   with automatic token balancing for speed, and Split model for larger models such as Qwen3-14B int8 at 16k. Adds a
   per-card Fit planner and fit check, a per-card Monitor table with balance line, resume across GPU modes, and Linux
   `install.sh` building `llama-perplexity` for the GGUF logits check.
-- **0.1.0 (2026-12-03): first release.** The WebUI with five pages (Data, Train, Monitor, Export, Settings); LoRA on one
-  16 GB card for Qwen3, Gemma 4, Granite 4.1 and Qwen3.6 with an int8, 4 bit or bf16 base; RE, chat, writing and text
-  data with a data check; the Fit planner (estimate and a real check on the GPU); held-out loss, checkpoints, exact
-  resume and Stop; PEFT and GGUF export with the logits check against llama.cpp; a dataset cache; `model.revision` pin;
-  the launcher entry. Qwen3-8B is tested on real weights on a rented Linux card; Windows GPU training is not verified.
+- **0.1.0 (2026-12-03): first release.**
+  - The WebUI with five pages (Data, Train, Monitor, Export, Settings); LoRA on one 16 GB card for Qwen3, Gemma 4,
+    Granite 4.1 and Qwen3.6 with an int8, 4 bit or bf16 base; RE, chat, writing and text data with a data check; the Fit
+    planner (estimate and a real check on the GPU); held-out loss, checkpoints, exact resume and Stop; PEFT and GGUF
+    export with the logits check against llama.cpp; a dataset cache; `model.revision` pin; the launcher entry.
+  - Qwen3-8B is tested on real weights on a rented Linux card; Windows GPU training is not verified.
 
 </details>

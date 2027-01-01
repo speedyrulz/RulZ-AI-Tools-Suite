@@ -572,6 +572,9 @@ video only: the next one gets your length back).
 
 While fixed length is on:
 
+<details>
+<summary>What changes: the two views, the timeline box, keys and export</summary>
+
 - The video area shows **two views**. The left one is the normal view: the frame
   at the playhead, with playback, stepping and the crop box as usual. The right
   one shows the **last frame of the clip**, so you see where it ends without
@@ -600,6 +603,8 @@ While fixed length is on:
   land on keyframes (and no crop, flip, colour match or distortion repair is
   active); otherwise NVENC. A video model adds a condition (below).
 - Crop works at the same time.
+
+</details>
 
 | Move clip | Button | Key |
 | --- | --- | --- |
