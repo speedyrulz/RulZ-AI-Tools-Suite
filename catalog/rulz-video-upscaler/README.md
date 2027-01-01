@@ -205,13 +205,16 @@ it, forwards and backwards to the ends of the shot. You can drag the box where i
 - It was tried with films put together from two real faces and with one shot of a real film with three people. Faces turned fully away were not
   tried. Look through the shot before you start.
 
-**What a real render showed** (one shot of 3 seconds, 854 pixels wide, to 2240 x 960 on an RTX 4070 Ti SUPER; a large face that moves fast):
+**What real renders showed** (three shots of 3 seconds, 854 pixels wide, to 2240 x 960 on an RTX 4070 Ti SUPER):
 
-- The box stayed on the face, and its edge could not be seen.
-- With [Stay true to the clip](#stay-true-to-the-clip) on, the face stayed as steady as in the clip, but the box added almost
-  nothing to a face this large. Small faces were not rendered.
-- With it off, the face came out clearer than without a box where it moved fastest, but over the whole shot no closer to the real one. In those
-  fast frames the person behind came out smeared. Leave it on when the face moves fast and others are close.
+- **Small faces gained from it.** Three faces, about 40 pixels high in the clip, came out a little clearer around the eyes, the mouth and the skin
+  than without a box, and stayed the same people. The gain is modest: the real Full HD film still looked better.
+- The rest is about a large face that moves fast:
+  - The box stayed on the face, and its edge could not be seen.
+  - With [Stay true to the clip](#stay-true-to-the-clip) on, the face stayed as steady as in the clip, but the box added almost
+    nothing to a face this large.
+  - With it off, the face came out clearer than without a box where it moved fastest, but over the whole shot no closer to the real one. In those
+    fast frames the person behind came out smeared. Leave it on when the face moves fast and others are close.
 
 ### Remembered people and things
 
