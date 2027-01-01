@@ -8,7 +8,8 @@ Everything the engine or WanGP prints goes to the error output, which the app ke
          [--wangp <folder> --config <folder> --models <folder> --loras <folder> [--shared-models <folder>]... [--shared-loras <folder>]]
 ```
 
-- `--work`: where kept parts, cut shots, small pictures and previews go. Made when missing.
+- `--work`: where kept parts, cut shots, small pictures and previews go. Made when missing. Its folder `wangp` is for a running render only and is
+  emptied at every start.
 - `--wangp`: WanGP's folder. Without it the engine can look at videos but not render.
 - `--config`: the app's own folder for `wgp_config.json`. The engine writes that file.
 - `--models`: where model files are looked for first and where missing ones are downloaded to. `--loras`: the same for LoRAs.

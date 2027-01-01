@@ -4,7 +4,7 @@ import { promises as fs } from 'node:fs'
 import { join, posix, win32 } from 'node:path'
 import type { Check, EngineState, MissingModel, Mode } from '@shared/types'
 import { fileProblem, sentence, UserError } from '../errors'
-import { freeBytes, isFile, isFolder, isRecord } from '../files'
+import { freeBytes, isFile, isFolder, isRecord, removeAll } from '../files'
 import type { SettingsStore } from '../settings'
 import type { AppStore } from '../store'
 import { MODELS_TEXT, preflight, PROGRAM_BYTES, type Facts } from '../wangp/checks'
@@ -430,6 +430,13 @@ export class EngineControl {
     await this.ask('clear', {}, 10 * 60_000)
     // A file that is being shown can stay.
     await this.measureParts()
+  }
+
+  /** Empties the folder for what a render needs only while it runs, such as the photos it works with: one that was ended hard
+   *  leaves them there. The engine does the same when it starts. */
+  async clearLeftovers(): Promise<void> {
+    const folder = join(this.d.settings.get().engineDir, 'work', 'wangp')
+    for (const name of await fs.readdir(folder).catch(() => [] as string[])) await removeAll(join(folder, name))
   }
 
   // ---------- The end ----------

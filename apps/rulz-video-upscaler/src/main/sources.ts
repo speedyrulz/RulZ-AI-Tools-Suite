@@ -3,6 +3,7 @@
 import { promises as fs } from 'node:fs'
 import { basename, extname } from 'node:path'
 import { cleanCuts, clockOf, retime } from '@shared/geometry'
+import { withoutPhoto } from '@shared/photos'
 import type { OpenSource, Photo, Project, SkinShot, SourceInfo } from '@shared/types'
 import type { EngineControl } from './engine/control'
 import { EngineEnded, fileProblem, UserError } from './errors'
@@ -195,6 +196,18 @@ export class Sources {
     this.opens++
     this.leave()
     this.d.store.update({ source: null, opening: null })
+  }
+
+  /** A photo is being deleted, so the open project goes on without it. */
+  dropPhoto(id: string): void {
+    const project = this.now && withoutPhoto(this.now.project, id)
+    if (project && project !== this.now?.project) this.set({ project, revision: ++this.revision })
+  }
+
+  /** Closes the source, and what the window still sends about any is not taken any more. */
+  forgetAll(): void {
+    this.close()
+    this.known.clear()
   }
 
   /** Takes over what the person changed in the window. */

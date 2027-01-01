@@ -7,6 +7,7 @@ import type { DialogState, State, Store } from '../store'
 import { copyText } from '../ui/copy'
 import { Dialog } from '../ui/modal'
 import { Segments, Status } from '../ui/parts'
+import { ForgetAllDialog, ForgetDialog, KnownList, RememberDialog } from './People'
 
 export function LinkButton(props: { store: Store; link: LinkId; children: string }): React.JSX.Element {
   return (
@@ -138,6 +139,7 @@ function SettingsDialog(props: { store: Store; s: State }): React.JSX.Element {
       </section>
       <section className="vu-set"><FolderRow store={store} label="Folder for results" hint="Finished videos and pictures are saved here. Nothing is ever overwritten." path={settings.outputDir} kind="output" /></section>
       <section className="vu-set"><FolderRow store={store} label="More models" hint="If another program already has the LTX models, choose its models folder. The app only reads there and downloads less." path={settings.extraModels} kind="models" clear="models" /></section>
+      <KnownList store={store} known={s.app.known} />
       <section className="vu-set">
         <h3 className="vu-field__label">About</h3>
         <p className="vu-p">RulZ Video Upscaler {version}, a free part of RulZ AI Tools. MIT License.</p>
@@ -233,7 +235,17 @@ export function Dialogs(props: { store: Store; s: State }): React.JSX.Element | 
     case 'h3':
       return <H3Dialog store={store} busy={d.busy} />
     case 'settings':
-      return <SettingsDialog store={store} s={s} />
+    case 'forget':
+    case 'forget-all':
+      return (
+        <>
+          <SettingsDialog store={store} s={s} />
+          {d.kind === 'forget' && <ForgetDialog store={store} s={s} id={d.id} />}
+          {d.kind === 'forget-all' && <ForgetAllDialog store={store} s={s} />}
+        </>
+      )
+    case 'remember':
+      return <RememberDialog store={store} known={s.app.known} given={d.given} />
     case 'log':
       return <LogDialog store={store} dialog={d} />
     case 'remove':

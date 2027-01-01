@@ -36,6 +36,18 @@ export interface Photo {
   url: string
 }
 
+/** Someone or something the person wants to use in other videos too. Using it makes a copy, so a project never points here. */
+export interface Known {
+  id: string
+  kind: 'person' | 'thing'
+  name: string
+  text: string
+  photo: Photo | null
+  added: number
+}
+
+export const MAX_KNOWN = 200
+
 /** A 16:9 box around one thing. Positions are pixels of the source, frames are frames of the source. */
 export interface Box {
   id: string
@@ -70,6 +82,8 @@ export interface Taomate {
 }
 
 export const MAX_TAOMATE_PHOTOS = 6
+/** Letters for one photo. */
+export const MAX_TAOMATE_TEXT = 300
 export const REPAINT = { min: 0.2, max: 0.9, start: 0.65 } as const
 export const NO_TAOMATE: Taomate = { photos: [], text: '', repaint: REPAINT.start }
 
@@ -339,6 +353,8 @@ export interface AppState {
   opening: string | null
   job: Job | null
   results: Result[]
+  /** Remembered people and things, by name. */
+  known: Known[]
 }
 
 /** Every call answers with this: a sentence when it did not work. */
@@ -374,6 +390,13 @@ export interface Api {
   skinShot(request: SkinRequest): Promise<Answer<SkinShot>>
   pickPhoto(): Promise<Answer<Photo | null>>
   dropPhoto(file: File): Promise<Answer<Photo>>
+
+  /** agreed: the person on the photo said yes. replace: the entry that it takes the place of. */
+  remember(given: Pick<Known, 'kind' | 'name' | 'text' | 'photo'>, agreed: boolean, replace: string | null): Promise<Answer>
+  /** everywhere: also take its photo out of every project and delete it at once. */
+  forget(id: string, everywhere: boolean): Promise<Answer>
+  /** Remembered entries, kept photos, every project and the names in the list of results. */
+  forgetEverything(): Promise<Answer>
 
   start(): Promise<Answer>
   /** force: end the engine instead of waiting for it. */

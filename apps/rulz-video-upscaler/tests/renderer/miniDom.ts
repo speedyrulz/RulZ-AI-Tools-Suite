@@ -181,6 +181,8 @@ export class MiniNode {
   /** A click, on a control that can be pressed. */
   click(): void {
     if (this.hasAttribute('disabled')) throw new Error(`disabled: ${this.textContent}`)
+    const box = this as unknown as { type?: string; checked?: boolean }
+    if (box.type === 'checkbox') box.checked = !box.checked // as a browser does before anyone hears of it
     this.fire('click', { button: 0 })
   }
   key(key: string, extra: object = {}): MiniEvent {

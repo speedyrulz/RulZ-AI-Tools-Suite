@@ -349,6 +349,14 @@ def test_halves_of_an_ended_engine_go_away(tmp_path):
     assert [file.name for file in tmp_path.rglob("*") if file.is_file()] == ["whole.mp4"]
 
 
+def test_an_ended_render_leaves_no_photos(tmp_path):
+    for name in ("wangp/1a_photo.png", "wangp/session/cut.mp4", "parts/box_1.mp4", "skin/2b/faces.npz", "cuts.json"):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text("x")
+    Work(tmp_path)
+    assert sorted(file.name for file in tmp_path.rglob("*") if file.is_file()) == ["box_1.mp4", "cuts.json", "faces.npz"]
+
+
 def test_hdr_needs_the_pcs_memory(bench, video, monkeypatch):
     monkeypatch.setattr(jobs, "HDR_LONGEST", 3000)
     monkeypatch.setattr(jobs, "computer_memory", lambda: 8.5)  # 60 frames of 1920x1088 need 0.7 GB

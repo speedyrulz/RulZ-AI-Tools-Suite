@@ -1,11 +1,11 @@
-// The photos of the boxes. Each is copied into the app's data folder under its checksum, so a box keeps its photo when the
+// The photos of the boxes, of TaoMate and of the remembered people and things. Each is copied into the app's data folder under its checksum, so a box keeps its photo when the
 // person moves or deletes the file.
 import { createHash } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import { basename, extname, join } from 'node:path'
 import type { Photo } from '@shared/types'
 import { fileProblem, UserError } from './errors'
-import { isFile, writeAtomic } from './files'
+import { isFile, removeAll, retryOnLock, writeAtomic } from './files'
 import type { MediaFiles } from './media'
 
 export const PHOTO_TYPES = ['png', 'jpg', 'jpeg', 'webp', 'bmp']
@@ -19,9 +19,12 @@ function isPicture(data: Buffer): boolean {
 }
 
 export class Photos {
+  /** Photos that were deleted for good. Nobody gets one while its file still waits for a program that holds it. */
+  private readonly gone = new Set<string>()
+
   constructor(
     private readonly folder: string,
-    private readonly media: Pick<MediaFiles, 'add'>
+    private readonly media: Pick<MediaFiles, 'add' | 'drop'>
   ) {}
 
   /** Copies the file. Throws a sentence. */
@@ -38,6 +41,7 @@ export class Photos {
     }
     if (!isPicture(data)) throw new UserError(`${name} is damaged or not a picture. Choose another file.`)
     const id = `${createHash('sha256').update(data).digest('hex')}.${type}`
+    this.gone.delete(id)
     if (!(await isFile(join(this.folder, id)))) {
       await writeAtomic(join(this.folder, id), data).catch((e) => {
         throw new UserError(fileProblem(e, `${name} could not be copied`))
@@ -48,7 +52,7 @@ export class Photos {
 
   /** The kept photo, or null when there is none with this id. */
   async find(id: unknown, name: unknown): Promise<Photo | null> {
-    if (typeof id !== 'string' || !ID.test(id) || !(await isFile(join(this.folder, id)))) return null
+    if (typeof id !== 'string' || !ID.test(id) || this.gone.has(id) || !(await isFile(join(this.folder, id)))) return null
     return this.photo(id, typeof name === 'string' ? name.slice(0, 200) : '')
   }
 
@@ -57,7 +61,22 @@ export class Photos {
     return join(this.folder, id)
   }
 
-  /** Deletes the photos no project uses. */
+  /** Deletes one at once. */
+  async remove(id: string): Promise<void> {
+    if (!ID.test(id)) return
+    this.gone.add(id)
+    await retryOnLock(() => fs.rm(join(this.folder, id), { force: true })).catch((e) => {
+      throw new UserError(`${fileProblem(e, 'The photo is not used any more, but it could not be deleted yet')} The app tries again when you close it.`)
+    })
+  }
+
+  /** Deletes all of them and ends their addresses. */
+  async clear(): Promise<void> {
+    this.media.drop('photos')
+    await removeAll(this.folder)
+  }
+
+  /** Deletes the photos nothing uses. */
   async tidy(used: ReadonlySet<string> | null): Promise<void> {
     if (!used) return
     for (const name of await fs.readdir(this.folder).catch(() => [] as string[])) {
