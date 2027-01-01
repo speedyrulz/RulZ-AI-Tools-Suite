@@ -306,8 +306,10 @@ def real_skin(bench):
     assert changed[:, 180:350, 270:360].mean() > 3 * changed[:, :, :120].mean(), "the face did not change more than the rest"
     look = bench.work.skin(source, 15, (0, 30), skin.read({}), 1920, None)
     assert Path(look["after"]).is_file() and len(look["faces"]) == 1
+    own = bench.folder / "skin"  # their films have names that the clips have too
+    own.mkdir(exist_ok=True)
     for check in (skin_checks.only_on_the_face, skin_checks.on_a_picture, skin_checks.small_faces_in_large_pictures, skin_checks.a_box_goes_with_a_face):
-        check(bench.folder / "clips")
+        check(own)
     result = bench.done(source, skin={})
     assert calls and Path(result["files"][0]).name.endswith("_skin.mp4")
 
