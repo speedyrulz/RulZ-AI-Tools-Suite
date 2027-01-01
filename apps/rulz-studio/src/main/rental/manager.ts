@@ -99,6 +99,12 @@ const COMFY_LIMIT_MS = 5 * MINUTE
 const DOWNLOAD_PAUSE_MS = 5 * MINUTE
 /** The rental stops itself after this long without Studio and without work. */
 export const IDLE_MINUTES = 30
+/** A download that brings nothing for this long does not keep the rental: curl alone can wait for more than an hour. */
+const DOWNLOAD_STALLED_MS = 15 * MINUTE
+/** A file that is fetched again and again, such as one with a wrong checksum, is work only for so many times its size. */
+const FETCHES_THAT_COUNT = 3
+/** Less than this share of a file is no progress yet: a trickle would keep the rental until its limit. */
+const STEP_THAT_COUNTS = 0.01
 const ASK_AFTER_WORK_MS = 2 * MINUTE
 const ASK_WITHOUT_WORK_MS = 15 * MINUTE
 const ASK_AFTER_FAILURE_MS = 15 * MINUTE
@@ -213,6 +219,10 @@ interface Link {
   filesDone: number
   nextDownloadAt: number
   downloadWhy: string
+  /** When a download last brought something new, or was asked for. */
+  movedAt: number
+  /** What arrived of each file so far, with everything that was fetched again, and how much of it was counted as progress. */
+  fetched: Map<string, { got: number; counted: number }>
   diskFree: number | null
 }
 
@@ -246,6 +256,8 @@ const newLink = (): Link => ({
   filesDone: -1,
   nextDownloadAt: 0,
   downloadWhy: '',
+  movedAt: 0,
+  fetched: new Map(),
   diskFree: null
 })
 
@@ -1715,7 +1727,7 @@ export class RentalManager implements RentalService, RentalDirectory {
     }
     if (now - link.keepAt < KEEP_EVERY_MS) return
     link.keepAt = now
-    const working = (rec.phase !== 'ready' && rec.failedAt === null) || link.downloading || this.loras.active() !== null
+    const working = (rec.phase !== 'ready' && rec.failedAt === null) || this.fetching(link) || this.loras.active() !== null
     link.keep.write(working ? WORK_LINE : KEEP_LINE)
     rec.lastSeenAt = now
   }
@@ -1735,14 +1747,27 @@ export class RentalManager implements RentalService, RentalDirectory {
     if (this.link !== link || !st.complete || st.steps.length !== this.steps.length) return
     if (st.diskFreeBytes !== null) link.diskFree = st.diskFreeBytes
     link.installed = st.steps.every((s) => s.state === 'done')
+    let moved = false
     for (const f of st.files) {
       const k = keyOf(f)
+      const was = link.files.get(k)
+      if (f.state === 'done' && was && was.state !== 'done') moved = true
       link.files.set(k, f)
       // A file that starts again from nothing is paid for again, so what is new is added and never taken away.
       const before = rec.seenBytes[k] ?? 0
       if (f.bytes > before) rec.downBytes += f.bytes - before
       if (f.bytes !== before) rec.seenBytes[k] = f.bytes
+      if (f.bytes > before) {
+        const so = link.fetched.get(k) ?? { got: 0, counted: 0 }
+        so.got += f.bytes - before
+        link.fetched.set(k, so)
+        if (so.got <= f.size * FETCHES_THAT_COUNT && so.got - so.counted >= f.size * STEP_THAT_COUNTS) {
+          so.counted = so.got
+          moved = true
+        }
+      }
     }
+    if (moved) this.downloadMoved(rec, link)
     const open = files.filter((f) => !this.isThere(f))
     // With nothing left to fetch, a worker that is just ending is no work any more: it must not keep the rental busy.
     link.downloading = st.downloadRunning && open.length > 0
@@ -1769,6 +1794,22 @@ export class RentalManager implements RentalService, RentalDirectory {
     }
     // A download that runs takes no new files and no new links: what is open goes out when it has ended.
     if (open.length && !st.downloadRunning && this.now() >= link.nextDownloadAt) await this.download(rec, link, open, files.length - open.length)
+  }
+
+  /** Something new arrived: that is work, so the question is taken back at once. It could act before the next tick. */
+  private downloadMoved(rec: RentalRecord, link: Link): void {
+    link.movedAt = this.now()
+    if (rec.phase !== 'ready') return
+    this.lastOpenAt = this.now()
+    if (!rec.ask) return
+    rec.ask = null
+    this.save()
+    this.emit()
+  }
+
+  /** Whether a download runs that is worth keeping the rental for. */
+  private fetching(link: Link): boolean {
+    return link.downloading && this.now() - link.movedAt < DOWNLOAD_STALLED_MS
   }
 
   private async download(rec: RentalRecord, link: Link, open: readonly ManifestFile[], done: number): Promise<void> {
@@ -1842,6 +1883,7 @@ export class RentalManager implements RentalService, RentalDirectory {
         downloads: 0,
         nextDownloadAt: 0,
         downloadWhy: '',
+        movedAt: this.now(),
         comfySince: null,
         comfyUp: false,
         nextComfyAt: 0,
@@ -1969,7 +2011,7 @@ export class RentalManager implements RentalService, RentalDirectory {
       rec.pending = set
       this.link.nextArmAt = 0
     }
-    Object.assign(this.link, { downloads: 0, nextDownloadAt: 0, downloadWhy: '' } satisfies Partial<Link>)
+    Object.assign(this.link, { downloads: 0, nextDownloadAt: 0, downloadWhy: '', movedAt: this.now() } satisfies Partial<Link>)
     this.save()
   }
 
@@ -2087,10 +2129,10 @@ export class RentalManager implements RentalService, RentalDirectory {
     const j = this.jobsOf(rec)
     // Jobs that wait for a setup that failed cannot run, so they do not keep it: it would bill until its limit.
     const failed = rec.failedAt !== null && rec.phase !== 'ready'
-    if (!failed && (j.open > 0 || this.link.downloading)) this.lastOpenAt = now
+    if (!failed && (j.open > 0 || this.fetching(this.link))) this.lastOpenAt = now
     let due: number | null = null
     if (failed) due = (rec.failedAt ?? now) + ASK_AFTER_FAILURE_MS
-    else if (rec.phase === 'ready' && j.open === 0 && !this.link.downloading) due = Math.max(rec.readyAt ?? now, this.lastOpenAt) + (j.done > 0 ? ASK_AFTER_WORK_MS : ASK_WITHOUT_WORK_MS)
+    else if (rec.phase === 'ready' && j.open === 0 && !this.fetching(this.link)) due = Math.max(rec.readyAt ?? now, this.lastOpenAt) + (j.done > 0 ? ASK_AFTER_WORK_MS : ASK_WITHOUT_WORK_MS)
     if (due === null || now < rec.noAskUntil) {
       if (rec.ask) {
         rec.ask = null
