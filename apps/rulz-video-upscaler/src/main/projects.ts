@@ -2,7 +2,7 @@
 // it back. A project that comes from the window or from the file is checked field by field.
 import { cleanCuts, clockOf, MAX_BOXES, retime, sameClock } from '@shared/geometry'
 import { MAX_TAOMATE_PHOTOS, NO_SKIN, REPAINT, SKIN_MOST_SEED, SKINS, type Box, type Clock, type How, type Mode, type Photo, type Project, type SizeId, type Skin, type SourceInfo, type Speed, type Taomate, type TaomatePhoto } from '@shared/types'
-import { isRecord, JsonFile } from './files'
+import { isFullPath, isRecord, JsonFile } from './files'
 
 const KEEP = 200
 const MODES: readonly Mode[] = ['upscale', 'objects', 'hdr', 'taomate', 'skin']
@@ -34,7 +34,7 @@ const options = (v: unknown, image: boolean): Options => {
 export type FindPhoto = (id: unknown, name: unknown) => Promise<Photo | null>
 
 /** The clock a project was made by; without one it is the source's. */
-function cleanClock(v: unknown, info: SourceInfo): Clock {
+export function cleanClock(v: unknown, info: SourceInfo): Clock {
   if (!isRecord(v) || !isNumber(v.frames) || v.frames < 1 || !isNumber(v.fps) || v.fps <= 0 || !isNumber(v.start) || v.start < 0) return clockOf(info)
   return { frames: Math.trunc(v.frames), fps: v.fps, start: v.start, counted: v.counted === true }
 }
@@ -111,6 +111,9 @@ export async function cleanProject(given: unknown, info: SourceInfo, findPhoto: 
 /** The only shot there is cannot be left out: the window shows no tick for it. */
 export const withoutLone = (project: Project): Project => (project.cuts && project.cuts.length < 2 && project.skipped.length > 0 ? { ...project, skipped: [] } : project)
 
+/** What the file says now, with a clock that somebody counted before in its place. */
+export const atClock = (told: SourceInfo, clock: Clock): SourceInfo => (!told.counted && clock.counted ? { ...told, ...clock, counted: false, seconds: clock.frames / clock.fps } : told)
+
 interface Saved {
   projects: Record<string, unknown>[]
   last: unknown
@@ -131,19 +134,30 @@ export class Projects {
    *  better than what the file says now. */
   async open(told: SourceInfo, findPhoto: FindPhoto): Promise<{ info: SourceInfo; project: Project }> {
     const kept = this.saved.projects.findLast((p) => p.stamp === told.stamp)
-    const clock = cleanClock(kept?.clock, told)
-    const info = !told.counted && clock.counted ? { ...told, ...clock, counted: false, seconds: clock.frames / clock.fps } : told
+    if (kept) kept.path = told.path // it may have been moved
+    const info = atClock(told, cleanClock(kept?.clock, told))
     return { info, project: await cleanProject(kept ?? this.saved.last, info, findPhoto) }
   }
 
-  /** Kept in memory at once; rejects when the file could not be written. */
-  save(project: Project): Promise<void> {
+  has(stamp: string): boolean {
+    return this.saved.projects.some((p) => p.stamp === stamp)
+  }
+
+  /** Where a source was when it was open the last time. Only known here, never told to the window or to a project file. */
+  pathOf(stamp: string): string | null {
+    const path = this.saved.projects.findLast((p) => p.stamp === stamp)?.path
+    return isFullPath(path) ? path : null
+  }
+
+  /** Kept in memory at once; rejects when the file could not be written. `path`: where the source is, without one it stays
+   *  where it was. */
+  save(project: Project, path = this.pathOf(project.stamp)): Promise<void> {
     // The address of a photo only counts until the app is closed.
     const boxes = project.boxes.map((b) => ({ ...b, photo: b.photo && { id: b.photo.id, name: b.photo.name } }))
     const taomate = { ...project.taomate, photos: project.taomate.photos.map((p) => ({ ...p, photo: { id: p.photo.id, name: p.photo.name } })) }
     const { mode, speed, size, how } = project  // staying true to the clip starts on for every file, and Real skin off
     this.saved = {
-      projects: [...this.saved.projects.filter((p) => p.stamp !== project.stamp), { ...project, boxes, taomate }].slice(-KEEP),
+      projects: [...this.saved.projects.filter((p) => p.stamp !== project.stamp), { ...project, boxes, taomate, path }].slice(-KEEP),
       last: { mode, speed, size, how, skin: { ...project.skin, on: false } }
     }
     return this.file.write(this.saved)

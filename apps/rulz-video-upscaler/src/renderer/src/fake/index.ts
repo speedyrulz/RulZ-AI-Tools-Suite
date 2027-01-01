@@ -5,7 +5,7 @@ import { clockOf } from '@shared/geometry'
 import type { Store } from '../store'
 import { clip, DEMO, picture, portrait } from './demo'
 
-export const SCENES = ['empty', 'no-engine', 'broken', 'installing', 'engine', 'own', 'open', 'looking', 'boxes', 'hdr', 'taomate', 'skin', 'skin-look', 'skin-none', 'running', 'downloading', 'stopping', 'done', 'error', 'results', 'results-empty', 'compare', 'compare-picture', 'picture'] as const
+export const SCENES = ['empty', 'no-engine', 'broken', 'installing', 'engine', 'own', 'open', 'looking', 'boxes', 'hdr', 'taomate', 'skin', 'skin-look', 'skin-none', 'running', 'downloading', 'stopping', 'done', 'error', 'results', 'results-empty', 'compare', 'compare-picture', 'picture', 'project'] as const
 type Scene = (typeof SCENES)[number]
 
 const GB = 1e9
@@ -33,7 +33,7 @@ export async function makeFakeApi(): Promise<Api> {
   document.documentElement.dataset.theme = theme
   const isPicture = scene === 'picture' || scene === 'compare-picture'
   // Drawing the demo clips takes some seconds, so a scene makes only those it shows. Without a second one the first stands in.
-  const withFile = ['open', 'boxes', 'running', 'downloading', 'stopping', 'done', 'error', 'looking', 'hdr', 'taomate', 'skin', 'skin-look', 'skin-none'].includes(scene)
+  const withFile = ['open', 'boxes', 'running', 'downloading', 'stopping', 'done', 'error', 'looking', 'hdr', 'taomate', 'skin', 'skin-look', 'skin-none', 'project'].includes(scene)
   const compares = ['results', 'compare', 'boxes', 'done'].includes(scene)
   let before = isPicture ? picture(80, 640, true) : withFile || compares ? await clip(640, true) : ''
   const after = isPicture ? picture(80, 1920, false) : compares ? await clip(1280, false) : before
@@ -55,12 +55,12 @@ export async function makeFakeApi(): Promise<Api> {
     result(6, { name: 'harbor-and-shop_fullhd_taomate.mp4', mode: 'taomate', height: 1080, spots: [] }),
     result(7, { name: 'harbor-and-shop_skin.mp4', mode: 'skin', skin: true, width: 1280, height: 720, spots: [] })
   ]
-  const open = (info: SourceInfo, patch: Partial<Project> = {}): OpenSource => ({ info, url: before, preview: 'none', looking: false, project: project(info, patch), revision: 1 })
+  const open = (info: SourceInfo, patch: Partial<Project> = {}): OpenSource => ({ info, url: before, preview: 'none', looking: false, project: project(info, patch), revision: 1, opened: null })
   const engineOff = ['no-engine', 'installing', 'broken'].includes(scene)
   const own = scene === 'own'
 
   let state: AppState = {
-    seq: 1, version: '1.0.0', opening: null,
+    seq: 1, version: '1.0.0', opening: null, notice: scene === 'project' ? { id: 1, tone: 'info', text: 'The project was opened. Undo brings back the boxes and shots that were here before.' } : null,
     settings: {
       theme, outputDir: 'C:\\Users\\You\\Videos\\RulZ Video Upscaler', engineDir: 'C:\\Users\\You\\AppData\\Local\\RulZ Video Upscaler\\engine', engineSource: own ? 'own' : 'app',
       ownWangp: own ? 'D:\\AI\\Wan2GP' : null, extraModels: null, gpu: null, keepLoaded: 5, licences: { ltx: withFile && scene !== 'open' ? LICENCES.ltx : null, wangp: engineOff ? null : LICENCES.wangp }, h3Licence: null
@@ -86,6 +86,7 @@ export async function makeFakeApi(): Promise<Api> {
     source:
       scene === 'picture' ? open(still, { boxes: [{ ...sign, keys: { '0': [930, 210] } }] })
         : scene === 'looking' ? { ...open(video, { cuts: null }), looking: true }
+          : scene === 'project' ? { ...open(video, { boxes: [boat, sign] }), opened: { revision: 1, before: project(video, { boxes: [sign] }) } }
           : withFile ? open(video, scene === 'open' ? {} : { boxes: [boat, sign], skipped: [108], mode: scene === 'hdr' || scene === 'taomate' || scene === 'skin' ? scene : 'upscale', skin: { ...NO_SKIN, on: scene.startsWith('skin') }, taomate: scene === 'taomate' ? { photos: [{ id: 't1', photo: { id: 'p1', name: 'sign-close-up.jpg', url: picture(80, 320, false) }, text: 'the shop sign', shot: 60 }], text: '', repaint: 0.65 } : NO_TAOMATE }) : null,
     job:
       scene === 'running' ? job()
@@ -154,6 +155,11 @@ export async function makeFakeApi(): Promise<Api> {
       return ok()
     },
     openDropped: async (file) => {
+      if (/\.rulzupscale$/i.test(file.name)) {
+        before ||= await clip(640, true)
+        push({ source: { ...open(video, { boxes: [boat, sign] }), revision: state.seq, opened: { revision: state.seq, before: null } } })
+        return ok()
+      }
       if (!/\.(mp4|mov|mkv|webm|avi|png|jpe?g|webp)$/i.test(file.name)) return no(`${file.name} is not a video or a picture that the app can open.`)
       before ||= await clip(640, true)
       push({ source: { ...open({ ...video, name: file.name, stamp: `${file.name}|1` }), revision: state.seq } })
@@ -162,6 +168,7 @@ export async function makeFakeApi(): Promise<Api> {
     openResultAsSource: () => (push({ source: { ...open(video), revision: state.seq } }), ok()),
     closeSource: () => (push({ source: null }), ok()),
     saveProject: (p) => (state.source ? push({ source: { ...state.source, project: p } }) : undefined, ok()),
+    saveProjectFile: () => done({ name: 'harbor-and-shop.rulzupscale', photos: 0, noted: [] }),
     findCuts: () => {
       if (!state.source) return no('No video is open.')
       push({ source: { ...state.source, looking: true } })

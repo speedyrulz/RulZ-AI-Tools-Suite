@@ -154,6 +154,15 @@ export interface OpenSource {
   project: Project
   /** Goes up when main changed the project itself (opened, cuts found). The window then takes `project` over. */
   revision: number
+  /** A project file was opened: with which revision, and what this source had before, for one step of Undo. */
+  opened: { revision: number; before: Project | null } | null
+}
+
+/** Something main has to say that no call of the window asked for. */
+export interface Notice {
+  id: number
+  tone: 'info' | 'error'
+  text: string
 }
 
 export type JobState = 'starting' | 'running' | 'stopping' | 'done' | 'stopped' | 'error'
@@ -339,6 +348,15 @@ export interface AppState {
   opening: string | null
   job: Job | null
   results: Result[]
+  /** The newest one. */
+  notice: Notice | null
+}
+
+/** What the saved project file is called, whether photos are in it, and of which ones the notes could not be taken out. */
+export interface SavedFile {
+  name: string
+  photos: number
+  noted: string[]
 }
 
 /** Every call answers with this: a sentence when it did not work. */
@@ -366,6 +384,8 @@ export interface Api {
   openResultAsSource(id: string): Promise<Answer>
   closeSource(): Promise<Answer>
   saveProject(project: Project): Promise<Answer>
+  /** Asks where, then saves the open project as a file to keep or pass on. value: null when cancelled. */
+  saveProjectFile(): Promise<Answer<SavedFile | null>>
   /** Look for the cuts again, forgetting the corrections. */
   findCuts(): Promise<Answer>
   /** Addresses of small pictures of these frames of the open source, null where there is none. */

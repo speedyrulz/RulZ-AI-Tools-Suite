@@ -33,6 +33,7 @@ const api: Api = {
   openResultAsSource: call('openResultAsSource'),
   closeSource: call('closeSource'),
   saveProject: call('saveProject'),
+  saveProjectFile: call('saveProjectFile'),
   findCuts: call('findCuts'),
   thumbs: call('thumbs'),
   skinShot: call('skinShot'),

@@ -50,6 +50,23 @@ describe('the foot of the Upscale page', () => {
   })
 })
 
+describe('saving the project as a file', () => {
+  const button = (): MiniNode => root.querySelector('.vu-head button[aria-label="Save a copy as a file"]')!
+  it('works with the button and with Ctrl+S, also while someone types', async () => {
+    await open(app({ source: source({ project: project({ boxes: [box()] }) }) }))
+    await act(async () => { button().click(); for (let i = 0; i < 12; i++) await Promise.resolve() })
+    await act(async () => store.chooseBox('b1'))
+    await key('s', { ctrlKey: true }, root.querySelector('.vu-panel input[type="text"]') ?? root.querySelector('.vu-panel textarea')!)
+    await act(async () => { for (let i = 0; i < 12; i++) await Promise.resolve() })
+    expect(fake.names().filter((n) => n === 'saveProjectFile')).toHaveLength(2)
+    expect(button().getAttribute('title')).toBe('Save a copy as a file (Ctrl+S)')
+  })
+  it('waits for the cuts', async () => {
+    await open(app({ source: source({ looking: true }) }))
+    expect([button().getAttribute('title'), button().getAttribute('disabled')]).toEqual(['Wait until the cuts are found', ''])
+  })
+})
+
 describe('staying true to the clip', () => {
   const sw = (): MiniNode => root.querySelector('.vu-panel .vu-switch .rz-switch')!
   it('is on, says what it does and can be switched off', async () => {

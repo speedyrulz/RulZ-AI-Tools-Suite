@@ -44,7 +44,7 @@ export function Empty(props: { store: Store; s: State }): React.JSX.Element {
           <Sketch />
           <div className="vu-drop__text">
             <h2 id="vu-drop-h">{opening ? `Opening ${opening}` : 'Drop a video or picture here'}</h2>
-            <p>{ready ? 'MP4, MOV, MKV, WebM or AVI, and PNG, JPG or WebP. Your file is never changed.' : 'You can open files as soon as the engine is ready.'}</p>
+            <p>{ready ? 'MP4, MOV, MKV, WebM or AVI, PNG, JPG or WebP, or a project you saved. Your file is never changed.' : 'You can open files as soon as the engine is ready.'}</p>
             <button type="button" className={`rz-btn ${ready ? 'rz-btn--primary' : 'rz-btn--secondary'}`} disabled={!ready || opening !== null} onClick={() => void store.open()}>
               {opening ? <LoaderCircle className="rz-icon vu-spin" aria-hidden /> : <FolderOpen className="rz-icon" aria-hidden />}
               {opening ? 'Opening' : 'Open file'}

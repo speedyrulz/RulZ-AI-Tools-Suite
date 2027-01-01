@@ -22,6 +22,8 @@ describe('keys on the Upscale page', () => {
     expect(upscaleCommand(press('z', { ctrlKey: true }), false)).toEqual({ do: 'undo' })
     expect(upscaleCommand(press('Z', { ctrlKey: true, shiftKey: true }), false)).toEqual({ do: 'redo' })
     expect(upscaleCommand(press('y', { ctrlKey: true }), false)).toEqual({ do: 'redo' })
+    expect(upscaleCommand(press('s', { ctrlKey: true }), true)).toEqual({ do: 'save' })
+    expect(upscaleCommand(press('s'), false)).toBeNull()
   })
   it('work on boxes and cuts', () => {
     expect(upscaleCommand(press('Delete'), true)).toEqual({ do: 'removeBox' })

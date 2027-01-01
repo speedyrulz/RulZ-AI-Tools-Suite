@@ -38,9 +38,9 @@ function useKeys(store: Store): void {
       const target = e.target as HTMLElement | null
       const command = upscaleCommand(e, store.boxOnStage() !== null && !target?.matches?.('[data-frames]'), s.adding)
       if (!command) return
-      // Ctrl+Enter starts from anywhere, also out of a text box. Every other key belongs to the text while someone types.
+      // Ctrl+Enter starts and Ctrl+S saves from anywhere, also out of a text box. Every other key belongs to the text while someone types.
       const byMouse = document.documentElement.dataset.focusBy === 'mouse'
-      if (command.do !== 'start' && belongsToTarget(target, e.key, byMouse)) {
+      if (command.do !== 'start' && command.do !== 'save' && belongsToTarget(target, e.key, byMouse)) {
         // Enter makes the box, unless someone went to a button with Tab.
         if (command.do !== 'placeBox' || isTextField(target) || !byMouse) return
       }

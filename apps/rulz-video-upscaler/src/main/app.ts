@@ -17,6 +17,7 @@ import { Results } from './results'
 import { checkPatch, SettingsStore } from './settings'
 import { PICTURE_TYPES, Sources, VIDEO_TYPES } from './sources'
 import { AppStore } from './store'
+import { isProject, PROJECT_TYPE } from './projectFile'
 import { LINKS } from './trust'
 import { detectOwn } from './wangp/detect'
 import { Installer, type InstallerDeps } from './wangp/install'
@@ -28,11 +29,23 @@ export interface FileFilter {
   extensions: string[]
 }
 
+export interface Question {
+  message: string
+  detail?: string
+  yes: string
+  no: string
+  careful?: boolean
+}
+
 /** The parts of Electron and Windows the app uses. */
 export interface System {
   /** null: cancelled. */
   pickFile(title: string, filters: FileFilter[]): Promise<string | null>
   pickFolder(title: string, start: string | null): Promise<string | null>
+  /** Asks where to save a file. null: cancelled. */
+  saveFile(title: string, start: string, filters: FileFilter[]): Promise<string | null>
+  /** A question with two answers. `careful`: Enter means no. Esc always does. */
+  confirm(question: Question): Promise<boolean>
   /** Opens a file or folder; a text when it did not work. */
   openPath(path: string): Promise<string>
   showInFolder(path: string): void
@@ -69,9 +82,10 @@ export type Calls = Record<string, (...args: unknown[]) => Promise<unknown>>
 
 const FOLDER_KINDS: readonly FolderKind[] = ['output', 'engine', 'wangp', 'models']
 const FILTERS: FileFilter[] = [
-  { name: 'Videos and pictures', extensions: [...VIDEO_TYPES, ...PICTURE_TYPES] },
+  { name: 'Videos, pictures and projects', extensions: [...VIDEO_TYPES, ...PICTURE_TYPES, PROJECT_TYPE] },
   { name: 'Videos', extensions: VIDEO_TYPES },
-  { name: 'Pictures', extensions: PICTURE_TYPES }
+  { name: 'Pictures', extensions: PICTURE_TYPES },
+  { name: 'Projects', extensions: [PROJECT_TYPE] }
 ]
 
 const refuse = (): never => {
@@ -106,7 +120,7 @@ export class App {
   constructor(private readonly d: AppDeps) {
     const data = (name: string): string => join(d.dataDir, name)
     this.settings = new SettingsStore(data('settings.json'), d.folders)
-    this.store = new AppStore({ version: d.version, settings: this.settings.get(), engine: EMPTY_ENGINE, source: null, opening: null, job: null, results: [] }, d.send)
+    this.store = new AppStore({ version: d.version, settings: this.settings.get(), engine: EMPTY_ENGINE, source: null, opening: null, job: null, results: [], notice: null }, d.send)
     this.projects = new Projects(data('projects.json'))
     this.photos = new Photos(data('photos'), this.media)
     this.results = new Results({ file: data('results.json'), thumbs: data('thumbs'), media: this.media, trashItem: (path) => d.system.trashItem(path) })
@@ -128,7 +142,7 @@ export class App {
       platform: d.platform,
       libraries: d.libraries
     })
-    this.sources = new Sources({ store: this.store, engine: this.engine, media: this.media, projects: this.projects, photos: this.photos })
+    this.sources = new Sources({ store: this.store, engine: this.engine, media: this.media, projects: this.projects, photos: this.photos, system: d.system, version: d.version })
     this.jobs = new Jobs({
       store: this.store,
       settings: this.settings,
@@ -159,6 +173,17 @@ export class App {
     await this.results.look()
     const results = this.results.view()
     if (JSON.stringify(results) !== JSON.stringify(this.store.get().results)) this.store.update({ results })
+  }
+
+  /** A project that was double-clicked. Nobody waits for the answer, so a problem becomes a message. */
+  async openGiven(path: string): Promise<void> {
+    const a = await answer(() => this.open(path))
+    if (!a.ok) this.sources.tell(a.message, 'error')
+    this.store.flush()
+  }
+
+  private open(path: string): Promise<void> {
+    return isProject(path) ? this.sources.openProject(path) : this.sources.open(path)
   }
 
   /** What would be lost if the app closed now. */
@@ -259,7 +284,7 @@ export class App {
         this.store.flush()
         return result
       }
-    const open = (path: string): Promise<void> => this.sources.open(path)
+    const open = (path: string): Promise<void> => this.open(path)
     return {
       state: async () => this.store.get(),
       setSettings: call(async (patch) => {
@@ -283,13 +308,14 @@ export class App {
       agreeH3: call((basis) => this.change({ h3Licence: { version: H3_LICENCE, basis: oneOf(H3_BASES, basis) } })),
 
       openDialog: call(async () => {
-        const path = await system.pickFile('Open a video or a picture', FILTERS)
+        const path = await system.pickFile('Open a video, a picture or a project', FILTERS)
         if (path) await open(path)
       }),
       openDropped: call((path) => open(droppedPath(path))),
-      openResultAsSource: call((id) => open(this.results.path(resultId(id), 0))),
+      openResultAsSource: call((id) => this.sources.open(this.results.path(resultId(id), 0))),
       closeSource: call(() => this.sources.close()),
       saveProject: call((project) => this.sources.save(project)),
+      saveProjectFile: call(() => this.sources.saveFile()),
       findCuts: call(() => this.sources.findCuts()),
       thumbs: call((frames, width) => this.sources.thumbs(frames, width)),
       skinShot: call((request) => this.sources.skinShot(request)),
