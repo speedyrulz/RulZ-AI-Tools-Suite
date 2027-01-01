@@ -9,6 +9,8 @@ import { EMPTY_ENGINE, EngineControl } from './engine/control'
 import { EngineHost, type HostDeps } from './engine/host'
 import { answer, fileProblem, sentence, UserError } from './errors'
 import { isFullPath } from './files'
+import { Helper, NO_HELPER, type HelperLimits } from './helper/helper'
+import type { SafeStorage } from './helper/key'
 import { checkEngineFolder, engineFolderIn, mustBeWritable, type EngineFolderRules } from './folders'
 import { Jobs } from './jobs'
 import { MediaFiles } from './media'
@@ -67,6 +69,10 @@ export interface AppDeps {
   system: System
   run: Run
   fetch: typeof fetch
+  /** For a language model on this PC or in the own network: past every proxy. `fetch` without it. */
+  nearFetch?: typeof fetch
+  /** Encrypts the key of the helper. Without it no key is kept. */
+  safeStorage?: SafeStorage
   send: (state: AppState) => void
   /** Hands the window a command from outside. False when there is no window. */
   sendCommand?: (ask: WindowAsk) => boolean
@@ -83,9 +89,12 @@ export interface AppDeps {
   realPath?: EngineFolderRules['realPath']
   stopMs?: number
   commandLimits?: Partial<CommandLimits>
+  helperLimits?: Partial<HelperLimits>
 }
 
 export type Calls = Record<string, (...args: unknown[]) => Promise<unknown>>
+
+const NO_STORAGE: SafeStorage = { isEncryptionAvailable: () => false, encryptString: () => Buffer.alloc(0), decryptString: () => '' }
 
 const FOLDER_KINDS: readonly FolderKind[] = ['output', 'engine', 'wangp', 'models']
 const FILTERS: FileFilter[] = [
@@ -117,6 +126,7 @@ export class App {
   readonly engine: EngineControl
   readonly jobs: Jobs
   readonly commands: Commands
+  readonly helper: Helper
   readonly calls: Calls
   private readonly setup: Setup
   private readonly projects: Projects
@@ -137,7 +147,7 @@ export class App {
   constructor(private readonly d: AppDeps) {
     const data = (name: string): string => join(d.dataDir, name)
     this.settings = new SettingsStore(data('settings.json'), d.folders)
-    this.store = new AppStore({ version: d.version, settings: this.settings.get(), engine: EMPTY_ENGINE, source: null, opening: null, job: null, results: [], known: [], notice: null }, d.send)
+    this.store = new AppStore({ version: d.version, settings: this.settings.get(), engine: EMPTY_ENGINE, source: null, opening: null, job: null, results: [], known: [], helper: NO_HELPER, notice: null }, d.send)
     this.projects = new Projects(data('projects.json'))
     this.photos = new Photos(data('photos'), this.media)
     this.people = new People(data('people.json'), (id, name) => this.photos.find(id, name))
@@ -171,6 +181,7 @@ export class App {
       photos: this.photos,
       results: this.results,
       awake,
+      makeRoom: (mode, signal) => this.helper.leaveCard(mode, signal),
       ended: d.jobEnded,
       stopMs: d.stopMs
     })
@@ -188,6 +199,19 @@ export class App {
       begun: () => this.beginning,
       send: (ask) => d.sendCommand?.(ask) ?? false,
       limits: d.commandLimits
+    })
+    this.helper = new Helper({
+      store: this.store,
+      dataDir: d.dataDir,
+      commands: this.commands,
+      engine: this.engine,
+      checkStart: () => void this.jobs.check(),
+      rendering: () => this.jobs.running,
+      stopFollowing: () => this.sources.stopFollowing(),
+      near: d.nearFetch ?? d.fetch,
+      online: d.fetch,
+      safeStorage: d.safeStorage ?? NO_STORAGE,
+      limits: d.helperLimits
     })
     this.calls = this.makeCalls()
   }
@@ -265,10 +289,11 @@ export class App {
 
   /** Ends the render, the install and the engine, and waits until everything is written. */
   async shutdown(): Promise<void> {
+    const talked = this.helper.close()
     this.commands.close()
     await this.jobs.stopAndWait()
     await this.engine.dispose()
-    await Promise.all([this.settings.idle(), this.saving])
+    await Promise.all([this.settings.idle(), this.saving, talked])
     await Promise.all([this.projects.idle(), this.people.idle(), this.results.idle()])
     // No undo step can bring a photo back any more, and no engine works with the copies of a render that was ended hard.
     await Promise.all([this.photos.tidy(this.usedPhotos()), this.engine.clearLeftovers().catch(() => undefined)])
@@ -350,6 +375,8 @@ export class App {
     await this.saving
     this.notWhileRendering()
     this.sources.forgetAll()
+    // It names boxes and says what the person wanted.
+    this.helper.fresh()
     const done = await Promise.allSettled([this.people.clear(), this.projects.clear(), this.photos.clear(), this.results.forgetNames(), this.engine.clearLeftovers()])
     // The message of the last render can name boxes too.
     this.store.update({ results: this.results.view(), job: null })
@@ -517,6 +544,15 @@ export class App {
 
       commandsReady: call(() => this.commands.windowReady()),
       commandDone: call((id, given) => this.commands.windowDone(id, given)),
+
+      helperSetup: call((patch) => this.helper.change(patch)),
+      helperKey: call((key) => this.helper.setKey(key)),
+      helperAgree: call((origin) => this.helper.agree(origin)),
+      helperModels: call(() => this.helper.look()),
+      helperSend: call((text) => this.helper.send(text)),
+      helperStop: call(() => this.helper.stop()),
+      helperAnswer: call((card, yes) => this.helper.click(card, yes)),
+      helperNew: call(() => this.helper.fresh()),
 
       openLink: call((link) => {
         if (typeof link !== 'string' || !Object.hasOwn(LINKS, link)) return refuse()

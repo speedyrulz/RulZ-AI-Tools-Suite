@@ -2,6 +2,7 @@
 import { FolderOpen, ImageUpscale, LoaderCircle, SquareDashed, Volume2, Wrench } from 'lucide-react'
 import type { EngineState } from '@shared/types'
 import { isActive } from '../lib/jobtext'
+import { HelperButton } from '../helper/Helper'
 import type { State, Store } from '../store'
 import { Progress } from '../ui/parts'
 import { Sketch } from './Sketch'
@@ -37,6 +38,7 @@ export function Empty(props: { store: Store; s: State }): React.JSX.Element {
   return (
     <div className="vu-empty">
       <h1 className="vu-sr">RulZ Video Upscaler</h1>
+      <div className="vu-empty__bar"><HelperButton store={store} s={s} /></div>
       <div className="vu-empty__in">
         {!ready && <EngineCard store={store} engine={engine} />}
         {job && isActive(job) && <section className="rz-panelcard"><RunningJob store={store} s={s} job={job} otherSource /></section>}

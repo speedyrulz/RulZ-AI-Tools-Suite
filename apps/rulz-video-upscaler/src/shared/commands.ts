@@ -42,7 +42,7 @@ export const COMMANDS = list({
   set: {
     side: 'window', helper: 'yes', help: 'Changes what is made of the file.',
     args: {
-      mode: { type: 'choice', of: ['upscale', 'objects', 'hdr', 'taomate', 'skin'], help: 'upscale: bigger and sharper, boxes get a pass of their own. objects: only the boxes. hdr: an HDR video. taomate: draws the shots anew with MiniMax H3. skin: only Real skin.' },
+      mode: { type: 'choice', of: ['upscale', 'objects', 'hdr', 'taomate', 'skin'], help: 'upscale: bigger and sharper, boxes get a pass of their own. objects: only the boxes. hdr: an HDR video. taomate: draws the shots anew with MiniMax H3. skin: only Real skin, and the size stays as it is.' },
       speed: { type: 'choice', of: ['fast', 'full'], help: 'fast: fewer steps. full: more steps and slower.' },
       size: { type: 'choice', of: ['fullhd', '2k'], help: 'Size of the result.' },
       save: { type: 'choice', of: ['one', 'apart'], help: 'one: a single file. apart: every shot as its own file.' },
@@ -100,7 +100,7 @@ export const COMMANDS = list({
     args: { number: { type: 'number', min: 2, max: 1e6, whole: true, required: true, help: 'The later of the two shots, counted from 1.' } }
   },
   skin: {
-    side: 'window', helper: 'yes', help: 'Real skin: lays the scanned skin of a real person on the faces.',
+    side: 'window', helper: 'yes', help: 'Real skin: lays the scanned skin of a real person on the faces, after the render of the mode that is set. For Real skin and nothing else, set the mode to skin as well.',
     args: {
       on: { type: 'switch', help: 'Lay it on after the render.' },
       who: { type: 'choice', of: SKINS, help: 'Whose skin.' },
@@ -255,6 +255,8 @@ export interface ProjectView {
   problem: string | null
   undo: boolean
   redo: boolean
+  /** The number of the change that `undo` takes back now, or null. Every change has another number, and the next one has the next. */
+  step?: number | null
 }
 
 export interface JobView {

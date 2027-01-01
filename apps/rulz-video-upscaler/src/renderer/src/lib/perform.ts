@@ -310,7 +310,7 @@ function boxView(info: SourceInfo, box: Box, shots: readonly Shot[]): BoxView {
   return { id: box.id, name: box.name, text: box.text, photo: box.photo !== null, shot: index + 1, x, y, width: tenth(box.size * 100), trust: Math.round(box.trust * 100), moves: places > 1 ? 'glides' : 'still', places }
 }
 
-export function viewOf({ app, project, info, frame }: Scene, undo: boolean, redo: boolean): ProjectView {
+export function viewOf({ app, project, info, frame }: Scene, undo: boolean, redo: boolean, step?: number | null): ProjectView {
   const shots = shotList(project, info)
   const check = startCheck(app, project)
   // The window asks for it when Start is pressed. Whoever sends commands has to hear of it before.
@@ -324,6 +324,6 @@ export function viewOf({ app, project, info, frame }: Scene, undo: boolean, redo
     boxes: project.boxes.map((b) => boxView(info, b, shots)),
     skin: { ...project.skin },
     taomate: { text: project.taomate.text, repaint: Math.round(project.taomate.repaint * 100), photos: project.taomate.photos.length },
-    problem: !check.ok ? check.reason : licence ? LICENCE_FIRST[licence] : null, undo, redo
+    problem: !check.ok ? check.reason : licence ? LICENCE_FIRST[licence] : null, undo, redo, step
   }
 }

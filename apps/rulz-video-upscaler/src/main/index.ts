@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, net, Notification, powerSaveBlocker, protocol, screen, session, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, net, Notification, powerSaveBlocker, protocol, safeStorage, screen, session, shell } from 'electron'
 import type { Settings } from '@shared/types'
 import { App, type System } from './app'
 import { projectArgument, startArguments } from './argument'
@@ -238,6 +238,11 @@ async function main(): Promise<void> {
   session.defaultSession.setPermissionRequestHandler((_wc, _permission, done) => done(false))
   session.defaultSession.setPermissionCheckHandler(() => false)
 
+  // Chromium goes past a proxy for this PC by itself, but not when Windows is set up to send even that through one. This session always does,
+  // and it keeps nothing on the disk.
+  const near = session.fromPartition('helper')
+  await near.setProxy({ mode: 'direct' })
+
   const me = new App({
     version: app.getVersion(),
     dataDir: app.getPath('userData'),
@@ -252,6 +257,8 @@ async function main(): Promise<void> {
     run: runner.run,
     // Chromium's downloads know the proxy and the certificates of Windows.
     fetch: ((input, init) => net.fetch(input as string, init as RequestInit)) as typeof fetch,
+    nearFetch: ((input, init) => near.fetch(input as string, init as RequestInit)) as typeof fetch,
+    safeStorage,
     send: (state) => {
       if (win && !win.isDestroyed()) win.webContents.send(STATE_CHANNEL, state)
     },

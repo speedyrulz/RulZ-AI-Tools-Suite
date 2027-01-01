@@ -52,7 +52,7 @@ renderer (React)  <- state, calls ->  main (Electron)  <- JSON lines ->  engine 
 ```
 
 - **Renderer**: draws the state and sends what the person does. It never names a file path: files come from dialogs or drops.
-- **Main**: settings, the open source and its project, the results list, the install, the engine process. One state object,
+- **Main**: settings, the open source and its project, the results list, the install, the engine process, the talk with the helper's server. One state object,
   pushed to the window when it changes.
 - **Engine** (`engine/`): `service.py` reads one command per line and answers. Looking at a video (size, cuts, pictures) needs
   only OpenCV, so it is quick; WanGP is loaded at the first render or models check. The protocol is in
@@ -280,6 +280,38 @@ one photo per person, on a rented RTX 5070 Ti and a rented RTX 4060 Ti, both wit
 - **Finding faces** (`faces` in the protocol) gives only places on one frame, so that a program that cannot see the picture can put a box on a face. It
   says where a face is, never whose.
 
+### The helper
+
+A chat in which a language model that the person chose works the app. The rules, the limits and how it talks to a server are in [helper.md](helper.md).
+
+- **The list of commands is all it can do.** The same list as for the command line, so there is one place that says what there is, and every check counts
+  for both. A model can be fooled by words in a box or in a project file, and small ones get things wrong. Free code or a shell would make each of
+  these mistakes a danger. This way the worst one is a changed setup, and that is one Undo away.
+- **Not offered:** opening, closing and saving files, photos, and quitting. They need paths, which the model never sees, or they end what the person is
+  doing. Values that are paths are left out of the other commands. A call for one of these is refused, not only hidden.
+- **The click is in main.** A render takes the card for a long time and can begin with a large download, so it waits for a person. Main asks, writes the words
+  of the card from the real setup, and looks at that setup again right before the render begins: another setup is another question. If the window or the
+  model decided, a mistake in either could start one. The model hears only yes or no, and has no value that stands for a yes.
+- **The app says what happened.** Each step stands in the talk with the sentence of the command, not with the model's. Models claim things they did not do.
+- **No pictures are sent,** to no server. Faces and homes of other people are in them, and who agreed to send words did not agree to that. Finding faces gives
+  places as numbers, which is enough for most boxes. The price is that it cannot find a sign or a car by itself.
+- **No names of files either.** They say who and where. Main leaves them out of the answers field by field, and out of the app's sentences by looking for
+  them. A sentence with a path that it does not know is held back as a whole.
+- **No model is shipped or downloaded, and none is suggested as the default.** One that is good enough has several GB and a licence of its own, and would need a
+  second program beside WanGP to run. Many people have Ollama or LM Studio already, and these speak the same protocol. So the app needs no new
+  library either.
+- **Where a server is, is told by its address alone.** Asking the network what a name means could give another answer a moment later. A name that only looks private
+  counts as online, which asks once too often but never once too little. What a server on this PC passes on to others cannot be seen from outside. Ollama and
+  RulZ LLM Suite do that with some models and tell it when they are asked, so these are not offered there. Any other program could do it unseen.
+- **The talk is not saved.** It can hold what people say about others in their videos. The setup that came of it is saved with the project, and that is what
+  counts. The server, the model and the encrypted key are kept.
+- **One card for two.** The model and a render do not fit beside each other on most cards. They take turns, rather than that one of them fails halfway.
+- **Tried with real models** (the whole app on Linux): Nemotron 3.5 Lightning and LFM 3 1.7B on OpenRouter, Qwen3 1.7B in Ollama on the processor. What they
+  stumbled over is caught in `tools.ts` and `helper.ts`, not only asked for in the prompt: a frame and a second at once, places for a box before the answer of
+  `faces`, an empty answer, and "undo that" after several changes. A change is answered without what is against a render, or models report it as a failure.
+- **Ollama cuts off without a word** what is longer than its context, which is 4096 on many cards. So the app asks it for the size, sends less and tells the person.
+- **Not measured yet:** how much graphics memory is free in time, and larger models on a graphics card.
+
 ## Licences the app must handle
 
 - **crisalida-studio** (MIT): notice in `THIRD_PARTY_NOTICES.md`, shipped with the app, credit in About.
@@ -289,7 +321,7 @@ one photo per person, on a rented RTX 5070 Ti and a rented RTX 4060 Ti, both wit
   person: free below $10 million yearly revenue, say that results are AI-made, no pictures of real people without their consent.
 - **MiniMax H3 and TaoMate-RefVSR**: asked before the first TaoMate render, see below.
 
-No model is part of the setup program. WanGP downloads the LTX-2.5 models, about 43 GB, only after both yeses (WanGP and LTX),
+No model is part of the setup program, also none for the helper. WanGP downloads the LTX-2.5 models, about 43 GB, only after both yeses (WanGP and LTX),
 and those of TaoMate, about 42 GB, only after the answer for MiniMax H3.
 
 ### MiniMax H3 and TaoMate

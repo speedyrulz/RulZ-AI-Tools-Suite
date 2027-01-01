@@ -64,7 +64,7 @@ describe('show', () => {
         { id: 'b1', name: 'Boat', text: '', photo: false, shot: 1, x: 25, y: 50, width: 25, trust: 100, moves: 'glides', places: 2 },
         { id: 'b2', name: '', text: '', photo: false, shot: 2, x: 12.5, y: 12.5, width: 25, trust: 80, moves: 'still', places: 1 }
       ],
-      skin: now().skin, taomate: { text: '', repaint: 65, photos: 0 }, problem: null, undo: false, redo: false
+      skin: now().skin, taomate: { text: '', repaint: 65, photos: 0 }, problem: null, undo: false, redo: false, step: null
     })
     expect(saved()).toEqual([])
   })

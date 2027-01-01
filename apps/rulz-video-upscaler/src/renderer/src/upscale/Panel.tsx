@@ -11,15 +11,15 @@ import { RealSkin } from './RealSkin'
 import { StartArea } from './StartArea'
 import { Taomate } from './Taomate'
 
-export function Panel(props: { store: Store; s: State; app: AppState; source: OpenSource; project: Project; shots: Shot[] }): React.JSX.Element {
-  const { store, s, app, source, project, shots } = props
+export function Panel(props: { store: Store; s: State; app: AppState; source: OpenSource; project: Project; shots: Shot[]; /** The helper lies over the settings. */ covered: boolean }): React.JSX.Element {
+  const { store, s, app, source, project, shots, covered } = props
   const { info } = source
   const made = (size: SizeId): string => sizeText(sizeMade(info, project.mode, size))
   const several = shots.length > 1 && usesShots(project.mode)
   const smaller = smallerNote(info, project)
   return (
     <aside className="vu-panel" aria-label="What to do">
-      <div className="vu-panel__scroll">
+      <div className="vu-panel__scroll" inert={covered}>
         <section className="vu-section" aria-labelledby="vu-mode-h">
           <h2 id="vu-mode-h">What to do</h2>
           <Options<Mode>

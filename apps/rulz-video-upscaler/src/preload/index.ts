@@ -73,6 +73,15 @@ const api: Api = {
   commandsReady: call('commandsReady'),
   commandDone: call('commandDone'),
 
+  helperSetup: call('helperSetup'),
+  helperKey: call('helperKey'),
+  helperAgree: call('helperAgree'),
+  helperModels: call('helperModels'),
+  helperSend: call('helperSend'),
+  helperStop: call('helperStop'),
+  helperAnswer: call('helperAnswer'),
+  helperNew: call('helperNew'),
+
   openLink: call('openLink'),
   openFolder: call('openFolder')
 }
