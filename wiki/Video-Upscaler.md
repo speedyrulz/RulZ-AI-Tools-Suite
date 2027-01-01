@@ -3,7 +3,7 @@
 A Windows app that makes videos and pictures bigger and sharper on your own NVIDIA card. Open a clip, pick what to do,
 press Start, then compare before and after. Nothing is uploaded: the work is done on your PC.
 
-**What to expect:** it was tested with real renders on one clip and one card, an RTX 4060 Ti with 16 GB.
+**What to expect:** it was tested with real renders, mostly on one clip and one card, an RTX 4060 Ti with 16 GB.
 
 - Scenery and things that move slowly came out a little crisper than with plain enlarging. The gain is modest, and the real
   Full HD version of that clip still looked clearly better.
@@ -138,7 +138,9 @@ A box is cut out of the picture, enlarged, refined on its own and laid back with
 - **Size:** keep the box snug around its subject. It always has the shape 16:9.
 - **Follow the face:** go to a frame where the face is seen well, put the box on it and press the button. The box goes with the face through the
   whole shot. When the face is out of sight for more than 8 frames, or somebody else comes so close that the two could be mixed up, it stops there and says so: put the
-  box on the face again and press it once more. Look through the shot before you start: no render with such a box was made yet.
+  box on the face again and press it once more. Look through the shot before you start. In a test render the box
+  stayed on the face and its edge could not be seen, but it added almost nothing to a large face while **Stay true to the clip** was on. With that off, somebody
+  behind a fast-moving face came out smeared.
 - **Follows it:** for everything else that moves, place the box on a few frames and it glides between them.
 - **How closely it keeps to the video:** lower follows your words and photo more, and can also change a face more.
   Switch off **Stay true to the clip** to see such changes.

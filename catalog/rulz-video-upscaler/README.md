@@ -4,7 +4,7 @@ A Windows app that makes videos and pictures bigger and sharper on your own NVID
 press Start, then compare before and after. Nothing is uploaded: the work is done on your PC. Part of the RulZ AI Tools
 family.
 
-**What to expect:** it was tested with real renders on one clip and one card, an RTX 4060 Ti with 16 GB.
+**What to expect:** it was tested with real renders, mostly on one clip and one card, an RTX 4060 Ti with 16 GB.
 
 - Scenery and things that move slowly came out a little crisper than with plain enlarging. The gain is modest, and the real
   Full HD version of that clip still looked clearly better.
@@ -202,8 +202,16 @@ it, forwards and backwards to the ends of the shot. You can drag the box where i
 - The box gets larger when the face would not fit, as far as it can. Small faces work too: in the tests down to 28 pixels high in a 720p video.
 - Only for faces. Signs and objects have to be placed by hand.
 - It works on the processor, next to a render too. On four processor cores it took about 20 to 70 thousandths of a second per frame.
-- It was tried with films put together from two real faces. Faces turned fully away and groups of people were not tried, and no render with such a
-  box was made yet. Look through the shot before you start.
+- It was tried with films put together from two real faces and with one shot of a real film with three people. Faces turned fully away were not
+  tried. Look through the shot before you start.
+
+**What a real render showed** (one shot of 3 seconds, 854 pixels wide, to 2240 x 960 on an RTX 4070 Ti SUPER; a large face that moves fast):
+
+- The box stayed on the face, and its edge could not be seen.
+- With [Stay true to the clip](#stay-true-to-the-clip) on, the face stayed as steady as in the clip, but the box added almost
+  nothing to a face this large. Small faces were not rendered.
+- With it off, the face came out clearer than without a box where it moved fastest, but over the whole shot no closer to the real one. In those
+  fast frames the person behind came out smeared. Leave it on when the face moves fast and others are close.
 
 ### Remembered people and things
 
