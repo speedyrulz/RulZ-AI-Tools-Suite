@@ -21,6 +21,9 @@ export function isPicture(data: Buffer): boolean {
   return starts(0x89, 0x50, 0x4e, 0x47) || starts(0xff, 0xd8, 0xff) || starts(0x42, 0x4d) || (data.toString('latin1', 0, 4) === 'RIFF' && data.toString('latin1', 8, 12) === 'WEBP')
 }
 
+/** The name a photo is kept under. */
+export const photoId = (data: Buffer, type: string): string => `${createHash('sha256').update(data).digest('hex')}.${type}`
+
 export class Photos {
   /** Photos that were deleted for good. Nobody gets one while its file still waits for a program that holds it. */
   private readonly gone = new Set<string>()
@@ -52,7 +55,7 @@ export class Photos {
     if (!PHOTO_TYPES.includes(type) || !isPicture(data)) throw new UserError(`${name} is damaged or not a picture. Choose another file.`)
     if (data.length > MAX_BYTES) throw new UserError(`${name} is larger than 40 MB. Save a smaller copy and choose that one.`)
     await this.tidying
-    const id = `${createHash('sha256').update(data).digest('hex')}.${type}`
+    const id = photoId(data, type)
     this.gone.delete(id)
     if (!(await isFile(join(this.folder, id)))) {
       await writeAtomic(join(this.folder, id), data).catch((e) => {

@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { projectArgument, startArguments } from '../../src/main/argument'
+import { backgroundLockData, sentInBackground, sentMinimized } from '../../src/main/backgroundMode'
 import { PROJECT_TYPE } from '../../src/main/projectFile'
 import { APP_DIR } from './helpers'
 
@@ -24,6 +25,14 @@ describe('a double click in Explorer', () => {
     expect(startArguments(argv, 1, null)).toEqual([])
     expect(startArguments(argv, 1, 'C:\\b.rulzupscale')).toEqual(['C:\\b.rulzupscale'])
     expect(startArguments(['electron.exe', '.', 'C:\\a.rulzupscale'], 2, null)).toEqual(['.'])
+    expect(startArguments(['app.exe', '--minimized'], 1, null)).toEqual([])
+    expect(startArguments(argv, 1, 'C:\\b.rulzupscale', true)).toEqual(['--minimized', 'C:\\b.rulzupscale'])
+  })
+  it('is found beside --minimized, and the running app is told who sent it', () => {
+    expect(given('--minimized', 'C:\\a.rulzupscale')).toBe('C:\\a.rulzupscale')
+    const quiet = backgroundLockData({}, ['app.exe', '--minimized'])
+    expect([sentMinimized(quiet), sentInBackground(quiet)]).toEqual([true, false])
+    for (const other of [backgroundLockData({ RULZ_BACKGROUND: '1' }, ['app.exe']), null, [], { minimized: 'yes' }]) expect(sentMinimized(other)).toBe(false)
   })
   it('is set up for the ending the app saves', () => {
     expect(readFileSync(join(APP_DIR, 'electron-builder.yml'), 'utf8')).toMatch(new RegExp(`- ext: ${PROJECT_TYPE}\\r?\\n\\s+name: RulZVideoUpscaler\\.Project`))

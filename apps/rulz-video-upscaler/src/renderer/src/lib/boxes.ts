@@ -1,9 +1,10 @@
 // Making and changing boxes. Every function gives a new project and leaves the old one alone, so undo can keep it.
-import { centreAt, keyFrames, shotOfBox, type Shot } from '@shared/geometry'
+import { centreAt, keyFrames, MAX_BOXES, shotOfBox, type Shot } from '@shared/geometry'
 import type { Box, Followed, Project, SourceInfo } from '@shared/types'
 import { clampCentre, shownMiddle } from './stage'
 
 export const NEW_SIZE = 0.2
+export const FULL = `A project holds up to ${MAX_BOXES} boxes. Remove one first.`
 
 const change = (project: Project, id: string, to: (box: Box) => Box): Project => ({ ...project, boxes: project.boxes.map((b) => (b.id === id ? to(b) : b)) })
 
@@ -24,11 +25,11 @@ export function freeName(boxes: readonly Box[]): string {
   return `Box ${n}`
 }
 
-export function addBox(project: Project, info: SourceInfo, frame: number, centre: [number, number]): { project: Project; id: string } {
+export function addBox(project: Project, info: SourceInfo, frame: number, centre: [number, number], size = NEW_SIZE): { project: Project; id: string } {
   const id = freeId(project.boxes)
   const box: Box = {
-    id, name: freeName(project.boxes), text: '', photo: null, size: NEW_SIZE, trust: 1, moves: false,
-    keys: { [String(frame)]: clampCentre(info, centre, NEW_SIZE) }
+    id, name: freeName(project.boxes), text: '', photo: null, size, trust: 1, moves: false,
+    keys: { [String(frame)]: clampCentre(info, centre, size) }
   }
   return { project: { ...project, boxes: [...project.boxes, box] }, id }
 }

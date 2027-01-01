@@ -235,6 +235,11 @@ def test_it_is_only_on_the_face(real, tmp_path, check):
     check(tmp_path)
 
 
+def test_the_faces_of_a_picture(tmp_path):
+    pytest.importorskip("scipy")  # no torch: only the two small networks look at it
+    skin_checks.every_face_of_a_picture_is_named(tmp_path)
+
+
 def test_a_long_shot_is_followed_in_pieces(real, tmp_path, monkeypatch):
     from upscaler.skin import follow
     monkeypatch.setattr(follow, "PIECE", 36)

@@ -3,7 +3,8 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { afterEach } from 'vitest'
-import type { AppState, Job } from '@shared/types'
+import type { Answer, AppState, Job } from '@shared/types'
+import type { WindowAsk } from '../../src/main/commands'
 import { App, type AppDeps, type System } from '../../src/main/app'
 import type { EngineSpec } from '../../src/main/engine/host'
 import { Setup } from '../../src/main/wangp/pins'
@@ -81,8 +82,17 @@ export function installInto(engineDir: string, change: Record<string, unknown> =
   return places.root
 }
 
+/** What a window does with a command from outside. undefined: it never answers. */
+export type FakeWindow = (command: WindowAsk['command'], state: AppState) => Answer<unknown> | undefined | Promise<Answer<unknown> | undefined>
+/** As little as main needs from the window's view of the project. */
+export const fakeView: FakeWindow = (_command, { source }) =>
+  source ? { ok: true, value: { frame: 31, file: { name: source.info.name }, boxes: source.project.boxes, problem: null } } : { ok: false, message: 'No video or picture is open. Open one first.' }
+
 export interface TestApp {
   app: App
+  /** Commands that went to the window, and what it does with them. null: there is no window. */
+  toWindow: WindowAsk['command'][]
+  window: { does: FakeWindow | null }
   root: string
   /** What went to the window. */
   sent: AppState[]
@@ -96,6 +106,8 @@ export interface TestApp {
   ended: Job[]
   state: () => AppState
   call: (name: string, ...args: unknown[]) => Promise<{ ok: boolean; value: unknown; message: string }>
+  /** A command from outside. */
+  command: (cmd: string, args?: Record<string, unknown>, only?: unknown) => Promise<{ ok: boolean; value: any; message: string; why?: string }>
 }
 
 export interface TestAppOptions {
@@ -121,6 +133,8 @@ export async function startApp(o: TestAppOptions = {}): Promise<TestApp> {
   const how = { ...o.how }
   const sent: AppState[] = []
   const ended: Job[] = []
+  const toWindow: TestApp['toWindow'] = []
+  const window: TestApp['window'] = { does: fakeView }
   const system: System = {
     pickFile: async (title) => (used.push(['pickFile', title]), answers.file),
     pickFolder: async (title) => (used.push(['pickFolder', title]), answers.folder),
@@ -146,6 +160,16 @@ export async function startApp(o: TestAppOptions = {}): Promise<TestApp> {
     run: pcWith(CARD),
     fetch: () => Promise.reject(new TypeError('no internet in tests')),
     send: (state) => void sent.push(state),
+    sendCommand: ({ id, command }) => {
+      const { does } = window
+      if (!does) return false
+      toWindow.push(command)
+      // What the window knows is what was sent to it.
+      const state = sent.at(-1) ?? app.store.get()
+      void Promise.resolve(does(command, state)).then((a) => a && app.calls.commandDone(id, a))
+      return true
+    },
+    quit: () => void used.push(['quit', null]),
     jobEnded: (job) => void ended.push(job),
     host: { spawn: (spec) => fakeEngine(how)(spec) },
     libraries,
@@ -159,8 +183,11 @@ export async function startApp(o: TestAppOptions = {}): Promise<TestApp> {
   }
   later(() => app.shutdown())
   await app.begin()
+  await app.calls.commandsReady()
   return {
     app,
+    toWindow,
+    window,
     root,
     sent,
     seen,
@@ -169,7 +196,8 @@ export async function startApp(o: TestAppOptions = {}): Promise<TestApp> {
     how,
     ended,
     state: () => app.store.get(),
-    call: async (name, ...args) => (await app.calls[name](...args)) as { ok: boolean; value: unknown; message: string }
+    call: async (name, ...args) => (await app.calls[name](...args)) as { ok: boolean; value: unknown; message: string },
+    command: async (cmd, args = {}, only) => (await app.commands.run({ cmd, args, only })) as { ok: boolean; value: any; message: string }
   }
 }
 

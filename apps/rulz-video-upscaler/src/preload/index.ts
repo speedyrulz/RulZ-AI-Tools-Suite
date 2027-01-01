@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
+import type { Command } from '@shared/commands'
 import type { Api, AppState } from '@shared/types'
 
 declare const location: { search: string }
@@ -61,6 +62,16 @@ const api: Api = {
   measureParts: call('measureParts'),
   clearParts: call('clearParts'),
   engineLog: call('engineLog'),
+
+  onCommand: (listener) => {
+    const wrapped = (_e: Electron.IpcRendererEvent, ask: { id: number; command: Command }): void => listener(ask)
+    ipcRenderer.on('upscaler:event.command', wrapped)
+    return () => {
+      ipcRenderer.removeListener('upscaler:event.command', wrapped)
+    }
+  },
+  commandsReady: call('commandsReady'),
+  commandDone: call('commandDone'),
 
   openLink: call('openLink'),
   openFolder: call('openFolder')

@@ -1,8 +1,17 @@
 // What a call answers when it did not work: always a sentence for the person.
+import type { Why } from '@shared/commands'
 import type { Answer } from '@shared/types'
 
 /** A message written for the person. Everything else that is thrown is a fault of the app. */
-export class UserError extends Error {}
+export class UserError extends Error {
+  constructor(
+    message: string,
+    /** Given when it is not about one file alone. */
+    readonly why?: Why
+  ) {
+    super(message)
+  }
+}
 
 /** This one file cannot be used. Another one may. */
 export class BadFile extends UserError {}
@@ -43,6 +52,7 @@ export async function answer<T>(run: () => Promise<T> | T): Promise<Answer<T>> {
     return ok(await run())
   } catch (e) {
     if (!(e instanceof UserError)) console.error('RulZ Video Upscaler:', e)
-    return { ok: false, message: e instanceof UserError ? e.message : `Something unexpected went wrong. ${sentence(e)}` }
+    if (!(e instanceof UserError)) return { ok: false, message: `Something unexpected went wrong. ${sentence(e)}` }
+    return { ok: false, message: e.message, ...(e.why && { why: e.why }) }
   }
 }

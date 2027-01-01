@@ -212,6 +212,44 @@ describe('opening a project file', () => {
     expect(saved(a).map((p) => p.boxes[0].name)).toEqual(['Face'])
   })
 
+  it('asks nothing when the same project is opened again, but does when a photo in it is another one', async () => {
+    const a = await startApp()
+    const file = await savedFile(a)
+    a.answers.confirm = [true]
+    await a.call('openDropped', file)
+    const before = asked(a).length
+    await a.call('openDropped', file)
+    await opened(a, clip(a.root, 'other.mp4'))
+    await a.call('openDropped', file)
+    expect([asked(a).length, source(a).info.name, source(a).project.boxes.length]).toEqual([before, 'clip.mp4', 1])
+
+    const v = JSON.parse(readFileSync(file, 'utf8'))
+    const [key] = Object.keys(v.photos)
+    v.photos[key].data = Buffer.concat([Buffer.from(v.photos[key].data, 'base64'), Buffer.from('more')]).toString('base64')
+    put(file, JSON.stringify(v))
+    await a.call('openDropped', file)
+    expect(asked(a).length).toBe(before + 1)
+  })
+
+  it('asks when only the mode, size and so on were changed since then, and keeps them for Undo', async () => {
+    const a = await startApp()
+    const file = await savedFile(a)
+    await a.call('openDropped', file)
+    expect(asked(a)).toEqual([])
+    for (const change of [{ mode: 'upscale' }, { size: 'fullhd' }, { speed: 'full' }, { how: 'apart' }, { faithful: false }]) {
+      await a.call('saveProject', { ...source(a).project, ...change })
+      const before = asked(a).length
+      await a.call('openDropped', file)
+      expect([asked(a).length, source(a).project]).toEqual([before + 1, expect.objectContaining(change)])
+      const refused = await a.command('open', { path: file })
+      expect(refused.message).toMatch(/Allow that with replace/)
+      expect((await a.command('open', { path: file, replace: true })).ok).toBe(true)
+      expect(source(a)).toMatchObject({ project: { mode: 'objects', size: '2k', speed: 'fast', how: 'one', faithful: true }, opened: { before: change } })
+      expect(a.state().notice?.text).toMatch(/Undo brings back/)
+      expect(asked(a)).toHaveLength(before + 1)
+    }
+  })
+
   it('asks about words, Real skin and changed cuts too, but not about cuts the app found itself', async () => {
     const a = await startApp()
     await opened(a)

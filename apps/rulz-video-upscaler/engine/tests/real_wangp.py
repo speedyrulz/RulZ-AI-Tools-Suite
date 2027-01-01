@@ -308,7 +308,8 @@ def real_skin(bench):
     assert Path(look["after"]).is_file() and len(look["faces"]) == 1
     own = bench.folder / "skin"  # their films have names that the clips have too
     own.mkdir(exist_ok=True)
-    for check in (skin_checks.only_on_the_face, skin_checks.on_a_picture, skin_checks.small_faces_in_large_pictures, skin_checks.a_box_goes_with_a_face):
+    for check in (skin_checks.only_on_the_face, skin_checks.on_a_picture, skin_checks.small_faces_in_large_pictures, skin_checks.a_box_goes_with_a_face,
+                  skin_checks.every_face_of_a_picture_is_named):
         check(own)
     result = bench.done(source, skin={})
     assert calls and Path(result["files"][0]).name.endswith("_skin.mp4")

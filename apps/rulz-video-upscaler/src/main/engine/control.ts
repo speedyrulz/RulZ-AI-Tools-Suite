@@ -253,19 +253,19 @@ export class EngineControl {
     if (this.closed) throw new UserError('The app is closing.')
     // A render goes on with the settings it was started with.
     if (!forRender && this.d.rendering() && this.d.host.running) return
-    if (this.work && (this.work.inPlace || !this.launch)) throw new UserError('The engine is being installed. Try again when that is done.')
-    if (!this.launch) throw new UserError(this.why ?? NOT_SET_UP)
+    if (this.work && (this.work.inPlace || !this.launch)) throw new UserError('The engine is being installed. Try again when that is done.', 'app')
+    if (!this.launch) throw new UserError(this.why ?? NOT_SET_UP, 'app')
     const spec = await this.spec(this.launch).catch((e) => {
-      throw new UserError(`The engine folder cannot be used. ${sentence(e)}`)
+      throw new UserError(`The engine folder cannot be used. ${sentence(e)}`, 'app')
     })
     await this.d.host.ensure(spec)
   }
 
   /** Throws a sentence when a render cannot work. */
   mustBeReady(): void {
-    if (this.work) throw new UserError('The engine is being installed. Start again when that is done.')
-    if (this.state.status === 'missing') throw new UserError(NOT_SET_UP)
-    if (this.state.status !== 'ready') throw new UserError(this.why ?? NOT_SET_UP)
+    if (this.work) throw new UserError('The engine is being installed. Start again when that is done.', 'app')
+    if (this.state.status === 'missing') throw new UserError(NOT_SET_UP, 'app')
+    if (this.state.status !== 'ready') throw new UserError(this.why ?? NOT_SET_UP, 'app')
   }
 
   /** The engine is asked, and started for it when it does not run. */

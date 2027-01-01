@@ -18,6 +18,10 @@ const how = {
   follow: 'ok',
   /** false: the face is larger than any box. */
   fits: true,
+  /** Milliseconds before faces and models are answered, and what models says. */
+  faceMs: 0,
+  modelMs: 0,
+  models: null,
   held: true,
   ...JSON.parse(process.env.FAKE_ENGINE ?? '{}')
 }
@@ -127,15 +131,23 @@ const commands = {
     if (forgotten) fail('user', 'Stopped.')
     return { keys: { [shot[0]]: centre, [shot[1] - 1]: [99999, 50], [shot[1]]: [1, 1], x: [2, 2], [shot[0] + 1]: ['a', 2] }, size: 0.3, from: 0, to: 9999, fits: how.fits, ends: [null, 'near'] }
   },
+  async faces({ path, frame }) {
+    process.stderr.write(`faces ${basename(path)} ${frame}\n`)
+    await wait(how.faceMs)
+    if (frame === 13) fail('user', 'This frame is not in the video.')
+    // Not from left to right, and the last one is no face at all.
+    return { faces: [{ x: 960, y: 180, size: 640 }, { x: 320, y: 360, size: 128 }, { x: 1300, y: 720, size: 4 }, { x: 'a', y: 1, size: 1 }] }
+  },
   forget({ path, only }) {
     forgotten = true
     process.stderr.write(`forgets ${basename(path)}${only ? ` (${only})` : ''}\n`)
     return {}
   },
   warm: () => ({ version: '24.11' }),
-  models: () => {
+  models: async () => {
+    await wait(how.modelMs)
     say({ event: 'engine', loaded: true, held: how.held })
-    return { state: 'partial', missing: [{ name: 'a.safetensors', bytes: 5 }, { name: 'b.safetensors', bytes: null }], hdr: [{ name: 'h.safetensors', bytes: 3 }], taomate: [{ name: 't.safetensors', bytes: 4 }] }
+    return how.models ?? { state: 'partial', missing: [{ name: 'a.safetensors', bytes: 5 }, { name: 'b.safetensors', bytes: null }], hdr: [{ name: 'h.safetensors', bytes: 3 }], taomate: [{ name: 't.safetensors', bytes: 4 }] }
   },
   start({ job }) {
     if (running) fail('busy', 'A render is running.')

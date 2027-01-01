@@ -4,6 +4,7 @@
 import { promises as fs } from 'node:fs'
 import { join } from 'node:path'
 import { H3_BASES, H3_LICENCE, LICENCES, type Answer, type AppState, type FolderKind, type Job, type Settings } from '@shared/types'
+import { Commands, type CommandLimits, type WindowAsk } from './commands'
 import { EMPTY_ENGINE, EngineControl } from './engine/control'
 import { EngineHost, type HostDeps } from './engine/host'
 import { answer, fileProblem, sentence, UserError } from './errors'
@@ -67,6 +68,10 @@ export interface AppDeps {
   run: Run
   fetch: typeof fetch
   send: (state: AppState) => void
+  /** Hands the window a command from outside. False when there is no window. */
+  sendCommand?: (ask: WindowAsk) => boolean
+  /** Closes the app, asked for by a command. */
+  quit?: () => void
   settingsChanged?: (settings: Settings) => void
   /** A render ended by itself. */
   jobEnded?: (job: Job) => void
@@ -77,6 +82,7 @@ export interface AppDeps {
   libraries?: string
   realPath?: EngineFolderRules['realPath']
   stopMs?: number
+  commandLimits?: Partial<CommandLimits>
 }
 
 export type Calls = Record<string, (...args: unknown[]) => Promise<unknown>>
@@ -110,6 +116,7 @@ export class App {
   readonly host: EngineHost
   readonly engine: EngineControl
   readonly jobs: Jobs
+  readonly commands: Commands
   readonly calls: Calls
   private readonly setup: Setup
   private readonly projects: Projects
@@ -122,6 +129,10 @@ export class App {
   private saving: Promise<unknown> = Promise.resolve()
   /** Photos are being taken out for good. A render that is started meanwhile waits, or it would look for one that is gone. */
   private removing: Promise<unknown> | null = null
+  /** Install was pressed, and the drive and the card are still being looked at. */
+  private installBegins = false
+  /** The first look at the PC, null when it is over. */
+  private beginning: Promise<unknown> | null = null
 
   constructor(private readonly d: AppDeps) {
     const data = (name: string): string => join(d.dataDir, name)
@@ -163,13 +174,31 @@ export class App {
       ended: d.jobEnded,
       stopMs: d.stopMs
     })
+    this.commands = new Commands({
+      store: this.store,
+      engine: this.engine,
+      jobs: this.jobs,
+      sources: this.sources,
+      photos: this.photos,
+      open: (path, replace) => this.open(path, { quiet: true, replace }),
+      start: (into, check) => this.start(into, check),
+      lookAtResults: () => this.lookAtResults(),
+      busy: () => this.busy,
+      quit: () => d.quit?.(),
+      begun: () => this.beginning,
+      send: (ask) => d.sendCommand?.(ask) ?? false,
+      limits: d.commandLimits
+    })
     this.calls = this.makeCalls()
   }
 
   /** The first look at the PC and at the results. The window can open meanwhile. */
   async begin(): Promise<void> {
     const engine = this.engine.look()
-    await Promise.all([this.lookAtResults(), this.showKnown(), this.photos.tidy(this.usedPhotos()), engine.then(() => this.tidy())])
+    const all = Promise.all([this.lookAtResults(), this.showKnown(), this.photos.tidy(this.usedPhotos()), engine.then(() => this.tidy())])
+    // Commands wait for it. When it fails they say themselves what is missing.
+    this.beginning = all.catch(() => undefined).then(() => (this.beginning = null))
+    await all
   }
 
   private async tidy(): Promise<void> {
@@ -200,17 +229,43 @@ export class App {
     this.store.flush()
   }
 
-  private open(path: string): Promise<void> {
-    return isProject(path) ? this.sources.openProject(path) : this.sources.open(path)
+  /** False when something else was opened meanwhile. `quiet`: refuses instead of asking a question. `replace`: what it would ask about the
+   *  setup that is there is allowed. */
+  private open(path: string, how: { quiet?: boolean; replace?: boolean } = {}): Promise<boolean> {
+    return isProject(path) ? this.sources.openProject(path, how) : this.sources.open(path)
+  }
+
+  /** `check`: throws when it must not begin after all. Nothing is waited for between it and the render. */
+  private async start(into?: string, check?: () => void): Promise<void> {
+    if (this.removing) await this.removing
+    this.notWhenClosing()
+    check?.()
+    await this.jobs.start(into)
   }
 
   /** What would be lost if the app closed now. */
   get busy(): 'render' | 'install' | null {
-    return this.jobs.running ? 'render' : this.engine.installing ? 'install' : null
+    return this.jobs.running ? 'render' : this.engine.installing || this.installBegins ? 'install' : null
+  }
+
+  /** `quit` was answered: what begins now would be ended without a question. */
+  private notWhenClosing(): void {
+    if (this.commands.closing) throw new UserError('The app is closing.')
+  }
+
+  private async install(): Promise<void> {
+    this.notWhenClosing()
+    this.installBegins = true
+    try {
+      await this.engine.install()
+    } finally {
+      this.installBegins = false
+    }
   }
 
   /** Ends the render, the install and the engine, and waits until everything is written. */
   async shutdown(): Promise<void> {
+    this.commands.close()
     await this.jobs.stopAndWait()
     await this.engine.dispose()
     await Promise.all([this.settings.idle(), this.saving])
@@ -371,7 +426,7 @@ export class App {
         this.store.flush()
         return result
       }
-    const open = (path: string): Promise<void> => this.open(path)
+    const open = async (path: string): Promise<void> => void (await this.open(path))
     return {
       state: async () => this.store.get(),
       setSettings: call(async (patch) => {
@@ -399,7 +454,7 @@ export class App {
         if (path) await open(path)
       }),
       openDropped: call((path) => open(droppedPath(path))),
-      openResultAsSource: call((id) => this.sources.open(this.results.path(resultId(id), 0))),
+      openResultAsSource: call((id) => open(this.results.path(resultId(id), 0))),
       closeSource: call(() => this.sources.close()),
       saveProject: call((project) => {
         const mine = this.sources.save(project)
@@ -422,10 +477,7 @@ export class App {
       forget: call((id, everywhere) => this.remove(() => this.forget(resultId(id), flag(everywhere)))),
       forgetEverything: call(() => this.remove(() => this.forgetEverything())),
 
-      start: call(async () => {
-        if (this.removing) await this.removing
-        await this.jobs.start()
-      }),
+      start: call(() => this.start()),
       stop: call((force) => this.jobs.stop(flag(force))),
 
       showResult: call(async (id, file) => {
@@ -448,7 +500,7 @@ export class App {
       }),
 
       checkEngine: call(() => this.engine.check()),
-      install: call(() => this.engine.install()),
+      install: call(() => this.install()),
       cancelInstall: call(() => this.engine.cancelInstall()),
       checkModels: call(() => this.engine.checkModels()),
       releaseMemory: call(() => this.engine.release()),
@@ -462,6 +514,9 @@ export class App {
         }
       }),
       engineLog: call(() => this.engine.log()),
+
+      commandsReady: call(() => this.commands.windowReady()),
+      commandDone: call((id, given) => this.commands.windowDone(id, given)),
 
       openLink: call((link) => {
         if (typeof link !== 'string' || !Object.hasOwn(LINKS, link)) return refuse()

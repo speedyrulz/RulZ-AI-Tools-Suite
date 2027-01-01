@@ -368,3 +368,37 @@ describe('Follow the face', () => {
     expect([button('Cancel'), button('Follow the face')!.hasAttribute('disabled'), button('Follow the face')!.getAttribute('title')]).toEqual([undefined, true, 'Another box is being followed'])
   })
 })
+
+describe('a command from outside', () => {
+  const send = (args: Record<string, string | number>, cmd: 'add-box' | 'box' = 'add-box'): Promise<unknown> => act(() => fake.send({ cmd, args }))
+
+  it('chooses its box, but never takes the keyboard out of a field or another box', async () => {
+    await open(app({ source: source({ project: project({ boxes: [box()] }) }) }))
+    await act(async () => store.chooseBox('b1'))
+    const name = root.querySelector('.vu-boxedit input')!
+    await act(async () => name.focus())
+    await send({ x: 25, y: 25 })
+    expect([focused(), store.getState().boxId]).toEqual([name, 'b1'])
+    const onStage = root.querySelector('[data-box="b1"]')!
+    await act(async () => onStage.focus())
+    await send({ box: 'b2', width: 30 }, 'box')
+    expect([focused(), store.getState().boxId]).toEqual([onStage, 'b1'])
+    await act(async () => onStage.blur())
+    await send({ box: 'b2', width: 35 }, 'box')
+    expect([focused(), store.getState().boxId]).toEqual([null, 'b2'])
+  })
+
+  it('waits until the mouse lets a box go', async () => {
+    await open(app({ source: source({ project: project({ boxes: [box()] }) }) }))
+    const pic = root.querySelector('.vu-pic')!
+    Object.assign(pic, { setPointerCapture: () => undefined })
+    const at = (clientX: number): object => ({ button: 0, pointerId: 1, clientX, clientY: 300 })
+    await act(async () => void root.querySelector('[data-box="b1"]')!.fire('pointerdown', at(400)))
+    let answered = false
+    const asked = fake.send({ cmd: 'add-box', args: { x: 50, y: 50 } }).then(() => (answered = true))
+    await act(async () => { for (let i = 0; i < 12; i++) await Promise.resolve() })
+    expect([answered, store.getState().project!.boxes.length]).toEqual([false, 1])
+    await act(async () => { pic.fire('pointerup', at(400)); await asked })
+    expect(store.getState().project!.boxes).toHaveLength(2)
+  })
+})

@@ -4,18 +4,20 @@ import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, net, Notificati
 import type { Settings } from '@shared/types'
 import { App, type System } from './app'
 import { projectArgument, startArguments } from './argument'
-import { backgroundLockData, isBackgroundMode, sentInBackground } from './backgroundMode'
+import { backgroundLockData, isBackgroundMode, isMinimized, sentInBackground, sentMinimized } from './backgroundMode'
+import { CommandPipe } from './commandPipe'
+import { codeOf } from './errors'
 import { writeAtomic } from './files'
 import { FOLDER_NAME } from './folders'
-import { registerIpc, STATE_CHANNEL } from './ipc'
+import { COMMAND_CHANNEL, registerIpc, STATE_CHANNEL } from './ipc'
 import { noteFor, notificationFor } from './jobEnd'
 import { keepAwake } from './keepAwake'
 import { MEDIA_SCHEME } from './media'
-import { quitGuard } from './quit'
+import { closeWindow, quitGuard } from './quit'
 import { postJobNote } from './rulzEvents'
 import { indexHtmlPath, isTrustedSender, isTrustedUrl, type SenderEventLike, type TrustedPage } from './trust'
 import { Runner } from './wangp/run'
-import { MIN_HEIGHT, MIN_WIDTH, restoreBounds } from './windowBounds'
+import { MIN_HEIGHT, MIN_WIDTH, restoreBounds, showFirst } from './windowBounds'
 
 const NAME = 'RulZ Video Upscaler'
 const isDev = !app.isPackaged && !!process.env.ELECTRON_RENDERER_URL
@@ -29,6 +31,7 @@ protocol.registerSchemesAsPrivileged([{ scheme: MEDIA_SCHEME, privileges: { stan
 
 let win: BrowserWindow | null = null
 let upscaler: App | null = null
+let pipe: CommandPipe | null = null
 /** The person said "Stop and close", or nothing runs any more. */
 let mayClose = false
 let asking = false
@@ -38,6 +41,8 @@ let sessionEnding = false
 let leaving = false
 /** The person started the app again meanwhile. */
 let startAgain = false
+/** The command line did, so the new window stays minimized. */
+let againMinimized = true
 /** How many arguments start the app itself: in development its folder is one. */
 const OWN = app.isPackaged ? 1 : 2
 /** A project that was double-clicked and is not opened yet. */
@@ -103,10 +108,8 @@ function openWindow(me: App): void {
   })
   win = w
   w.once('ready-to-show', () => {
-    // RULZ_BACKGROUND (an agent testing the app): on the taskbar, minimized, not in front of the user's work
-    if (isBackgroundMode()) w.minimize()
-    else if (bounds.maximized) w.maximize()
-    else w.show()
+    // RULZ_BACKGROUND (an agent testing the app) and the command line: on the taskbar, minimized, not in front of the user's work
+    showFirst(w, bounds.maximized, isBackgroundMode() || isMinimized(process.argv))
   })
   w.on('close', (e) => {
     if (!w.isMinimized()) {
@@ -130,7 +133,15 @@ function openWindow(me: App): void {
     runner.killAllSync()
     me.host.killSync()
   })
-  w.on('closed', () => (win = null))
+  w.on('closed', () => {
+    win = null
+    me.commands.windowLeft()
+  })
+  // Nobody answers a command any more when the page is loaded anew or has crashed.
+  w.webContents.on('did-start-navigation', (e) => {
+    if (e.isMainFrame && !e.isSameDocument) me.commands.windowLeft()
+  })
+  w.webContents.on('render-process-gone', () => me.commands.windowLeft())
   w.on('focus', () => void me.lookAtResults().catch(() => undefined))
   w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   w.webContents.on('will-navigate', (e, url) => {
@@ -244,6 +255,12 @@ async function main(): Promise<void> {
     send: (state) => {
       if (win && !win.isDestroyed()) win.webContents.send(STATE_CHANNEL, state)
     },
+    sendCommand: (ask) => {
+      if (!win || win.isDestroyed() || win.webContents.isDestroyed()) return false
+      win.webContents.send(COMMAND_CHANNEL, ask)
+      return true
+    },
+    quit: () => (win && !win.isDestroyed() ? closeWindow(win) : app.quit()),
     settingsChanged: applyTheme,
     jobEnded: (job) => {
       const note = noteFor(job, Date.now())
@@ -260,16 +277,23 @@ async function main(): Promise<void> {
   protocol.handle(MEDIA_SCHEME, (request) => me.media.answer(request))
   registerIpc(ipcMain, me.calls, (event) => !!win && !win.isDestroyed() && isTrustedSender(event as SenderEventLike, win.webContents.mainFrame, trustedPage()))
   openWindow(me)
-  await me.begin().catch((e) => console.error(`${NAME}: the first look at the engine failed:`, e))
+  const first = me.begin().catch((e) => console.error(`${NAME}: the first look at the engine failed:`, e))
+  pipe = new CommandPipe({ dataDir: app.getPath('userData'), run: (given) => me.commands.run(given) })
+  // The app works without the command line. The message of Node holds the name of the pipe, so only its code is told.
+  void pipe.start().catch((e) => console.error(`${NAME}: the command line cannot be used: ${codeOf(e)}`))
+  await first
   begun = true
   openGiven()
 }
 
 app.on('second-instance', (_e, argv, _cwd, data) => {
   given = projectArgument(argv, OWN) ?? given
-  if (leaving) startAgain = true
-  else {
-    if (!sentInBackground(data)) bringForward()
+  const minimized = sentMinimized(data)
+  if (leaving) {
+    startAgain = true
+    againMinimized &&= minimized
+  } else {
+    if (!sentInBackground(data) && !minimized) bringForward()
     openGiven()
   }
 })
@@ -280,6 +304,7 @@ app.on('before-quit', (e) => {
   if (!upscaler || sessionEnding) return
   const me = upscaler
   leaving = true
+  pipe?.close()
   holdQuit(e, async () => {
     await me.shutdown()
     awake.release()
@@ -287,9 +312,10 @@ app.on('before-quit', (e) => {
 })
 // Whatever is left when the clean-up took too long.
 app.on('will-quit', () => {
+  pipe?.close()
   runner.killAllSync()
   upscaler?.host.killSync()
-  if (startAgain) app.relaunch({ args: startArguments(process.argv, OWN, given) })
+  if (startAgain) app.relaunch({ args: startArguments(process.argv, OWN, given, againMinimized) })
 })
 
 if (primary) {

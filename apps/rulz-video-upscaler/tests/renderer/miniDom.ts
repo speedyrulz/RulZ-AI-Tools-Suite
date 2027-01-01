@@ -229,6 +229,7 @@ export function miniDom(win: object = {}): MiniNode {
   Object.assign(html, { classList: { toggle: () => undefined } })
   Object.assign(doc, {
     body,
+    hasFocus: () => true,
     compatMode: 'CSS1Compat',
     oninput: null, // tells React that input events work here
     documentElement: html,

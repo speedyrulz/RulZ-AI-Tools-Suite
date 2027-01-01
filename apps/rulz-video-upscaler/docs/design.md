@@ -256,6 +256,30 @@ one photo per person, on a rented RTX 5070 Ti and a rented RTX 4060 Ti, both wit
 | Another skin for each face | Needs a face to be known again from shot to shot |
 | Words per window | The boxes do the same job more directly |
 
+### The command line
+
+`rulz-upscale.cmd` gives other programs the app's own commands. The list is `src/shared/commands.ts`, the way they travel is in
+[commands.md](commands.md).
+
+- **It is the same app, not a second one.** Two programs that render would fight over the card, the kept parts and the saved projects. So a command
+  goes to the running app, and when none runs, one is started minimized. The person sees in the window what happens.
+- **The window owns the project.** It has the project and its Undo steps already. A second copy in main would be a second truth, so what changes the
+  setup runs in the window, as the same step of Undo that a click makes. Main does the files, the faces and the render.
+- **A pipe with a key, no port.** A web page can reach a port on this PC, but not a named pipe. Its name and its key are random and new at every start,
+  in a file that only this Windows account can read. What runs under the same account could read the app's files anyway.
+- **Electron as Node:** the installed program runs the command line itself (`ELECTRON_RUN_AS_NODE`), so nothing has to be installed beside it and
+  no second runtime is shipped.
+- **Commands that belong together name their file.** The window stays usable, and two programs can send at the same time. So `render` sends the number of
+  the opening with every command, and one that comes too late is refused, not carried out on somebody else's file.
+- **No dialogs.** Nobody may be there to answer one, and the command would wait for ever. What the window would ask is refused with a sentence that
+  says what to do.
+- **No consent to a licence.** Only a person can agree, and a program that types is none. There is no command for it: the render is refused and the
+  person agrees in the window. A download is not a licence, but large, so it needs `--download` each time.
+- **Nothing that cannot be taken back:** no command deletes a file, forgets a person or changes a setting. `save-project` writes over a file only
+  with `--replace`.
+- **Finding faces** (`faces` in the protocol) gives only places on one frame, so that a program that cannot see the picture can put a box on a face. It
+  says where a face is, never whose.
+
 ## Licences the app must handle
 
 - **crisalida-studio** (MIT): notice in `THIRD_PARTY_NOTICES.md`, shipped with the app, credit in About.

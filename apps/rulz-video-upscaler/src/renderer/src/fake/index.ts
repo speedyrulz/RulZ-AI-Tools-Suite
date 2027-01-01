@@ -4,6 +4,7 @@ import { H3_LICENCE, LICENCES, NO_SKIN, NO_TAOMATE, type Answer, type Api, type 
 import { clockOf } from '@shared/geometry'
 import { withoutPhoto } from '@shared/photos'
 import type { Store } from '../store'
+import type { Command } from '@shared/commands'
 import { clip, DEMO, picture, portrait } from './demo'
 
 export const SCENES = ['empty', 'no-engine', 'broken', 'installing', 'engine', 'own', 'open', 'looking', 'boxes', 'hdr', 'taomate', 'skin', 'skin-look', 'skin-none', 'known', 'remember', 'follow', 'follow-lost', 'running', 'downloading', 'stopping', 'done', 'error', 'results', 'results-empty', 'compare', 'compare-picture', 'picture', 'project'] as const
@@ -63,7 +64,7 @@ export async function makeFakeApi(): Promise<Api> {
   ] : []
   /** As the engine answers for something that moves much: a place every second frame. */
   const lively = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [String(i * 2), [214 + i * 18.6, 500 + 14 * Math.sin(i / 3)] as [number, number]]))
-  const open = (info: SourceInfo, patch: Partial<Project> = {}): OpenSource => ({ info, url: before, preview: 'none', looking: false, following: null, project: project(info, patch), revision: 1, opened: null })
+  const open = (info: SourceInfo, patch: Partial<Project> = {}): OpenSource => ({ info, url: before, preview: 'none', looking: false, following: null, project: project(info, patch), turn: 1, revision: 1, opened: null })
   const engineOff = ['no-engine', 'installing', 'broken'].includes(scene)
   const own = scene === 'own'
 
@@ -135,6 +136,18 @@ export async function makeFakeApi(): Promise<Api> {
       } else patchJob({ state: 'running', stage: share < 0.6 ? 'The whole picture' : 'Boat', detail: `Drawing detail, step ${1 + Math.floor((share * 24) % 8)} of 8`, progress: share, elapsed: share * 20, left: (1 - share) * 400, part: { n: share < 0.6 ? 1 : 2, of: 2 }, shot: null })
     }, 200)
   }
+
+  // In the browser's console: command('add-box', { x: 50, y: 50 })
+  let perform: ((ask: { id: number; command: Command }) => void) | null = null
+  let asks = 0
+  const waiting = new Map<number, (answer: Answer<unknown>) => void>()
+  Object.assign(window, {
+    command: (cmd: Command['cmd'], args: Command['args'] = {}) => new Promise((resolve) => {
+      if (!perform) return resolve({ ok: false, message: 'The window does not listen yet.' })
+      waiting.set(++asks, resolve)
+      perform({ id: asks, command: { cmd, args } })
+    })
+  })
 
   const api: Api = {
     state: () => Promise.resolve(state),
@@ -245,6 +258,18 @@ export async function makeFakeApi(): Promise<Api> {
     measureParts: ok,
     clearParts: () => (engine({ partsBytes: 0 }), ok()),
     engineLog: () => done(Array.from({ length: 60 }, (_v, i) => `12:0${Math.floor(i / 10)}:${String((i * 7) % 60).padStart(2, '0')}  step ${i + 1} of the demo log`)),
+    onCommand: (listener) => {
+      perform = listener
+      return () => {
+        if (perform === listener) perform = null
+      }
+    },
+    commandsReady: ok,
+    commandDone: (id, answer) => {
+      waiting.get(id)?.(answer)
+      waiting.delete(id)
+      return ok()
+    },
     openLink: ok,
     openFolder: ok
   }
