@@ -1,6 +1,6 @@
 // What the person set up for each source, kept by the source's stamp in projects.json, so that opening a file again brings
 // it back. A project that comes from the window or from the file is checked field by field.
-import { cleanCuts, clockOf, MAX_BOXES, retime, sameClock } from '@shared/geometry'
+import { cleanCuts, clockOf, MAX_ALL_KEYS, MAX_BOXES, MAX_KEYS, retime, sameClock } from '@shared/geometry'
 import { MAX_TAOMATE_PHOTOS, NO_SKIN, REPAINT, SKIN_MOST_SEED, SKINS, type Box, type Clock, type How, type Mode, type Photo, type Project, type SizeId, type Skin, type SourceInfo, type Speed, type Taomate, type TaomatePhoto } from '@shared/types'
 import { isRecord, JsonFile } from './files'
 
@@ -42,9 +42,11 @@ function cleanClock(v: unknown, info: SourceInfo): Clock {
 async function cleanBox(given: unknown, info: SourceInfo, frames: number, findPhoto: FindPhoto): Promise<Box | null> {
   if (!isRecord(given) || typeof given.id !== 'string' || !/^[\w-]{1,64}$/.test(given.id) || !isRecord(given.keys)) return null
   const keys: Box['keys'] = {}
+  let count = 0
   for (const [frame, at] of Object.entries(given.keys)) {
     if (!/^\d{1,9}$/.test(frame) || Number(frame) >= Math.max(frames, 1) || !Array.isArray(at) || !isNumber(at[0]) || !isNumber(at[1])) continue
     keys[String(Number(frame))] = [between(at[0], 0, info.width, 0), between(at[1], 0, info.height, 0)]
+    if (++count === MAX_KEYS) break
   }
   if (Object.keys(keys).length === 0) return null
   return {
@@ -90,9 +92,16 @@ export async function cleanProject(given: unknown, info: SourceInfo, findPhoto: 
   const clock = info.kind === 'image' ? clockOf(info) : cleanClock(v.clock, info)
   const cuts = found && cleanCuts(found, clock.frames)
   const boxes: Box[] = []
+  const ids = new Set<string>()
+  const starts = new Set(cuts)
+  let places = 0
   for (const one of Array.isArray(v.boxes) ? v.boxes.slice(0, MAX_BOXES) : []) {
     const box = await cleanBox(one, info, clock.frames, findPhoto)
-    if (box && !boxes.some((b) => b.id === box.id)) boxes.push(box)
+    if (!box || ids.has(box.id)) continue
+    places += Object.keys(box.keys).length
+    if (places > MAX_ALL_KEYS) break
+    ids.add(box.id)
+    boxes.push(box)
   }
   const project: Project = {
     stamp: info.stamp,
@@ -100,7 +109,7 @@ export async function cleanProject(given: unknown, info: SourceInfo, findPhoto: 
     ...options(v, info.kind === 'image'),
     cuts,
     // A single shot has no tick to switch it on again.
-    skipped: cuts && cuts.length > 1 ? [...new Set(numbers(v.skipped) ?? [])].filter((s) => cuts.includes(s)) : [],
+    skipped: cuts && cuts.length > 1 ? [...new Set(numbers(v.skipped) ?? [])].filter((s) => starts.has(s)) : [],
     boxes,
     taomate: await cleanTaomate(v.taomate, findPhoto),
     skin: cleanSkin(v.skin)

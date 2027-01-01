@@ -69,6 +69,8 @@ interface HostEvents {
   job: [job: Record<string, unknown>]
   /** WanGP was loaded, or graphics memory taken or given back. */
   memory: [loaded: boolean, held: boolean]
+  /** How much of a shot a face was followed through. */
+  follow: [share: number]
   running: [running: boolean]
   exit: [exit: EngineExit]
 }
@@ -267,6 +269,7 @@ export class EngineHost extends EventEmitter<HostEvents> {
     }
     if (message.event === 'job' && isRecord(message.job)) this.emit('job', message.job)
     else if (message.event === 'engine') this.emit('memory', message.loaded === true, message.held === true)
+    else if (message.event === 'follow' && typeof message.share === 'number') this.emit('follow', message.share)
   }
 
   private say(line: string): void {

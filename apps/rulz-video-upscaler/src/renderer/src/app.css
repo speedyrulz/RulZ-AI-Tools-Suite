@@ -15,6 +15,8 @@ ul { padding: 0; list-style: none; }
 .vu-cut { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .vu-wide { width: 100%; }
 .vu-start { align-self: flex-start; }
+.vu-followface { display: flex; flex-direction: column; gap: var(--space-2); }
+.vu-followface .vu-row { align-items: center; }
 .vu-row { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .vu-hint { font: var(--text-ui); color: var(--muted); }
 .vu-p { font: var(--text-body); color: var(--body); }
@@ -127,6 +129,7 @@ ul { padding: 0; list-style: none; }
 /* the marks line up with the middle of the handle, which stops half its width before each end */
 .vu-scrub__marks { position: absolute; inset: 0 9px; pointer-events: none; }
 .vu-scrub__cut { position: absolute; top: 2px; bottom: 2px; width: 3px; margin-left: -1.5px; border-radius: 1px; background: var(--text); box-shadow: 0 0 0 2px var(--bg); }
+.vu-scrub__path { position: absolute; top: -2px; height: 3px; border-radius: 2px; background: var(--muted); }
 .vu-scrub__marks .vu-key { position: absolute; top: -5px; margin-left: -4.5px; color: var(--muted); }
 .vu-scrub__marks .vu-key.is-here { color: var(--accent); }
 .vu-transport__row { display: flex; align-items: center; gap: var(--space-1); }
@@ -354,7 +357,7 @@ body:has(.vu-compare) .vu-toasts { left: var(--rail-width-collapsed); right: 0; 
   .rz-switch[aria-checked="true"]::after { background: HighlightText; }
   .vu-range::-webkit-slider-runnable-track { forced-color-adjust: none; box-sizing: border-box; border: 1px solid ButtonText; background: linear-gradient(to right, Highlight var(--fill), Canvas var(--fill)); }
   .vu-range::-webkit-slider-thumb { forced-color-adjust: none; border-color: Canvas; background: ButtonText; }
-  .vu-scrub__cut, .vu-key, .vu-wipe::before { forced-color-adjust: none; background: ButtonText; }
+  .vu-scrub__cut, .vu-scrub__path, .vu-key, .vu-wipe::before { forced-color-adjust: none; background: ButtonText; }
   .vu-scrub__marks .vu-key.is-here { background: Highlight; }
   .vu-wipe__knob { border: 2px solid ButtonText; }
   .vu-box.is-chosen { forced-color-adjust: none; border-color: Highlight; }

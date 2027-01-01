@@ -11,6 +11,7 @@ from pathlib import Path
 from . import media, skin
 from .errors import UserError
 from .refine import shots
+from .skin import box
 
 FOLDERS = ("parts", "shots", "thumbs", "previews", "skin", "stills", "wangp")
 MEASURED = {"frames": int, "fps": float, "start": float, "steady": bool, "interlaced": bool}  # of a Clip: only a look at all of it tells
@@ -78,6 +79,7 @@ class Work:
 
     def readable(self, path):
         """The file to read: this one, or a copy with one clock when it is made of pieces."""
+        media.refuse_lists(path)
         if os.path.splitext(path)[1].lower() not in media.PIECES:
             return path
         stamp = media.stamp_of(path)
@@ -151,6 +153,17 @@ class Work:
         clip = None if picture else self.clip(path)[0]
         clock = [] if clip is None else [clip.fps, clip.start, clip.steady]
         return skin.still(media.read_image(path) if picture else None, clip, digest(stamp, *clock), frame, shot, how, width, face, self.path("stills"))
+
+    def follow(self, path, shot, frame, centre, size, say, check):
+        """Where a box has to be so that it goes with the face in it."""
+        path = os.path.abspath(path)
+        if media.is_image(path):
+            raise UserError("A picture does not move.")
+        clip = self.clip(path)[0]
+        shot = (shot[0], min(shot[1], clip.frames))
+        if frame >= shot[1]:
+            raise UserError("This frame is not in the shot.")
+        return box.follow_box(clip, shot, frame, centre, size, str(self.path("stills", "following.part.mp4")), say, check)
 
     # ---- size and clearing ----
 

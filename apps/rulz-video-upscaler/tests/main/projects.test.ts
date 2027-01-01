@@ -23,6 +23,19 @@ describe('a project from the window', () => {
     expect(await cleanProject(project, info(), none)).toEqual(project)
   })
 
+  it('is read in a moment, however long its lists are, and no box has endless places', async () => {
+    const cuts = Array.from({ length: 100_000 }, (_, i) => i * 20)
+    const keys = Object.fromEntries(Array.from({ length: 6000 }, (_, i) => [String(i), [640, 200]]))
+    const boxes = Array.from({ length: 60 }, (_, i) => ({ ...box, id: `b${i}`, keys }))
+    const long = info({ frames: 2_000_000, seconds: 80_000 })
+    const began = Date.now()
+    const read = await cleanProject({ clock: { ...clock, frames: 2_000_000, fps: 25 }, cuts, skipped: cuts, boxes }, long, none)
+    expect(Date.now() - began).toBeLessThan(5000) // one search through all cuts per cut took minutes
+    expect(read.skipped.length).toBeGreaterThan(90_000)
+    expect(Object.keys(read.boxes[0]!.keys)).toHaveLength(4800) // 5000 at 25 frames a second, now at 24
+    expect(read.boxes).toHaveLength(40)
+  })
+
   it('loses what the source does not have', async () => {
     const wild = {
       stamp: 'another',

@@ -230,7 +230,7 @@ def real():
 FULL = skin.read({"strength": 1, "freckles": 1})
 
 
-@pytest.mark.parametrize("check", [skin_checks.only_on_the_face, skin_checks.on_a_picture, skin_checks.small_faces_in_large_pictures])
+@pytest.mark.parametrize("check", [skin_checks.only_on_the_face, skin_checks.on_a_picture, skin_checks.small_faces_in_large_pictures, skin_checks.a_box_goes_with_a_face])
 def test_it_is_only_on_the_face(real, tmp_path, check):
     check(tmp_path)
 

@@ -67,7 +67,8 @@ stores what the person set up.
   another shape keeps its shape and gets the same number of pixels. **Fast** starts from the clip and does the last 3 of
   the model's 8 steps, **Full** does all 8 from noise. Both work at full size all the way, in windows that overlap by half.
 - **Boxes**: a box around a face, a sign or an object. Its part is cut out, enlarged to one full window, refined with its own
-  words and photo, and laid back with a soft edge. A box can follow its subject: place it on a few frames, it glides between.
+  words and photo, and laid back with a soft edge. A box can follow its subject: place it on a few frames, it glides between,
+  or let it follow a face by itself (see "A box that follows a face").
 - **Refine objects**: only the boxes, the rest of the picture stays as it is.
 - **HDR**: turns a normal clip into HDR10 (experimental). Always the whole clip into one file, 17 to 2993 frames.
 - **Shots**: hard cuts are found, can be corrected, and each shot is rendered on its own and joined with the original sound.
@@ -128,6 +129,25 @@ The YUV numbers of a file are taken as BT.601 on the way in and on the way out, 
 conversion. That keeps the numbers as they are over several rounds of saving, except for the very strongest BT.709 colours:
 pure green, red, blue or magenta come out a little weaker. What the numbers mean (BT.709 for most videos) is written on the
 finished file. HDR sources are turned into normal colours first, and the result says so.
+
+### A box that follows a face
+
+**The app finds faces, it never recognizes them.** No description of a face is made or kept, and nobody is compared with anybody. The
+person says who is who.
+
+- "Follow the face" finds the face in the box on the frame that is shown and follows it through the shot in both directions
+  (`engine/upscaler/skin/box.py`), with the same two small networks as Real skin. The answer is ordinary places of the box, so the
+  render, Undo, copying and the compare view need nothing new, and the person can correct each one.
+- **It ends rather than guesses.** From picture to picture, two people who cross look like one. So each piece of 48 pictures is
+  followed back again from its last face: where the two ways differ, somebody else was followed, and only the part before counts. A
+  face that is hidden for more than 8 pictures ends it too, because nothing tells whether the one that comes out is the same. The app
+  says where and why, and the person puts the box on the face again. The second time fills in the rest and leaves the first part alone.
+- The box gets a place only where the straight line between two others would be more than 2% of the box off. Calm shots need two to five,
+  lively ones several per second. Above 20 they are not listed one by one, and a drag takes those within half a second along.
+- The box is at least 1.6 times as high as the face: its edge is soft, and with 1.3 only half of the new picture would be left at the chin.
+  It has one size for the whole shot, because the models need one.
+- Tried with films made of two real faces: crossing, hidden, swapped behind something, quick, and down to 28 pixels high in 720p. Not tried:
+  faces turned fully away, more than two people close together.
 
 ### Real skin
 

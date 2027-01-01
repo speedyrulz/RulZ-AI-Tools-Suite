@@ -110,6 +110,29 @@ export interface SkinRequest {
 }
 
 /** One face close up, before and after Real skin. */
+/** A box that is to go with the face in it. */
+export interface FollowRequest {
+  box: string
+  /** The frame that is shown: the face is looked for in the box there. */
+  frame: number
+  /** First frame of its shot and the one after its last. */
+  shot: [number, number]
+  centre: [number, number]
+  size: number
+}
+
+/** Why following ended before the shot did: the face is out of sight, or somebody else may have taken its place. */
+export type FollowEnd = 'gone' | 'near' | null
+
+export interface Followed {
+  keys: Box['keys']
+  size: number
+  /** The first and the last frame the face was seen on. */
+  from: number
+  to: number
+  ends: [before: FollowEnd, after: FollowEnd]
+}
+
 export interface SkinShot {
   before: string
   after: string
@@ -151,6 +174,8 @@ export interface OpenSource {
   preview: 'none' | 'making' | 'ready' | 'failed'
   /** Finding the cuts is running. */
   looking: boolean
+  /** The box that is being laid on a face through its shot, and how much of that is done. */
+  following: { box: string; share: number } | null
   project: Project
   /** Goes up when main changed the project itself (opened, cuts found). The window then takes `project` over. */
   revision: number
@@ -372,6 +397,9 @@ export interface Api {
   thumbs(frames: number[], width: number): Promise<Answer<(string | null)[]>>
   /** A picture of the open source with Real skin, close to a face. */
   skinShot(request: SkinRequest): Promise<Answer<SkinShot>>
+  /** null: it was cancelled. */
+  followFace(request: FollowRequest): Promise<Answer<Followed | null>>
+  stopFollowing(): Promise<Answer>
   pickPhoto(): Promise<Answer<Photo | null>>
   dropPhoto(file: File): Promise<Answer<Photo>>
 

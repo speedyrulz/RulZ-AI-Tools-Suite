@@ -6,6 +6,8 @@ import numpy as np
 
 from pictures import face
 from upscaler import media, skin
+from upscaler.errors import UserError
+from upscaler.skin import box
 
 PORES = {"sharp": 0, "strength": 1}  # nothing but the scan
 
@@ -102,3 +104,61 @@ def small_faces_in_large_pictures(folder=None):
         picture = face(width, height, (width * 0.6, height * 0.55), 0.5)
         assert len(skin._faces_in([picture[..., ::-1]])) == 1, f"not found in {width} x {height}"
         assert not skin._faces_in([face(width, height, (width * 0.6, height * 0.55), 0.25)[..., ::-1]])
+
+
+def walking(target, *people, count=70, width=960, height=540, fps=24):
+    """Drawn faces that walk about. people: (where the middle is on a frame, whether it is seen there), the one in front last."""
+    drawn, wall = face(280, 320, (140, 150), 0.7), np.full((height, width, 3), (150, 140, 120), np.uint8)
+    with media.Writer(str(target), width, height, fps, crf=6) as writer:
+        for index in range(count):
+            picture = wall.copy()
+            for where, seen in people:
+                if seen(index):
+                    x, y = (round(number) for number in where(index))
+                    picture[y - 110:y + 110, x - 95:x + 95] = drawn[40:260, 45:235]
+            writer.write(picture)
+    return str(target)
+
+
+def furthest(places, where, width=960):
+    """How far the box is from the middle of the face at most, in shares of the box."""
+    frames = np.arange(places["from"], places["to"] + 1)
+    keys = sorted(map(int, places["keys"]))
+    wide = places["size"] * width
+    glide = np.stack([np.interp(frames, keys, [places["keys"][str(key)][axis] for key in keys]) for axis in (0, 1)], 1)
+    return (np.abs(glide - [where(frame) for frame in frames]) / [wide, wide * 9 / 16]).max()
+
+
+def a_box_goes_with_a_face(folder):
+    """Through the whole shot in both directions, from a file whose frames have to be counted too. It ends where the face is hidden
+    for long, and where two faces cross, instead of going over to somebody else."""
+    always = lambda index: True
+    there = lambda index: (480 + 300 * np.sin(index / 11), 270 + 40 * np.sin(index / 7))
+    source = walking(folder / "walk.mp4", (there, always))
+    temp = str(folder / "temp.mp4")
+    told = []
+    files = [source, str(folder / "walk.avi")]
+    assert media.run(["-i", source, "-c", "copy", files[1]])[0]
+    for file in files:
+        clip = media.probe(file)
+        places = box.follow_box(clip, (0, 70), 30, there(30), 0.3, temp, told.append)
+        assert (places["from"], places["to"], places["ends"]) == (0, 69, [None, None]), places
+        assert 4 < len(places["keys"]) < 60 and furthest(places, there) < 0.2, (len(places["keys"]), furthest(places, there))
+        assert not list(folder.glob("temp*")) and 0.9 < max(told) < 1.001
+    shot = box.follow_box(media.probe(source), (20, 40), 30, there(30), 0.3, temp)
+    assert (shot["from"], shot["to"]) == (20, 39) and {"20", "39"} <= set(shot["keys"]), "it left its shot"
+    right, left = (lambda index: (150 + 8 * index, 280)), (lambda index: (810 - 8 * index, 270))
+    hidden = media.probe(walking(folder / "hidden.mp4", (right, lambda index: not 20 <= index < 24 and not 40 <= index < 55)))
+    places = box.follow_box(hidden, (0, 70), 5, right(5), 0.4, temp)
+    assert (places["from"], places["to"], places["ends"]) == (0, 39, [None, "gone"]), places
+    assert box.follow_box(hidden, (0, 70), 65, right(65), 0.4, temp)["ends"] == ["gone", None]
+    crossing = media.probe(walking(folder / "cross.mp4", (right, always), (left, always), count=80))
+    places = box.follow_box(crossing, (0, 80), 5, right(5), 0.4, temp)
+    assert places["ends"][1] in ("near", "gone") and places["to"] < 50 and furthest(places, right) < 0.25, places
+    for centre, size in (((300, 480), 0.1), ((900, 60), 0.05)):
+        try:
+            box.follow_box(media.probe(source), (0, 70), 30, centre, size, temp)
+        except UserError as error:
+            assert "No face was found" in str(error)
+        else:
+            raise AssertionError("a box without a face was followed")

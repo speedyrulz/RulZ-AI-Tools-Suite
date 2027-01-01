@@ -4,7 +4,7 @@ import type { CSSProperties } from 'react'
 import type { Shot } from '@shared/geometry'
 import type { Box, SourceInfo } from '@shared/types'
 import { usePlayer } from '../hooks'
-import { keysIn } from '../lib/boxes'
+import { keysIn, MANY_KEYS } from '../lib/boxes'
 import { timeText } from '../lib/format'
 import { shotAt } from '../lib/shots'
 import type { Store } from '../store'
@@ -45,7 +45,8 @@ export function Transport(props: { store: Store; info: SourceInfo; shots: Shot[]
         />
         <div className="vu-scrub__marks" aria-hidden>
           {shots.slice(1).map((s) => <i key={s.start} className="vu-scrub__cut" style={{ left: at(s.start) }} />)}
-          {keys.map((k) => <i key={`k${k}`} className={`vu-key${k === frame ? ' is-here' : ''}`} style={{ left: at(k) }} />)}
+          {keys.length > MANY_KEYS && <i className="vu-scrub__path" style={{ left: at(keys[0] as number), right: `calc(100% - ${at(keys[keys.length - 1] as number)})` }} />}
+          {keys.filter((k) => keys.length <= MANY_KEYS || k === frame).map((k) => <i key={`k${k}`} className={`vu-key${k === frame ? ' is-here' : ''}`} style={{ left: at(k) }} />)}
         </div>
       </div>
       <div className="vu-transport__row">

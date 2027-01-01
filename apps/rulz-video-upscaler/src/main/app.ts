@@ -129,6 +129,7 @@ export class App {
       libraries: d.libraries
     })
     this.sources = new Sources({ store: this.store, engine: this.engine, media: this.media, projects: this.projects, photos: this.photos })
+    this.host.on('follow', (share) => this.sources.followed(share))
     this.jobs = new Jobs({
       store: this.store,
       settings: this.settings,
@@ -293,6 +294,8 @@ export class App {
       findCuts: call(() => this.sources.findCuts()),
       thumbs: call((frames, width) => this.sources.thumbs(frames, width)),
       skinShot: call((request) => this.sources.skinShot(request)),
+      followFace: call((request) => this.sources.followFace(request)),
+      stopFollowing: call(() => this.sources.stopFollowing()),
       pickPhoto: call(async () => {
         const path = await system.pickFile('Choose a photo', [{ name: 'Pictures', extensions: PHOTO_TYPES }])
         return path ? this.photos.add(path) : null

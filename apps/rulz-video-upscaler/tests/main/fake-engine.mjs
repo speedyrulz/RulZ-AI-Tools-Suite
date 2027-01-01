@@ -13,6 +13,9 @@ const how = {
   slow: 0,
   /** How often the engine ends instead of answering cuts. */
   ends: 0,
+  /** How often the engine ends instead of following a face, and 'hang': it follows until nobody waits any more. */
+  loses: 0,
+  follow: 'ok',
   held: true,
   ...JSON.parse(process.env.FAKE_ENGINE ?? '{}')
 }
@@ -24,6 +27,7 @@ const say = (message) => process.stdout.write(`${JSON.stringify(message)}\n`)
 
 let running = null
 let made = 0
+let forgotten = false
 const file = (name, content = 'x') => {
   const path = join(work, name)
   writeFileSync(path, content)
@@ -108,8 +112,22 @@ const commands = {
     await wait(how.slow)
     return { file: file('preview.mp4') }
   },
-  forget({ path }) {
-    process.stderr.write(`forgets ${basename(path)}\n`)
+  async follow({ shot, frame, centre, size }) {
+    process.stderr.write(`follow ${JSON.stringify({ shot, frame, centre, size })}\n`)
+    if (readdirSync(work).filter((name) => name.startsWith('lost-')).length < how.loses) {
+      file(`lost-${frame}`)
+      process.exit(5)
+    }
+    say({ event: 'follow', share: 0.5 })
+    if (frame === 13) fail('user', 'No face was found in this box.')
+    forgotten = false
+    while (how.follow === 'hang' && !forgotten) await wait(5)
+    if (forgotten) fail('user', 'Stopped.')
+    return { keys: { [shot[0]]: centre, [shot[1] - 1]: [99999, 50], [shot[1]]: [1, 1], x: [2, 2], [shot[0] + 1]: ['a', 2] }, size: 0.3, from: 0, to: 9999, ends: [null, 'near'] }
+  },
+  forget({ path, only }) {
+    forgotten = true
+    process.stderr.write(`forgets ${basename(path)}${only ? ` (${only})` : ''}\n`)
     return {}
   },
   warm: () => ({ version: '24.11' }),

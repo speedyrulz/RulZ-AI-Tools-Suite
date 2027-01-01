@@ -1,14 +1,14 @@
 // The boxes of the shot on the stage: the list, and everything one box can be told.
 import { useEffect, useRef, useState } from 'react'
-import { ChevronDown, Copy, ImagePlus, Trash2, X } from 'lucide-react'
+import { ChevronDown, Copy, ImagePlus, ScanFace, Trash2, X } from 'lucide-react'
 import type { Shot } from '@shared/geometry'
 import type { Box, OpenSource, Project } from '@shared/types'
 import { useFromFrame } from '../hooks'
-import { boxesIn, keysIn } from '../lib/boxes'
+import { boxesIn, keysIn, MANY_KEYS } from '../lib/boxes'
 import { shotAt } from '../lib/shots'
 import { maxBox, MIN_BOX } from '../lib/stage'
 import type { Store } from '../store'
-import { Slider, Switch } from '../ui/parts'
+import { Progress, Slider, Switch } from '../ui/parts'
 import { usePhotoDrop } from './photodrop'
 import { AddBoxButton } from './Transport'
 
@@ -37,14 +37,63 @@ function PhotoField(props: { store: Store; box: Box }): React.JSX.Element {
   )
 }
 
-function Follow(props: { store: Store; box: Box; shot: Shot }): React.JSX.Element {
-  const { store, box, shot } = props
+/** The box goes with a face by itself. */
+function FollowFace(props: { store: Store; box: Box; source: OpenSource }): React.JSX.Element {
+  const { store, box, source: { following, looking } } = props
+  const button = useRef<HTMLButtonElement>(null)
+  const mine = following?.box === box.id
+  const was = useRef(mine)
+  // The button that was pressed went away, and the keyboard must not lose its place.
+  useEffect(() => {
+    if (was.current !== mine && document.activeElement === document.body) button.current?.focus()
+    was.current = mine
+  }, [mine])
+  const wait = looking ? 'Wait until the cuts are found' : following && !mine ? 'Another box is being followed' : undefined
+  return (
+    <div className="vu-followface">
+      {mine ? (
+        <>
+          <div className="vu-row">
+            <span className="vu-hint vu-grow" role="status">Following the face</span>
+            <span className="vu-hint" aria-hidden>{Math.floor(following.share * 100)} %</span>
+            <button ref={button} type="button" className="rz-btn rz-btn--ghost rz-btn--sm" onClick={() => store.stopFollowing()}>Cancel</button>
+          </div>
+          <Progress label="Following the face" share={following.share} />
+        </>
+      ) : (
+        <button ref={button} type="button" className="rz-btn rz-btn--secondary rz-btn--sm vu-start" aria-describedby={`face-${box.id}`} disabled={!!wait} title={wait} onClick={() => void store.followFace(box.id)}>
+          <ScanFace className="rz-icon" aria-hidden />Follow the face
+        </button>
+      )}
+      <p className="vu-hint" id={`face-${box.id}`}>Put the box on a face, and it goes with it through the whole shot. Signs and objects have to be placed by hand.</p>
+    </div>
+  )
+}
+
+/** So many places that a list of them helps nobody. */
+function ManyKeys(props: { store: Store; box: Box; keys: number[]; here: number }): React.JSX.Element {
+  const { store, box, keys, here } = props
+  return (
+    <>
+      <p className="vu-hint">The box has {keys.length} places, from frame {(keys[0] as number) + 1} to {(keys[keys.length - 1] as number) + 1}. Drag it where it is off: the places close by move along.</p>
+      <div className="vu-row">
+        <button type="button" className="rz-btn rz-btn--ghost rz-btn--sm" title="Forget all other places" onClick={() => store.keepPlace(box.id)}>Keep only this place</button>
+        {here >= 0 && <button type="button" className="rz-btn rz-btn--ghost rz-btn--sm" onClick={() => store.dropKey(box.id, here)}>Remove the place on frame {here + 1}</button>}
+      </div>
+    </>
+  )
+}
+
+function Follow(props: { store: Store; box: Box; source: OpenSource; shot: Shot }): React.JSX.Element {
+  const { store, box, source, shot } = props
   const keys = keysIn(box, shot)
   const here = useFromFrame(store.player, (f) => keys.includes(f) ? f : -1)
   return (
     <div className="vu-field">
       <Switch label="Follows it" hint="For things that move." on={box.moves} onChange={(on) => store.setMoves(box.id, on)} />
-      {box.moves && (
+      <FollowFace store={store} box={box} source={source} />
+      {box.moves && keys.length > MANY_KEYS && <ManyKeys store={store} box={box} keys={keys} here={here} />}
+      {box.moves && keys.length <= MANY_KEYS && (
         <>
           <p className="vu-hint">{keys.length < 2 ? 'Go to another frame and drag the box onto the same thing. The box glides from one place to the next.' : 'The box glides between these frames. Drag it on any frame to add one.'}</p>
           <ul className="vu-keys" aria-label="Places of the box">
@@ -101,7 +150,7 @@ function BoxEditor(props: { store: Store; box: Box; source: OpenSource; project:
           : 'Leave it at Closer. Go down only when the result keeps something you do not want.'}
         onChange={(trust) => store.patchBox(box.id, { trust: Math.round(trust * 100) / 100 })}
       />
-      {source.info.kind === 'video' && <Follow store={store} box={box} shot={shot} />}
+      {source.info.kind === 'video' && <Follow store={store} box={box} source={source} shot={shot} />}
       {shots.length > 1 && <CopyTo store={store} box={box} shots={shots} index={index} />}
       <button type="button" className="rz-btn rz-btn--ghost vu-start" title="Remove this box (Delete)" onClick={() => store.removeBox(box.id)}><Trash2 className="rz-icon" aria-hidden />Remove this box</button>
     </div>

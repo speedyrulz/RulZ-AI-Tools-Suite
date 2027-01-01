@@ -36,6 +36,8 @@ const api: Api = {
   findCuts: call('findCuts'),
   thumbs: call('thumbs'),
   skinShot: call('skinShot'),
+  followFace: call('followFace'),
+  stopFollowing: call('stopFollowing'),
   pickPhoto: call('pickPhoto'),
   dropPhoto: (file) => call<never>('dropPhoto')(webUtils.getPathForFile(file)),
 

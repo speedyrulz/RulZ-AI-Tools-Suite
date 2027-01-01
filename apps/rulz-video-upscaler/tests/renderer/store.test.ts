@@ -265,6 +265,59 @@ describe('boxes', () => {
   })
 })
 
+describe('following a face', () => {
+  const answer = { keys: { '0': [400, 300], '59': [700, 300] }, size: 0.3, from: 0, to: 59, ends: [null, null] }
+  const wait = (): ((value: unknown) => void) => {
+    let done: (value: unknown) => void = () => undefined
+    fake.answers.followFace = () => new Promise((r) => (done = (value) => r({ ok: true, value })))
+    return (value) => done(value)
+  }
+  beforeEach(() => begin(app({ source: source({ project: project({ boxes: [box()] }) }) })))
+  const now = (): unknown => store.getState().project!.boxes[0]
+
+  it('asks for the box as it is drawn, and is one step to take back', async () => {
+    fake.answers.followFace = () => Promise.resolve({ ok: true, value: answer })
+    store.player.seek(20)
+    await store.followFace('b1')
+    expect(fake.calls.find((c) => c[0] === 'followFace')![1]).toEqual({ box: 'b1', frame: 20, shot: [0, 60], centre: [640, 360], size: 0.25 })
+    expect(now()).toMatchObject({ moves: true, size: 0.3, keys: answer.keys })
+    expect(texts()).toEqual(['The box was made larger so that the whole face fits.'])
+    store.undo()
+    expect(now()).toEqual(box())
+    expect(store.getState().canUndo).toBe(false)
+  })
+  it('does not touch a box that was changed meanwhile, or whose shot was cut', async () => {
+    for (const meanwhile of [() => store.moveBox('b1', [300, 300], null), () => (store.player.seek(30), store.cutHere())]) {
+      begin(app({ source: source({ project: project({ boxes: [box()] }) }) }))
+      const done = wait()
+      const asked = store.followFace('b1')
+      meanwhile()
+      const before = now()
+      done(answer)
+      await asked
+      expect(now()).toBe(before)
+      expect(texts().at(-1)).toMatch(/changed meanwhile/)
+    }
+  })
+  it('says nothing when it is cancelled or the box is gone', async () => {
+    for (const [meanwhile, value] of [[() => store.stopFollowing(), null], [() => store.removeBox('b1'), answer]] as const) {
+      const done = wait()
+      const asked = store.followFace('b1')
+      meanwhile()
+      done(value)
+      await asked
+      expect(texts().filter((t) => !t.includes('changed'))).toEqual([])
+    }
+  })
+  it('can go back to one place', async () => {
+    fake.answers.followFace = () => Promise.resolve({ ok: true, value: answer })
+    await store.followFace('b1')
+    store.player.seek(59)
+    store.keepPlace('b1')
+    expect(now()).toMatchObject({ moves: true, keys: { '0': [700, 300] } })
+  })
+})
+
 describe('shots', () => {
   it('are cut and joined at the frame that is shown', () => {
     store.player.seek(30)

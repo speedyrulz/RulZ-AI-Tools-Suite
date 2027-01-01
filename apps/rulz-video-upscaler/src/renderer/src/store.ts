@@ -2,7 +2,7 @@
 // box, open dialog, messages). Main stays the owner of everything that is kept.
 import { centreAt, clockOf, keyFrames, MAX_BOXES, retime, sameClock, shotOfBox, type Shot } from '@shared/geometry'
 import { H3_LICENCE, LICENCES, MAX_TAOMATE_PHOTOS, type Answer, type Api, type AppState, type Box, type FolderKind, type H3Basis, type LinkId, type Photo, type Project, type SettingsPatch, type Skin, type Taomate, type TaomatePhoto } from '@shared/types'
-import { addBox, boxesIn, boxOf, copyBox, dropKey, patchBox, placeBox, removeBox, setMoves } from './lib/boxes'
+import { addBox, boxesIn, boxOf, copyBox, dropKey, followed, followText, patchBox, placeBox, removeBox, setMoves } from './lib/boxes'
 import { History, snapshotOf, type Snapshot } from './lib/history'
 import { isActive, startCheck, takesSkin, usesBoxes } from './lib/jobtext'
 import { Player } from './lib/player'
@@ -460,6 +460,42 @@ export class Store {
     const shots = this.shots()
     const shot = box ? shots[shotOfBox(box, shots)] : undefined
     if (project && shot) this.edit(setMoves(project, id, moves, this.player.getState().frame, shot), null)
+  }
+
+  /** One place for the whole shot again, where the box is now. It goes on following. */
+  keepPlace(id: string): void {
+    const { project } = this.state
+    const box = boxOf(project, id)
+    const shots = this.shots()
+    const shot = box ? shots[shotOfBox(box, shots)] : undefined
+    const { frame } = this.player.getState()
+    if (project && shot) this.edit(setMoves(setMoves(project, id, false, frame, shot), id, true, frame, shot), null)
+  }
+
+  /** The box goes with the face that is in it on the frame that is shown, through its whole shot. */
+  async followFace(id: string): Promise<void> {
+    this.player.pause()
+    const find = (): { box: Box; shot: Shot; is: string } | null => {
+      const box = boxOf(this.state.project, id)
+      const shots = this.shots()
+      const shot = box && shots[shotOfBox(box, shots)]
+      return box && shot ? { box, shot, is: JSON.stringify([this.file?.stamp, shot, box.keys, box.size, box.moves]) } : null
+    }
+    const { frame } = this.player.getState()
+    const old = find()
+    if (!old || !this.file) return
+    const { box, shot } = old
+    const a = await this.run(this.api.followFace({ box: id, frame, shot: [shot.start, shot.end], centre: shownMiddle(this.file, centreAt(box, frame, shot), box.size), size: box.size }))
+    const { project } = this.state
+    if (!a.ok || !a.value || !project || !this.file) return
+    if (find()?.is !== old.is) return this.info('The box was changed meanwhile, so it was left as it is.')
+    this.edit(followed(project, this.file, id, a.value), null)
+    const text = followText(a.value, box.size)
+    if (text) this.info(text)
+  }
+
+  stopFollowing(): void {
+    void this.run(this.api.stopFollowing())
   }
 
   dropKey(id: string, frame: number): void {

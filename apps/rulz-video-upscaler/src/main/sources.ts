@@ -2,8 +2,8 @@
 // engine that come for a source that is not open any more are dropped.
 import { promises as fs } from 'node:fs'
 import { basename, extname } from 'node:path'
-import { cleanCuts, clockOf, retime } from '@shared/geometry'
-import type { OpenSource, Photo, Project, SkinShot, SourceInfo } from '@shared/types'
+import { cleanCuts, clockOf, MAX_KEYS, retime } from '@shared/geometry'
+import type { Followed, FollowEnd, OpenSource, Photo, Project, SkinShot, SourceInfo } from '@shared/types'
 import type { EngineControl } from './engine/control'
 import { EngineEnded, fileProblem, UserError } from './errors'
 import { isFile, isFullPath, isRecord } from './files'
@@ -52,11 +52,36 @@ export function readInfo(v: unknown): SourceInfo {
   }
 }
 
+const isPair = (p: unknown): p is [number, number] => Array.isArray(p) && p.length === 2 && p.every(isNumber)
+
+/** Whether a wish of the window names a shot and a frame of this video. */
+function inShot(v: Record<string, unknown>, info: SourceInfo): v is Record<string, unknown> & { frame: number; shot: [number, number] } {
+  const frame = (n: unknown): n is number => Number.isInteger(n) && (n as number) >= 0 && (n as number) <= info.frames
+  return frame(v.frame) && isPair(v.shot) && v.shot.every(frame) && v.shot[1] > v.shot[0]
+}
+
+/** The engine's places for a box that goes with a face, checked. */
+function readFollowed(v: unknown, shot: [number, number], info: SourceInfo): Followed {
+  const keys: Followed['keys'] = {}
+  if (isRecord(v) && isRecord(v.keys)) {
+    for (const [frame, at] of Object.entries(v.keys).slice(0, MAX_KEYS)) {
+      if (/^\d{1,9}$/.test(frame) && Number(frame) >= shot[0] && Number(frame) < shot[1] && isPair(at)) keys[frame] = [Math.min(Math.max(at[0], 0), info.width), Math.min(Math.max(at[1], 0), info.height)]
+    }
+  }
+  const frames = Object.keys(keys).map(Number)
+  if (!isRecord(v) || frames.length === 0 || !isNumber(v.size) || v.size <= 0 || v.size > 1) throw new UserError('The face could not be followed. The log on the Engine page says more.')
+  const end = (e: unknown): FollowEnd => (e === 'gone' || e === 'near' ? e : null)
+  const [before, after] = Array.isArray(v.ends) ? v.ends : []
+  return { keys, size: v.size, from: Math.min(...frames), to: Math.max(...frames), ends: [end(before), end(after)] }
+}
+
 export class Sources {
   /** Counts the opens: only the newest one is shown when its answer comes. */
   private opens = 0
   /** Counts the sources that were shown; an answer about an earlier one is not wanted any more. */
   private turn = 0
+  /** Counts the faces that were followed: a cancelled one is not waited for any more. */
+  private follows = 0
   /** The small copy of a source the window cannot play. */
   private copy: string | null = null
   /** Goes up over all sources, so that the window always sees that another project is there. */
@@ -113,6 +138,7 @@ export class Sources {
     if (this.now) this.d.engine.mention('forget', { path: this.now.info.path })
     this.d.media.drop(GROUP)
     this.copy = null
+    this.follows++
     return ++this.turn
   }
 
@@ -124,7 +150,7 @@ export class Sources {
     const url = info.playable ? this.d.media.add(info.path, GROUP) : null
     const looking = project.cuts === null || !info.counted
     this.d.store.update({
-      source: { info, url, preview: url ? 'none' : 'making', looking, project, revision: ++this.revision }
+      source: { info, url, preview: url ? 'none' : 'making', looking, following: null, project, revision: ++this.revision }
     })
     if (looking) void this.lookForCuts(turn, info)
     if (!url) void this.makeCopy(turn, info)
@@ -217,20 +243,59 @@ export class Sources {
     const { info, looking, project } = this.mustBeOpen()
     if (info.kind === 'image') throw new UserError('A picture has no shots.')
     if (looking) return
+    this.stopFollowing()
     this.set({ looking: true, project: { ...project, cuts: null, skipped: [] }, revision: ++this.revision })
     void this.lookForCuts(this.turn, info)
+  }
+
+  /** Lays a box on the face in it through its shot. null: it was cancelled, or another file was opened. */
+  async followFace(given: unknown): Promise<Followed | null> {
+    const { info, looking } = this.mustBeOpen()
+    const v: Record<string, unknown> = isRecord(given) ? given : {}
+    if (info.kind === 'image') throw new UserError('A picture does not move.')
+    if (looking) throw new UserError('Wait until the cuts are found.')
+    if (!inShot(v, info) || !isPair(v.centre) || !isNumber(v.size) || typeof v.box !== 'string') throw new UserError('This frame is not in the video.')
+    this.stopFollowing()
+    const mine = this.follows
+    const wish = { path: info.path, shot: v.shot, frame: v.frame, centre: v.centre, size: v.size }
+    const ask = (): Promise<unknown> => this.d.engine.ask('follow', wish, null)
+    this.set({ following: { box: v.box, share: 0 } })
+    try {
+      // Stopping a render can end the engine under this. Asking once more starts it again.
+      const answer = await ask().catch((e: unknown) => {
+        if (mine !== this.follows || !(e instanceof EngineEnded)) throw e
+        return ask()
+      })
+      return mine === this.follows ? readFollowed(answer, v.shot, info) : null
+    } catch (e) {
+      if (mine !== this.follows) return null
+      throw e
+    } finally {
+      if (mine === this.follows) this.set({ following: null })
+    }
+  }
+
+  /** The engine tells how far it is. */
+  followed(share: number): void {
+    const following = this.now?.following
+    if (following) this.set({ following: { ...following, share: Math.min(Math.max(share, following.share), 1) } })
+  }
+
+  stopFollowing(): void {
+    if (!this.now?.following) return
+    this.follows++
+    this.d.engine.mention('forget', { path: this.now.info.path, only: 'follow' })
+    this.set({ following: null })
   }
 
   /** One picture close to a face, before and after Real skin. */
   async skinShot(given: unknown): Promise<SkinShot> {
     const { info } = this.mustBeOpen()
     const turn = this.turn
-    const v = isRecord(given) ? given : {}
-    const frame = (n: unknown): n is number => Number.isInteger(n) && (n as number) >= 0 && (n as number) <= info.frames
-    const pair = (p: unknown): p is [number, number] => Array.isArray(p) && p.length === 2 && p.every(isNumber)
-    if (!frame(v.frame) || !pair(v.shot) || !v.shot.every(frame) || v.shot[1] <= v.shot[0]) throw new UserError('This frame is not in the video.')
+    const v: Record<string, unknown> = isRecord(given) ? given : {}
+    if (!inShot(v, info)) throw new UserError('This frame is not in the video.')
     if (!isNumber(v.width) || v.width < 16 || v.width > 16_384) throw new UserError('This size is not possible.')
-    const wish = { path: info.path, frame: v.frame, shot: v.shot, skin: skinFields(cleanSkin(v.skin)), width: Math.round(v.width), face: pair(v.face) ? v.face : null }
+    const wish = { path: info.path, frame: v.frame, shot: v.shot, skin: skinFields(cleanSkin(v.skin)), width: Math.round(v.width), face: isPair(v.face) ? v.face : null }
     const ask = (): Promise<unknown> => this.d.engine.ask('skin', wish, 5 * 60_000)
     // Stopping a render can end the engine under this. Asking once more starts it again.
     const answer = await ask().catch((e: unknown) => {

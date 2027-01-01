@@ -145,6 +145,19 @@ def stamp_of(path):
     return f"{os.path.basename(path)}|{facts.st_size}|{int(facts.st_mtime)}"
 
 
+def refuse_lists(path):
+    """ffmpeg goes by what is in a file, and some files are only a list of others, which it would then open: a video from a stranger
+    could pull pictures out of other folders. Such lists are text, and every real video has a zero near its start."""
+    try:
+        with open(path, "rb") as file:
+            start = file.read(1 << 20)
+    except OSError:
+        return  # whoever reads it next says what is wrong
+    words = start.split(b"\0", 1)[0].lower()
+    if start and (len(words) >= min(len(start), 4096) or words.lstrip(b"\xef\xbb\xbf \t\r\n").startswith((b"ffconcat", b"#extm3u", b"<")) or b"<mpd" in words or b"c=in " in words):
+        raise UserError(f"Could not read {os.path.basename(str(path))}. It is a text or a list of other files, not a video. Open the video itself.")
+
+
 def is_image(path):
     return os.path.splitext(str(path))[1].lower() in IMAGE_EXTENSIONS
 
@@ -210,6 +223,7 @@ def probe(path):
     name = os.path.basename(str(path))
     if not os.path.isfile(path):
         raise UserError(f"{name} is not there any more.")
+    refuse_lists(path)
     seen = _describe(path)
     line = seen["video"]
     codec = re.match(r"\w+", line)

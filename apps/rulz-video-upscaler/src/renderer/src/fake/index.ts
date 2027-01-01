@@ -5,7 +5,7 @@ import { clockOf } from '@shared/geometry'
 import type { Store } from '../store'
 import { clip, DEMO, picture, portrait } from './demo'
 
-export const SCENES = ['empty', 'no-engine', 'broken', 'installing', 'engine', 'own', 'open', 'looking', 'boxes', 'hdr', 'taomate', 'skin', 'skin-look', 'skin-none', 'running', 'downloading', 'stopping', 'done', 'error', 'results', 'results-empty', 'compare', 'compare-picture', 'picture'] as const
+export const SCENES = ['empty', 'no-engine', 'broken', 'installing', 'engine', 'own', 'open', 'looking', 'boxes', 'hdr', 'taomate', 'skin', 'skin-look', 'skin-none', 'follow', 'follow-lost', 'running', 'downloading', 'stopping', 'done', 'error', 'results', 'results-empty', 'compare', 'compare-picture', 'picture'] as const
 type Scene = (typeof SCENES)[number]
 
 const GB = 1e9
@@ -33,7 +33,7 @@ export async function makeFakeApi(): Promise<Api> {
   document.documentElement.dataset.theme = theme
   const isPicture = scene === 'picture' || scene === 'compare-picture'
   // Drawing the demo clips takes some seconds, so a scene makes only those it shows. Without a second one the first stands in.
-  const withFile = ['open', 'boxes', 'running', 'downloading', 'stopping', 'done', 'error', 'looking', 'hdr', 'taomate', 'skin', 'skin-look', 'skin-none'].includes(scene)
+  const withFile = ['open', 'boxes', 'running', 'downloading', 'stopping', 'done', 'error', 'looking', 'hdr', 'taomate', 'skin', 'skin-look', 'skin-none', 'follow', 'follow-lost'].includes(scene)
   const compares = ['results', 'compare', 'boxes', 'done'].includes(scene)
   let before = isPicture ? picture(80, 640, true) : withFile || compares ? await clip(640, true) : ''
   const after = isPicture ? picture(80, 1920, false) : compares ? await clip(1280, false) : before
@@ -55,7 +55,9 @@ export async function makeFakeApi(): Promise<Api> {
     result(6, { name: 'harbor-and-shop_fullhd_taomate.mp4', mode: 'taomate', height: 1080, spots: [] }),
     result(7, { name: 'harbor-and-shop_skin.mp4', mode: 'skin', skin: true, width: 1280, height: 720, spots: [] })
   ]
-  const open = (info: SourceInfo, patch: Partial<Project> = {}): OpenSource => ({ info, url: before, preview: 'none', looking: false, project: project(info, patch), revision: 1 })
+  /** As the engine answers for something that moves much: a place every second frame. */
+  const lively = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [String(i * 2), [214 + i * 18.6, 500 + 14 * Math.sin(i / 3)] as [number, number]]))
+  const open = (info: SourceInfo, patch: Partial<Project> = {}): OpenSource => ({ info, url: before, preview: 'none', looking: false, following: null, project: project(info, patch), revision: 1 })
   const engineOff = ['no-engine', 'installing', 'broken'].includes(scene)
   const own = scene === 'own'
 
@@ -86,7 +88,7 @@ export async function makeFakeApi(): Promise<Api> {
     source:
       scene === 'picture' ? open(still, { boxes: [{ ...sign, keys: { '0': [930, 210] } }] })
         : scene === 'looking' ? { ...open(video, { cuts: null }), looking: true }
-          : withFile ? open(video, scene === 'open' ? {} : { boxes: [boat, sign], skipped: [108], mode: scene === 'hdr' || scene === 'taomate' || scene === 'skin' ? scene : 'upscale', skin: { ...NO_SKIN, on: scene.startsWith('skin') }, taomate: scene === 'taomate' ? { photos: [{ id: 't1', photo: { id: 'p1', name: 'sign-close-up.jpg', url: picture(80, 320, false) }, text: 'the shop sign', shot: 60 }], text: '', repaint: 0.65 } : NO_TAOMATE }) : null,
+          : withFile ? open(video, scene === 'open' ? {} : { boxes: [scene === 'follow' ? { ...boat, moves: true, keys: lively } : boat, sign], skipped: [108], mode: scene === 'hdr' || scene === 'taomate' || scene === 'skin' ? scene : 'upscale', skin: { ...NO_SKIN, on: scene.startsWith('skin') }, taomate: scene === 'taomate' ? { photos: [{ id: 't1', photo: { id: 'p1', name: 'sign-close-up.jpg', url: picture(80, 320, false) }, text: 'the shop sign', shot: 60 }], text: '', repaint: 0.65 } : NO_TAOMATE }) : null,
     job:
       scene === 'running' ? job()
         : scene === 'downloading' ? job({ state: 'running', stage: 'Getting the models', detail: 'Only this one time', progress: 0.03, left: null, part: null, shot: null, download: { name: 'ltx-2.5-22b-distilled-int8.safetensors', done: 7.92 * GB, total: 19.48 * GB, speed: 46e6 } })
@@ -176,6 +178,20 @@ export async function makeFakeApi(): Promise<Api> {
       const at = face ? faces.findIndex(([x]) => x === face[0]) : 0
       return done({ before: portrait(at, false), after: portrait(at, true), width: 1080, height: 720, faces, face: at })
     },
+    followFace: async ({ box, frame, shot: [start, end], centre: [x, y], size }) => {
+      const of = state.source
+      if (!of) return no('No video is open.')
+      for (let share = 0; share <= 1; share += 0.05) {
+        push({ source: state.source && { ...state.source, following: { box, share } } })
+        await new Promise((r) => setTimeout(r, 120))
+        if (!state.source?.following) return done(null)
+      }
+      push({ source: state.source && { ...state.source, following: null } })
+      const to = scene === 'follow-lost' ? Math.round((frame + end) / 2) : end - 1
+      const keys = Object.fromEntries(Array.from({ length: Math.ceil((to - start + 1) / 4) }, (_, i) => [String(start + i * 4), [x + 90 * Math.sin((start + i * 4 - frame) / 9), y + 12 * Math.sin((start + i * 4 - frame) / 5)] as [number, number]]))
+      return done({ keys, size, from: start, to: start + (Object.keys(keys).length - 1) * 4, ends: [null, to < end - 1 ? 'gone' : null] })
+    },
+    stopFollowing: () => (push({ source: state.source && { ...state.source, following: null } }), ok()),
     pickPhoto: () => done({ id: 'p1', name: 'sign-close-up.jpg', url: picture(80, 320, false) }),
     dropPhoto: (file) => done({ id: 'p2', name: file.name, url: picture(80, 320, false) }),
     start: () => (runJob(), ok()),
