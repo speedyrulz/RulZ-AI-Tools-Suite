@@ -1,6 +1,6 @@
 import { AlertTriangle, FolderSearch, LoaderCircle } from 'lucide-react'
 import { useEffect } from 'react'
-import { BASALT_ADAPTER_ARCHS, BASALT_DRAFTERS, basaltAdapterBlock, canDecensor, hasLookup, kvFormatsOf, kvOf } from '@shared/basalt'
+import { BASALT_ADAPTER_ARCHS, BASALT_DRAFTERS, basaltAdapterBlock, hasControlVector, hasLookup, kvFormatsOf, kvOf } from '@shared/basalt'
 import type { AppMode } from '@shared/modes'
 import type { BasaltLoad, LoadConfig, ModelEntry } from '@shared/types'
 import { invoke } from '../../lib/api'
@@ -151,7 +151,7 @@ export function BasaltLoadForm({
 
       {!hideBasaltAdapters && !!arch && BASALT_ADAPTER_ARCHS.includes(arch) && <AdapterPicker model={model} adapters={config.adapters ?? []} onChange={(a) => set('adapters', a)} />}
 
-      {canDecensor(arch) && (
+      {hasControlVector(arch) && (
         <div className="space-y-2">
           <Field
             inline

@@ -149,6 +149,4 @@ settings are KV format, draft window, faster repeated text (where the model has 
   `--adapter FILE,mode=project` at the residual stream, which is the same operation; the app passes the map as an adapter
   without a name, so it is always on, and the strength is the adapter's `scale`. Working a map out needs the model's
   hidden states, which Basalt's API does not hand out, so the map has to be made by a llama.cpp build of the fork for the
-  same model. Only the architectures in `BASALT_ADAPTER_ARCHS` declare the residual place a control vector needs, and
-  the setting is offered for `BASALT_DECENSOR_ARCHS`, the narrower set llama.cpp can also extract a map from: Basalt
-  steers `mistral5`, but llama.cpp has no `mistral5` architecture, so no map can exist for it.
+  same model. Only the architectures in `BASALT_ADAPTER_ARCHS` declare the residual place a control vector needs.

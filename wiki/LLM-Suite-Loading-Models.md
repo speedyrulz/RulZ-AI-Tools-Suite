@@ -578,9 +578,8 @@ the control vector's scale.
 - **Make the map with llama.cpp first.** Basalt cannot work one out itself, because it hands out none of the hidden states
   that the map is worked out from. Load the same model's GGUF once with **Decensor ▸ On**, then pick the file that appears
   in `%LOCALAPPDATA%\llama-decensor` as the Basalt model's map file.
-- **The model has to be one a map can be made for:** Qwen4, Muse Glimmer 1.5 and DeepSeek 4.1. The setting is not shown
-  for the others. Basalt steers Mistral 5 Nano too, but llama.cpp cannot read that model, so there is no map to make for
-  it; 0.114.0 offered the setting there by mistake.
+- **The model has to be one Basalt applies a control vector to:** Qwen4, Muse Glimmer 1.5, Mistral 5 Nano and DeepSeek 4.1.
+  The setting is not shown for the others.
 - **Needs a newer Basalt than 0.11.0**, the same version that LoRA adapters need.
 - **Not with** the `k8v4` KV cache format, nor while the GPUs share the work as tensors; Muse Glimmer 1.5 takes it on one
   card only. The load goes on without the decensor and the load log says which of these left it out.

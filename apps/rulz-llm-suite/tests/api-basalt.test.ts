@@ -353,14 +353,11 @@ describe('the load settings of a Basalt model over the API', () => {
     const { call, saved } = await settings()
     expect((await call({ config: { decensor: 'off', decensorStrength: 0.7 } })).status).toBe(200)
     expect(saved()).toMatchObject({ decensor: 'off', decensorStrength: 0.7 })
-    // gemma4 has no residual place, so Basalt applies no control vector to it; Basalt does steer mistral5, but no
-    // llama.cpp build can make a map for it, so the keys do nothing there either.
-    for (const arch of ['gemma4', 'mistral5']) {
-      const other = await settings({ model: { info: { architecture: arch, contextLength: 131072 } as ModelEntry['info'] } })
-      const refused = await other.call({ config: { decensorStrength: 0.7 } })
-      expect(refused.status, arch).toBe(400)
-      expect(refused.entry.error!.message, arch).toMatch(/^decensorStrength does nothing for pack, because it runs on Basalt/)
-    }
+    // gemma4 has no residual place, so Basalt applies no control vector to it.
+    const gemma = await settings({ model: { info: { architecture: 'gemma4', contextLength: 131072 } as ModelEntry['info'] } })
+    const refused = await gemma.call({ config: { decensorStrength: 0.7 } })
+    expect(refused.status).toBe(400)
+    expect(refused.entry.error!.message).toMatch(/^decensorStrength does nothing for pack, because it runs on Basalt/)
     // Basalt works no map out itself, so 'auto' would be stored and then do nothing.
     const auto = await call({ config: { decensor: 'auto' } })
     expect(auto.status).toBe(400)

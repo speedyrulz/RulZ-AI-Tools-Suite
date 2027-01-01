@@ -3,7 +3,7 @@ import { stat } from 'node:fs/promises'
 import http, { type IncomingMessage, type ServerResponse } from 'node:http'
 import { isAbsolute } from 'node:path'
 import type { AdapterEntry, ApiReSession, ReOverview, RePracticeInfo, ApiRequestLog, ApiServerSettings, ApiServerStatus, GpuStat, LoadConfig, LoadedInstance, MemoryEstimate, ModelEntry, MoeCacheResult } from '@shared/types'
-import { canDecensor, hasLookup, isBasalt } from '@shared/basalt'
+import { hasControlVector, hasLookup, isBasalt } from '@shared/basalt'
 import { isCloudModelId, isLocalInstance } from '@shared/cloud'
 import { fileName } from '@shared/draft'
 import { modeLoad, modePromptExtra, reloadFor, type AppMode, type ModelModeDefaults } from '@shared/modes'
@@ -1429,7 +1429,7 @@ export class ApiServer {
   private checkLoadPatch(raw: unknown, model: ModelEntry, current: LoadConfig): { ok: true; patch: RemoteLoadPatch } | { ok: false; error: string } {
     const parsed = parseRemoteLoadPatch(raw)
     if (!parsed.ok) return { ok: false, error: `Invalid load setting ${parsed.error}` }
-    const fitted = isBasalt(model) ? basaltLoadPatch(parsed.patch, remoteLoadView(current, model), model.name, hasLookup(model.info?.architecture), canDecensor(model.info?.architecture)) : parsed
+    const fitted = isBasalt(model) ? basaltLoadPatch(parsed.patch, remoteLoadView(current, model), model.name, hasLookup(model.info?.architecture), hasControlVector(model.info?.architecture)) : parsed
     if (!fitted.ok) return fitted
     const patch = { ...fitted.patch }
     if (patch.draftFile !== undefined) {

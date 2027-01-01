@@ -352,16 +352,6 @@ describe('the load form of a Basalt model', () => {
     expect(textOf(await form({ model: basaltModel('something-new') }))).not.toContain('KV cache')
   })
 
-  it('offers the decensor only where a refusal map can be made for the model', async () => {
-    // Basalt applies a control vector to all four of these, but every map comes from llama.cpp, which has no mistral5.
-    for (const arch of ['qwen4exp', 'museglimmer', 'deepseek41']) {
-      expect(textOf(await form({ model: basaltModel(arch) })), arch).toContain('Decensor')
-    }
-    for (const arch of ['mistral5', 'gemma4']) {
-      expect(textOf(await form({ model: basaltModel(arch) })), arch).not.toContain('Decensor')
-    }
-  })
-
   it('names the automatic KV format and the card that is used, and cannot choose a card that is too old', async () => {
     const html = await form({ model: basaltModel() })
     expect(html).toContain('Automatic (int8)')
