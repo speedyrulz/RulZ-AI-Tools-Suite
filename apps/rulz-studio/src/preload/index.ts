@@ -96,6 +96,16 @@ const api: StudioApi = {
     cancel: call('likeness.cancel'),
     redrawGrid: call('likeness.redrawGrid')
   },
+  clipUpscale: {
+    state: call('clipUpscale.state'),
+    list: call('clipUpscale.list'),
+    add: call('clipUpscale.add'),
+    cancel: call('clipUpscale.cancel'),
+    retry: call('clipUpscale.retry'),
+    clearFinished: call('clipUpscale.clearFinished'),
+    getSettings: call('clipUpscale.getSettings'),
+    setSettings: call('clipUpscale.setSettings')
+  },
   promptSets: { list: call('promptSets.list'), save: call('promptSets.save'), remove: call('promptSets.remove') },
   looks: { list: call('looks.list'), save: call('looks.save'), remove: call('looks.remove') },
   wildcards: { list: call('wildcards.list'), save: call('wildcards.save'), remove: call('wildcards.remove') },
@@ -158,6 +168,7 @@ const api: StudioApi = {
     libraryAdded: (cb) => subscribe('libraryAdded', cb),
     tests: (cb) => subscribe('tests', cb),
     likeness: (cb) => subscribe('likeness', cb),
+    clipUpscales: (cb) => subscribe('clipUpscales', cb),
     phoneStatus: (cb) => subscribe('phoneStatus', cb),
     sendTo: (cb) => subscribe('sendTo', () => cb()),
     rental: (cb) => subscribe('rental', cb),

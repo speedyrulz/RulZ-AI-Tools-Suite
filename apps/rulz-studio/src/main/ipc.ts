@@ -257,6 +257,7 @@ export function createHandlers(d: IpcDeps): Record<string, Handler> {
       const item = d.library.get(id(itemId, 'The picture id'))
       if (!item) throw new Error('That clip is not in the library.')
       if (item.kind !== 'video') throw new Error('Only a clip can be extended.')
+      if (item.upscaled) throw new Error('An upscaled clip cannot be extended. Extend its original, then upscale the longer clip.')
       if (item.settings.recipeId === WORKFLOW_RECIPE_ID || !isVideoTask(d.recipes.get(item.settings.recipeId)?.task)) {
         throw new Error("Only a clip made with RulZ Render's own MiniMax H3 video settings can be extended, not one made with a workflow or another model.")
       }

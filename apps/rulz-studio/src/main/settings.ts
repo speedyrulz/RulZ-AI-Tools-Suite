@@ -1,6 +1,7 @@
 // Studio's settings file: <userData>/settings.json. Read once at start, written atomically at every change.
 import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync, renameSync } from 'node:fs'
+import { DEFAULT_HOW, type ClipUpscaleSettings } from '@shared/clipUpscale'
 import type { NotificationSettings } from '@shared/notifications'
 import { PHONE_DEFAULT_PORT } from '@shared/phone'
 import { DEFAULT_PROMPT_HELPER_URL, type StudioSettings } from '@shared/types'
@@ -146,7 +147,22 @@ export interface NotificationSettingsStore {
   setNotifications(settings: NotificationSettings): NotificationSettings
 }
 
-export function loadSettings(file: string, deps: SettingsDeps): SettingsStore & PhoneAccessSettingsStore & NotificationSettingsStore {
+/** How finished clips are upscaled (src/main/clipUpscale): in the same file and not part of StudioSettings either. */
+export function normalizeClipUpscaleSettings(raw: unknown): ClipUpscaleSettings {
+  const c = isRecord(raw) && isRecord(raw.clipUpscale) ? raw.clipUpscale : {}
+  return {
+    size: c.size === 'fullhd' || c.size === '2k' ? c.size : DEFAULT_HOW.size,
+    speed: c.speed === 'fast' || c.speed === 'full' ? c.speed : DEFAULT_HOW.speed,
+    auto: c.auto === true
+  }
+}
+
+export interface ClipUpscaleSettingsStore {
+  clipUpscale(): ClipUpscaleSettings
+  setClipUpscale(settings: ClipUpscaleSettings): ClipUpscaleSettings
+}
+
+export function loadSettings(file: string, deps: SettingsDeps): SettingsStore & PhoneAccessSettingsStore & NotificationSettingsStore & ClipUpscaleSettingsStore {
   const now = deps.now ?? Date.now
   let raw: unknown
   let firstStart = false
@@ -166,8 +182,9 @@ export function loadSettings(file: string, deps: SettingsDeps): SettingsStore & 
   let current = normalizeSettings(raw, deps)
   let phone = normalizePhoneSettings(raw)
   let notes = normalizeNotificationSettings(raw)
-  const write = (s: StudioSettings, p: PhoneAccessSettings = phone, n: NotificationSettings = notes): void =>
-    writeAtomicSync(file, `${JSON.stringify({ ...s, ...p, rentalNotifications: n.rental }, null, 2)}\n`)
+  let clips = normalizeClipUpscaleSettings(raw)
+  const write = (s: StudioSettings, p: PhoneAccessSettings = phone, n: NotificationSettings = notes, c: ClipUpscaleSettings = clips): void =>
+    writeAtomicSync(file, `${JSON.stringify({ ...s, ...p, rentalNotifications: n.rental, clipUpscale: c }, null, 2)}\n`)
   // The client id is made once and kept: write it (and everything else) right away.
   if (firstStart || !isRecord(raw) || raw.clientId !== current.clientId) {
     try {
@@ -198,6 +215,13 @@ export function loadSettings(file: string, deps: SettingsDeps): SettingsStore & 
       write(current, phone, next)
       notes = next
       return { ...notes }
+    },
+    clipUpscale: () => ({ ...clips }),
+    setClipUpscale(settings) {
+      const next = normalizeClipUpscaleSettings({ clipUpscale: settings })
+      write(current, phone, notes, next)
+      clips = next
+      return { ...clips }
     }
   }
 }

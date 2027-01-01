@@ -439,6 +439,27 @@ describe('save-project', () => {
   })
 })
 
+describe('release', () => {
+  it('gives the graphics memory back after a render, and is refused while one runs', async () => {
+    const a = await opened({ how: { models: HERE } })
+    expect((await a.command('start')).ok).toBe(true)
+    await until(() => a.state().job?.state === 'done')
+    expect(a.state().engine.held).toBe(true)
+    expect((await a.command('release')).value.said).toBe('The models are out of the memory.')
+    expect(a.state().engine.held).toBe(false)
+    const b = await opened({ how: { models: HERE, job: 'hang' } })
+    expect((await b.command('start')).ok).toBe(true)
+    expect((await b.command('release')).message).toMatch(/^A render is running/)
+    expect((await b.command('stop')).ok).toBe(true)
+  })
+
+  it('has nothing to do when the engine does not run', async () => {
+    const a = await startApp()
+    expect((await a.command('release')).ok).toBe(true)
+    expect(a.app.host.running).toBe(false)
+  })
+})
+
 describe('quit', () => {
   it('does not wait for a window that crashed', async () => {
     const a = await opened()

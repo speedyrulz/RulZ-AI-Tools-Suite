@@ -1,16 +1,15 @@
 // Hand-off to other apps of the suite: RulZ Image Tournament, RulZ Image Grid, RulZ ComfyUI Launcher.
-// The suite launcher records every install in %APPDATA%\RulZ AI Tools Suite\installed.json (app id -> launchPath,
-// launchArgs); a program the launcher only "found" is recorded there too. When that file has no entry, the catalog's
-// own `detect` path (%LOCALAPPDATA%\Programs\<name>\<name>.exe) is tried. Both take picture paths as arguments.
+// installedApps.ts finds them. The first two take picture paths as arguments.
 // Image Grid gets the library's own files. Image Tournament moves the losing pictures to a Losers folder by default, so
 // it only ever gets copies, kept in <libraryDir>\Tournament\<item id>\. The library index reads <libraryDir>\Library only.
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { copyFile, mkdir, readdir, rename, rm, stat, utimes } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import type { TournamentFolder } from '@shared/gallery'
 import type { HandoffTargets, LibraryItem } from '@shared/types'
 import { isVideoFile } from '@shared/video'
 import type { Handoff, Library } from '../contracts'
+import { findInstalled, readInstalled, type InstalledProgram, type SuiteApp } from './installedApps'
 
 export interface SpawnedChild {
   unref(): void
@@ -85,11 +84,9 @@ async function measure(dir: string): Promise<{ files: number; bytes: number }> {
   return total
 }
 
-interface Target {
+interface Target extends SuiteApp {
   key: keyof HandoffTargets
-  appId: string
   name: string
-  exeName: string
 }
 
 const IMAGE_TOURNAMENT: Target = { key: 'imageTournament', appId: 'image-tournament', name: 'RulZ Image Tournament', exeName: 'RulZ Image Tournament' }
@@ -98,29 +95,8 @@ const COMFY_LAUNCHER: Target = { key: 'comfyLauncher', appId: 'comfyui-launcher'
 
 export function createHandoff(deps: HandoffDeps): Handoff {
   const exists = deps.exists ?? existsSync
-  const readText = deps.readText ?? ((p: string) => readFileSync(p, 'utf8'))
-
-  function installed(): Record<string, { launchPath?: unknown; launchArgs?: unknown }> {
-    try {
-      const data: unknown = JSON.parse(readText(join(deps.appData, 'RulZ AI Tools Suite', 'installed.json')))
-      return data && typeof data === 'object' && !Array.isArray(data) ? (data as Record<string, { launchPath?: unknown }>) : {}
-    } catch {
-      return {}
-    }
-  }
-
-  function find(t: Target, list = installed()): { exe: string; args: string[] } | undefined {
-    const entry = list[t.appId]
-    if (entry && typeof entry.launchPath === 'string' && exists(entry.launchPath)) {
-      const args = Array.isArray(entry.launchArgs) ? entry.launchArgs.filter((a): a is string => typeof a === 'string') : []
-      return { exe: entry.launchPath, args }
-    }
-    if (deps.localAppData) {
-      const exe = join(deps.localAppData, 'Programs', t.exeName, `${t.exeName}.exe`)
-      if (exists(exe)) return { exe, args: [] }
-    }
-    return undefined
-  }
+  const installed = (): ReturnType<typeof readInstalled> => readInstalled(deps)
+  const find = (t: Target, list = installed()): InstalledProgram | undefined => findInstalled(deps, t, list)
 
   function launch(exe: string, args: string[]): Promise<void> {
     return new Promise((resolve, reject) => {
@@ -138,7 +114,7 @@ export function createHandoff(deps: HandoffDeps): Handoff {
     })
   }
 
-  function installedOrThrow(t: Target): { exe: string; args: string[] } {
+  function installedOrThrow(t: Target): InstalledProgram {
     const found = find(t)
     if (!found) throw new Error(`${t.name} is not installed. Install it from the RulZ AI Tools launcher.`)
     return found

@@ -2,6 +2,7 @@
 // channel `studio:<group>.<name>` (e.g. 'studio:queue.submit') with the arguments in order; events are sent on
 // `studio:event.<name>`. The orchestrator owns this file.
 import type { GalleryQuery, TournamentFolder } from './gallery'
+import type { ClipUpscale, ClipUpscaleApi } from './clipUpscale'
 import type { LikenessApi, LikenessRecord } from './likeness'
 import type { Look, LookInput } from './looks'
 import type { DatasetsApi } from './datasetExport'
@@ -153,6 +154,8 @@ export interface StudioApi {
   }
   /** Likeness scores of LoRA tests (src/shared/likeness.ts). Window only: none of these is open to the phone. */
   likeness: LikenessApi
+  /** Clips made bigger by RulZ Video Upscaler (src/shared/clipUpscale.ts). Window only. */
+  clipUpscale: ClipUpscaleApi
   inputs: {
     /** Copies a gallery picture into the input store (Studio's own copy, so the edit can be made again later). */
     fromItem(itemId: string): Promise<InputInfo>
@@ -247,6 +250,8 @@ export interface StudioApi {
     tests(cb: (tests: TestStatus[]) => void): () => void
     /** Full list after any change of a record. Sent before the `tests` event the change causes. */
     likeness(cb: (records: LikenessRecord[]) => void): () => void
+    /** Full list after any change, newest first; at most a few per second. */
+    clipUpscales(cb: (list: ClipUpscale[]) => void): () => void
     /** Phone access changed (on/off, Tailscale, a phone connected or left). */
     phoneStatus(cb: (status: PhoneStatus) => void): () => void
     /** Something new may be waiting in sendTo.pending(); the window also came forward. */

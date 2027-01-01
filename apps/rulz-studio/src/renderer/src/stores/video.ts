@@ -3,6 +3,7 @@ import { MAX_SEED, type BatchRequest, type ClipInfo, type GpuChoice, type InputI
 import { EXTEND_DEFAULT_FRAMES, EXTEND_MIN_FRAMES, VIDEO_DEFAULT_SECONDS, extendMaxLength, extendProblem, framesToSeconds, videoFrames } from '@shared/video'
 import { create } from 'zustand'
 import { api } from '../lib/api'
+import { upscaleActive } from '../lib/clipUpscale'
 import {
   canGenerate,
   clampStrength,
@@ -18,12 +19,14 @@ import {
   visibleParams,
   type LoraEntry
 } from '../lib/create'
+import { withOwnSource } from '../lib/madeFrom'
 import { guard, notifyError, notifyInfo } from '../lib/notify'
 import { variationSeeds } from '../lib/promptHelper'
 import { clampClips, takeSeeds } from '../lib/takes'
 import { defaultExtendLength, modeOfTask, recipeForMode, snapExtendLength, type VideoMode, type VideoSeedMode } from '../lib/video'
 import { useApp } from './app'
 import { useCatalog } from './catalog'
+import { useClipUpscale } from './clipUpscale'
 import { currentCardView, lostRental, rentalLost } from './cards'
 import { selectOnlineIds, useServers } from './servers'
 
@@ -229,7 +232,9 @@ export const useVideo =create<VideoState>()((set, get) => ({
     const ticket = ++batchTicket
     const page = await guard(() => api().library.query({ batchId, kind: 'video', sort: 'oldest', limit: BATCH_QUERY_LIMIT }))
     if (!page || ticket !== batchTicket || get().batchId !== batchId) return
-    set({ batchClips: page.items, batchGone: filed && page.items.length === 0 })
+    // An upscaled clip is no take of its own: its original leads to it.
+    const clips = page.items.filter((i) => !i.upscaled)
+    set({ batchClips: clips, batchGone: filed && clips.length === 0 })
   },
   keepOnly: async (keepId, others) => {
     const batchId = get().batchId
@@ -245,6 +250,8 @@ export const useVideo =create<VideoState>()((set, get) => ({
       }
       const ids = others.filter((id) => id !== keepId && there.has(id))
       if (ids.length === 0) return
+      // what goes to the Recycle Bin is not upscaled any more
+      for (const u of useClipUpscale.getState().list) if (upscaleActive(u) && ids.includes(u.itemId)) await api().clipUpscale.cancel(u.id)
       const res = await api().library.trash(ids)
       const clips = (n: number): string => `${n} ${n === 1 ? 'clip' : 'clips'}`
       if (res.failed.length > 0) notifyError(new Error(`${clips(res.failed.length)} could not be moved to the Recycle Bin and stayed: ${res.failed[0].error}`))
@@ -486,6 +493,7 @@ export const useVideo =create<VideoState>()((set, get) => ({
     const info = imageRef ? await guard(() => api().inputs.info(imageRef)) : null
     const clipRef = extend && typeof v.clip === 'string' ? v.clip : ''
     const clipInfo = clipRef ? await guard(() => api().inputs.clipInfo(clipRef)) : null
+    const sourceItemId = item.upscaled ? (await withOwnSource(item)).sourceItemId : item.sourceItemId
     // Another Use these settings or Extend came in while the files were looked up: that is the newer wish.
     if (ticket !== openTicket) return
     const infoByFile = new Map(useCatalog.getState().loras.map((l) => [l.file, l]))
@@ -501,7 +509,7 @@ export const useVideo =create<VideoState>()((set, get) => ({
       prompt: String(v.prompt ?? ''),
       ...(extend
         ? {
-            clip: clipInfo ? clipOf(clipInfo, item.sourceItemId ?? null) : null,
+            clip: clipInfo ? clipOf(clipInfo, sourceItemId ?? null) : null,
             extendFrames: Number.isInteger(renderLength) && renderLength >= EXTEND_MIN_FRAMES ? renderLength : EXTEND_DEFAULT_FRAMES,
             ...clipSizePatch(get(), size)
           }
@@ -510,7 +518,7 @@ export const useVideo =create<VideoState>()((set, get) => ({
             frames: frames > 0 ? frames : videoFrames(VIDEO_DEFAULT_SECONDS),
             ...size,
             plainSize: null,
-            reference: info ? { ref: info.ref, width: info.width, height: info.height, itemId: item.sourceItemId ?? null } : null
+            reference: info ? { ref: info.ref, width: info.width, height: info.height, itemId: sourceItemId ?? null } : null
           }),
       knots: String(v.knots ?? defaultsOf(recipe).knots),
       adapter: item.settings.models.adapter ?? '',
@@ -534,7 +542,7 @@ export const useVideo =create<VideoState>()((set, get) => ({
         notifyError(new Error(CLIP_GONE_NOTE))
         return false
       }
-      const res = await api().queue.submit(newSeedRequest(item, selectOnlineIds(useServers.getState())))
+      const res = await api().queue.submit(newSeedRequest(await withOwnSource(item), selectOnlineIds(useServers.getState())))
       set(newBatch(res.batchId))
       useApp.getState().setPage('video')
       notifyInfo('Queued one clip. It is in the Queue.')

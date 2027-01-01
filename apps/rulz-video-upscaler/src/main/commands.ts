@@ -116,7 +116,7 @@ export class WindowLink {
 
 export interface CommandsDeps {
   store: AppStore
-  engine: Pick<EngineControl, 'checkModels'>
+  engine: Pick<EngineControl, 'checkModels' | 'release'>
   jobs: Jobs
   sources: Sources
   photos: Photos
@@ -295,6 +295,8 @@ export class Commands {
         return this.results((args.most as number | undefined) ?? 10)
       case 'save-project':
         return this.saveProject(args.path as string, args.replace === true)
+      case 'release':
+        return this.release()
       case 'quit':
         return this.quit()
       default:
@@ -456,6 +458,13 @@ export class Commands {
       missing.length > 0 && `It was saved without ${missing.join(', ')}, because the app does not have ${missing.length === 1 ? 'this photo' : 'these photos'} any more.`
     ]
     return { said: said.filter(Boolean).join(' '), ...saved }
+  }
+
+  private async release(): Promise<StatusView> {
+    const busy = this.d.busy()
+    if (busy) throw new UserError(busy === 'render' ? 'A render is running. Stop it first, or wait until it is finished.' : 'The engine is being installed.')
+    await this.d.engine.release()
+    return this.status('The models are out of the memory.')
   }
 
   private async quit(): Promise<StatusView> {

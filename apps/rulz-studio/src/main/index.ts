@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { spawn } from 'node:child_process'
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, net, nativeTheme, Notification, protocol, safeStorage, screen, shell, Tray } from 'electron'
+import type { LibraryItem } from '@shared/types'
 import type { InputStore, Scheduler, Library } from './contracts'
 import { defaultLibraryFolder } from './dataFolder'
 import { backgroundLockData, isBackgroundMode, sentInBackground } from './backgroundMode'
@@ -26,6 +27,10 @@ import { createHandlers, forWindow, registerIpc } from './ipc'
 import { createModelService } from './models'
 import { createModelsCheck } from './modelsCheck'
 import { loadManifest, type Manifest } from './rental/manifest'
+import { createUpscalerClient } from './clipUpscale/client'
+import { findUpscaler } from './clipUpscale/find'
+import { createClipUpscaleHandlers } from './clipUpscale/handlers'
+import { createClipUpscaleService, type ClipUpscaleService } from './clipUpscale/service'
 import { createLikenessHandlers } from './likeness/handlers'
 import { createPresetHandlers } from './presets/handlers'
 import { createFormStore } from './workflows/forms'
@@ -77,6 +82,8 @@ let phoneHost: StudioPhoneHost | undefined
 let phoneAccess: PhoneAccess | undefined
 /** Likeness scores of LoRA tests (RulZ AI Trainer's scoring command on the CPU). */
 let likeness: LikenessService | undefined
+/** Finished clips made bigger by RulZ Video Upscaler. */
+let clipUpscale: ClipUpscaleService | undefined
 /** The rented vast.ai card; undefined when its shipped model list could not be read. */
 let rental: RentalService | undefined
 /** "Send to": looks in this app's inbox of the launcher for a LoRA that another RulZ app handed over. */
@@ -449,9 +456,29 @@ async function main(): Promise<void> {
         items.map((i) => i.testId).filter((t): t is string => !!t),
         items.map((i) => i.jobId)
       )
+      clipUpscale?.libraryAdded(items)
     }
   })
   scheduler = sched
+
+  /** A new item that is not the result of a job: a test's grid, an upscaled clip. */
+  const tellAdded = (items: LibraryItem[]): void => {
+    send('libraryAdded', items.map(forWindow))
+    phoneHost?.libraryAdded(items)
+  }
+
+  const upscales = createClipUpscaleService({
+    appDataDir: userData,
+    find: () => findUpscaler({ appData, localAppData: process.env.LOCALAPPDATA, env: process.env, packaged: app.isPackaged }),
+    connect: (upscaler) => createUpscalerClient({ upscaler, env: process.env }),
+    scheduler: sched,
+    library: lib,
+    recipeTask: (recipeId) => recipes.get(recipeId)?.task,
+    settings,
+    onList: (list) => send('clipUpscales', list),
+    onAdded: tellAdded
+  })
+  clipUpscale = upscales
 
   const models = createModelService({
     handles: () => servers.handles(),
@@ -516,10 +543,7 @@ async function main(): Promise<void> {
       send('tests', list)
       likenessService.testsChanged(list)
     },
-    onLibraryAdded: (items) => {
-      send('libraryAdded', items.map(forWindow))
-      phoneHost?.libraryAdded(items)
-    }
+    onLibraryAdded: tellAdded
   })
   const testService = tests
   const ipcLibrary = libraryForTests(lib, testService)
@@ -648,6 +672,7 @@ async function main(): Promise<void> {
   })
   // The likeness calls are the window's alone, like the send-to ones: they are spread into registerIpc and nothing else.
   const likenessHandlers = createLikenessHandlers(likenessService)
+  const clipUpscaleHandlers = createClipUpscaleHandlers(upscales)
   // Looks and wildcard lists are the window's alone too: spread into registerIpc and into nothing the phone host gets.
   const presetHandlers = createPresetHandlers({ looks: createLooksStore(userData), wildcards: createWildcardStore(userData) })
   // Workflow forms are the window's alone as well: the phone can neither open nor run one.
@@ -693,7 +718,7 @@ async function main(): Promise<void> {
       return handlers['queue.list']()
     }
   }
-  registerIpc(ipcMain, { ...handlers, ...windowQueue, ...phoneWindowHandlers(access), ...sendHandlers, ...likenessHandlers, ...presetHandlers, ...workflowHandlers, ...rentalHandlers, ...notificationHandlers }, (e) =>
+  registerIpc(ipcMain, { ...handlers, ...windowQueue, ...phoneWindowHandlers(access), ...sendHandlers, ...likenessHandlers, ...clipUpscaleHandlers, ...presetHandlers, ...workflowHandlers, ...rentalHandlers, ...notificationHandlers }, (e) =>
     !!mainWindow && isTrustedSender(e as SenderEventLike, mainWindow.webContents.mainFrame, trustedPage())
   )
   registerMediaScheme(lib, inputs)
@@ -714,6 +739,8 @@ async function main(): Promise<void> {
     send('rental', state)
     notifier.state(state)
   })
+  // Before the queue: a render that went on in the upscaler keeps the cards of this PC.
+  if (!noServers) upscales.start()
   await sched.start()
   // After the queue has its jobs back: the rental asks how many are open before it decides anything.
   if (!noServers) {
@@ -784,7 +811,12 @@ function quitNow(): void {
     (likeness ? likeness.stop() : Promise.resolve()).catch(() => undefined),
     new Promise<void>((r) => setTimeout(r, 2500))
   ])
-  const stopped = phoneStopped.then(() => Promise.all([scheduler ? scheduler.stop() : Promise.resolve(), likenessStopped])).then(() =>
+  // the upscaler goes on by itself; a clip that is being copied into the library gets a moment to arrive
+  const upscaleStopped = Promise.race([
+    (clipUpscale ? clipUpscale.stop() : Promise.resolve()).catch(() => undefined),
+    new Promise<void>((r) => setTimeout(r, 5000))
+  ])
+  const stopped = phoneStopped.then(() => Promise.all([scheduler ? scheduler.stop() : Promise.resolve(), likenessStopped, upscaleStopped])).then(() =>
     // an unfinished copy of stored edit pictures is resumed at the next start
     inputStore ? Promise.race([inputStore.whenCopied(), new Promise<void>((r) => setTimeout(r, 5000))]) : undefined
   )

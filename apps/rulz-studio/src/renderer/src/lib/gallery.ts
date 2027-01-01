@@ -1,6 +1,7 @@
 import type { GalleryQuery } from '@shared/gallery'
 import type { WindowItem } from '@shared/ipc'
 import type { Family, LibraryQuery } from '@shared/types'
+import { howText } from './clipUpscale'
 
 // Pure logic of the Gallery page.
 
@@ -165,7 +166,12 @@ export function detailRows(item: WindowItem): DetailRow[] {
   add('Prompt pattern', item.promptPattern?.text)
   add('Negative prompt', v.negative)
   add('Seed', v.seed)
-  if (v.width !== undefined && v.height !== undefined) add('Size', `${v.width} x ${v.height}`)
+  const rendered = v.width !== undefined && v.height !== undefined ? `${v.width} x ${v.height}` : undefined
+  if (item.upscaled) {
+    add('Upscaled', `${howText(item.upscaled)}, with RulZ Video Upscaler`)
+    add('Size', `${item.width} x ${item.height}`)
+    add('Size before', rendered)
+  } else add('Size', rendered)
   if (item.kind === 'video' && item.video) add('Length', `${item.video.durationS.toFixed(1)} s, ${item.video.frames} frames at ${item.video.fps} fps`)
   const parts = clipParts(item)
   if (parts) add('Parts', `${parts.length}: ${parts.join(', ')}`)

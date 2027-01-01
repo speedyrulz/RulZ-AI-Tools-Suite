@@ -50,6 +50,11 @@ describe('an extended clip on the phone', () => {
     expect(EXTENDED_CLIP_NOTE).toContain('on the computer')
   })
 
+  it('shows the size of the file, which is larger than the settings for an upscaled clip', () => {
+    const up = { ...item({ prompt: 'x', width: 1024, height: 576 }), width: 1920, height: 1088 }
+    expect(detailRows(up).find((r) => r.label === 'Size')?.value).toBe('1920 x 1088')
+  })
+
   it('shows as a video in the queue although the phone does not know its recipe', () => {
     expect(isVideoRecipe(undefined, 'minimax-h3-video-extend')).toBe(true)
     expect(recipeLabelOf(undefined, 'minimax-h3-video-extend')).toBe('MiniMax H3 video (extend a clip)')

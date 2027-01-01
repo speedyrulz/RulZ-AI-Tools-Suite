@@ -13,9 +13,12 @@ async function start(): Promise<void> {
     const { createFakeStudio } = await import('./dev/fakeStudio')
     const { RENTAL_SCENARIOS } = await import('./dev/fakeRental')
     // ?rental=ready|installing|ask|stopped|unresolved|none ... puts the rental page in that state
-    const asked = new URLSearchParams(location.search).get('rental')
+    const query = new URLSearchParams(location.search)
+    const asked = query.get('rental')
     const rental = RENTAL_SCENARIOS.find((s) => s === asked)
-    const fake = createFakeStudio({ withVideo: true, withExtended: true, ...(rental ? { rental } : {}) })
+    // ?upscaler=list fills the list of clips being upscaled, ?upscaler=missing is a PC without RulZ Video Upscaler
+    const upscaler = query.get('upscaler')
+    const fake = createFakeStudio({ withVideo: true, withExtended: true, withUpscales: upscaler === 'list', noUpscaler: upscaler === 'missing', ...(rental ? { rental } : {}) })
     fake.fake.startAuto(1500)
     window.studio = fake
   }

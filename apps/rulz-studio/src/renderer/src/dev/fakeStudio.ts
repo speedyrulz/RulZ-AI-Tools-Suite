@@ -1,6 +1,8 @@
 import type { StudioApi } from '@shared/ipc'
 import type { JobsChange } from '@shared/jobsFeed'
 import { PHONE_DEFAULT_PORT, PHONE_LINK_SCHEME, type PhonePairing, type PhoneStatus } from '@shared/phone'
+import { ALREADY_UPSCALED, DEFAULT_HOW, type ClipUpscale, type ClipUpscaleSettings, type UpscalerState } from '@shared/clipUpscale'
+import { madeSize } from '../lib/clipUpscale'
 import type { LikenessRecord, Person, ScorerState } from '@shared/likeness'
 import type { RentalState } from '@shared/rental'
 import type { DatasetFolder, DatasetPreview, DatasetRequest } from '@shared/datasetExport'
@@ -31,6 +33,7 @@ import {
   MAX_SEED,
   type BatchRequest,
   type ClipInfo,
+  type ClipUpscaleHow,
   type HandoffTargets,
   type InputInfo,
   type Job,
@@ -466,6 +469,47 @@ export function makeExtendedVideoItem(): LibraryItem {
   }
 }
 
+/** The clip of makeVideoItem() (or another one) after RulZ Video Upscaler made it larger. */
+export function makeUpscaledItem(source: LibraryItem = makeVideoItem(), how: ClipUpscaleHow = DEFAULT_HOW): LibraryItem {
+  const id = source.id.replace(/-1$/, '') + `-up-${how.size}-${how.speed}-1`
+  return {
+    ...structuredClone(source),
+    id,
+    file: `D:\\Example\\RulZ Studio\\${id}.mp4`,
+    sidecar: `D:\\Example\\RulZ Studio\\${id}.json`,
+    ...madeSize(source, how.size),
+    createdAt: source.createdAt + 60_000,
+    sourceItemId: source.id,
+    upscaled: { ...how },
+    recipeLabel: `${source.recipeLabel} (upscaled)`,
+    timings: {},
+    rating: 0,
+    tags: [...source.tags, 'upscaled']
+  }
+}
+
+/** Clips to look at on the Queue page: one runs, one waits, the others ended in every way. Newest first. */
+export function sampleClipUpscales(): ClipUpscale[] {
+  const clip = makeVideoItem()
+  const entry = (n: number, patch: Partial<ClipUpscale>): ClipUpscale => ({
+    id: `up-${n}`,
+    itemId: `example-clip-${n}`,
+    title: 'a sailor walks along a harbour wall at dusk, gulls overhead',
+    how: { ...DEFAULT_HOW },
+    state: 'waiting',
+    auto: false,
+    addedAt: NOW - n * 60_000,
+    ...patch
+  })
+  return [
+    entry(1, { title: 'a paper boat drifts across a pond in the rain', auto: true, doing: 'Waiting for its turn' }),
+    entry(2, { itemId: clip.id, how: { size: '2k', speed: 'full' }, state: 'running', startedAt: NOW, doing: 'Upscaling shot 2 of 3', progress: 0.42, left: 8100 }),
+    entry(3, { title: 'a market street at night, neon signs in the puddles', state: 'failed', error: 'The graphics card ran out of memory.', finishedAt: NOW }),
+    entry(4, { title: '', state: 'cancelled', finishedAt: NOW }),
+    entry(5, { itemId: clip.id, state: 'done', finishedAt: NOW, resultId: makeUpscaledItem(clip).id })
+  ]
+}
+
 /** A finished 5 second clip for the Gallery (the fake has no real mp4; the tile and player are drawn all the same). */
 export function makeVideoItem(): LibraryItem {
   const recipe = FAKE_VIDEO_RECIPES[0]
@@ -608,6 +652,14 @@ export interface FakeState {
     scoredWith: { testId: string; personId: string }[]
     runWith: (string | undefined)[]
   }
+  /** RulZ Video Upscaler: whether it is there, the list (newest first) and the settings. */
+  clipUpscale: {
+    upscaler: UpscalerState
+    list: ClipUpscale[]
+    settings: ClipUpscaleSettings
+    /** A sentence: the next add or setSettings throws it. */
+    fail: string | null
+  }
 }
 
 /** The Workflows page's side of the fake: the saved workflows of the (shared) servers, and what the page did. */
@@ -649,6 +701,11 @@ export interface FakeControls {
   emitTests(): void
   /** The likeness records changed (sent before the tests event in the real app). */
   emitLikeness(): void
+  emitClipUpscales(): void
+  /** Changes an entry of the upscale list and sends the list. */
+  setClipUpscale(id: string, patch: Partial<ClipUpscale>): void
+  /** Ends an upscale well: adds the larger clip to the library and returns it. */
+  finishClipUpscale(id: string): LibraryItem
   /** Calls advance() every ms until the returned stop function runs. */
   startAuto(ms: number): () => void
 }
@@ -981,7 +1038,7 @@ function datasetPreview(state: FakeState, ids: string[], word: string): DatasetP
 
 /** `withVideo` adds the two video LoRA files, the extend recipe and one finished clip (the tests of the other pages leave it off).
  *  `withExtended` also adds a clip that was extended once, with its source clip's file stored. */
-export function createFakeStudio(opts: { withVideo?: boolean; withExtended?: boolean; rental?: RentalScenario } = {}): FakeStudio {
+export function createFakeStudio(opts: { withVideo?: boolean; withExtended?: boolean; withUpscales?: boolean; noUpscaler?: boolean; rental?: RentalScenario } = {}): FakeStudio {
   const state: FakeState = {
     servers: structuredClone(SERVERS),
     statuses: [
@@ -1049,6 +1106,12 @@ export function createFakeStudio(opts: { withVideo?: boolean; withExtended?: boo
       savedScoresAt: {},
       scoredWith: [],
       runWith: []
+    },
+    clipUpscale: {
+      upscaler: opts.noUpscaler ? { ok: false, reason: 'RulZ Video Upscaler is not installed. Install it with the RulZ AI Tools Suite.' } : { ok: true },
+      list: [],
+      settings: { ...DEFAULT_HOW, auto: false },
+      fail: null
     }
   }
   state.loras.push(...structuredClone(CHECKPOINT_LORAS))
@@ -1062,6 +1125,10 @@ export function createFakeStudio(opts: { withVideo?: boolean; withExtended?: boo
       state.items.unshift(extended)
       const info = fakeClipInfo(makeVideoItem())
       state.clips[info.ref] = info
+    }
+    if (opts.withUpscales) {
+      state.items.unshift(makeUpscaledItem())
+      state.clipUpscale.list = sampleClipUpscales()
     }
   }
 
@@ -1093,6 +1160,7 @@ export function createFakeStudio(opts: { withVideo?: boolean; withExtended?: boo
   const phoneCbs = new Set<Listener<PhoneStatus>>()
   const sendToCbs = new Set<() => void>()
   const likenessCbs = new Set<Listener<LikenessRecord[]>>()
+  const clipUpscaleCbs = new Set<Listener<ClipUpscale[]>>()
   const gridUrls = new Map<string, string>()
   let counter = 100
 
@@ -1110,6 +1178,16 @@ export function createFakeStudio(opts: { withVideo?: boolean; withExtended?: boo
   const emitAdded = (items: LibraryItem[]): void => addedCbs.forEach((cb) => cb(structuredClone(items)))
   const emitTests = (): void => testsCbs.forEach((cb) => cb(structuredClone(state.tests)))
   const emitLikeness = (): void => likenessCbs.forEach((cb) => cb(structuredClone(state.likeness.records)))
+  const emitClipUpscales = (): void => clipUpscaleCbs.forEach((cb) => cb(structuredClone(state.clipUpscale.list)))
+  const setClipUpscale = (id: string, patch: Partial<ClipUpscale>): void => {
+    state.clipUpscale.list = state.clipUpscale.list.map((u) => (u.id === id ? { ...u, ...patch } : u))
+    emitClipUpscales()
+  }
+  const failClipUpscale = (): void => {
+    const sentence = state.clipUpscale.fail
+    state.clipUpscale.fail = null
+    if (sentence) throw new Error(sentence)
+  }
   const emitPhone = (): void => phoneCbs.forEach((cb) => cb(structuredClone(state.phone)))
   const fakePairing = (): PhonePairing => {
     const host = state.phone.addresses[0] ?? ''
@@ -2052,6 +2130,62 @@ export function createFakeStudio(opts: { withVideo?: boolean; withExtended?: boo
         call(`likeness.redrawGrid:${testId}`)
       }
     },
+    clipUpscale: {
+      async state() {
+        call('clipUpscale.state')
+        return { ...state.clipUpscale.upscaler }
+      },
+      async list() {
+        return structuredClone(state.clipUpscale.list)
+      },
+      async add(itemIds, how) {
+        call(`clipUpscale.add:${itemIds.join(',')}:${how.size}:${how.speed}`)
+        failClipUpscale()
+        const { upscaler } = state.clipUpscale
+        if (!upscaler.ok) throw new Error(upscaler.reason)
+        const clips = itemIds.map(itemOrThrow)
+        if (clips.some((i) => i.kind !== 'video')) throw new Error('Only clips can be upscaled here.')
+        if (clips.some((i) => i.upscaled)) throw new Error(ALREADY_UPSCALED)
+        const busy = new Set(state.clipUpscale.list.filter((u) => u.state === 'waiting' || u.state === 'running').map((u) => u.itemId))
+        const fresh = clips.filter((i) => !busy.has(i.id))
+        for (const i of fresh) {
+          state.clipUpscale.list.unshift({
+            id: `up-${++counter}`,
+            itemId: i.id,
+            title: String(i.settings.values.prompt ?? ''),
+            how: { ...how },
+            state: 'waiting',
+            auto: false,
+            addedAt: Date.now(),
+            doing: 'Waiting for ComfyUI to finish its work'
+          })
+        }
+        emitClipUpscales()
+        return { added: fresh.length }
+      },
+      async cancel(id) {
+        call(`clipUpscale.cancel:${id}`)
+        setClipUpscale(id, { state: 'cancelled', doing: undefined, progress: undefined, left: undefined, finishedAt: Date.now() })
+      },
+      async retry(id) {
+        call(`clipUpscale.retry:${id}`)
+        setClipUpscale(id, { state: 'waiting', error: undefined, finishedAt: undefined, doing: 'Waiting for ComfyUI to finish its work' })
+      },
+      async clearFinished() {
+        call('clipUpscale.clearFinished')
+        state.clipUpscale.list = state.clipUpscale.list.filter((u) => u.state === 'waiting' || u.state === 'running')
+        emitClipUpscales()
+      },
+      async getSettings() {
+        return { ...state.clipUpscale.settings }
+      },
+      async setSettings(settings) {
+        call(`clipUpscale.setSettings:${settings.auto}:${settings.size}:${settings.speed}`)
+        failClipUpscale()
+        state.clipUpscale.settings = { ...settings }
+        return { ...settings }
+      }
+    },
     notifications: {
       async get() {
         return { ...notifications }
@@ -2074,6 +2208,10 @@ export function createFakeStudio(opts: { withVideo?: boolean; withExtended?: boo
       likeness(cb) {
         likenessCbs.add(cb)
         return () => likenessCbs.delete(cb)
+      },
+      clipUpscales(cb) {
+        clipUpscaleCbs.add(cb)
+        return () => clipUpscaleCbs.delete(cb)
       },
       sendTo(cb) {
         sendToCbs.add(cb)
@@ -2136,6 +2274,17 @@ export function createFakeStudio(opts: { withVideo?: boolean; withExtended?: boo
     advanceTests,
     emitTests,
     emitLikeness,
+    emitClipUpscales,
+    setClipUpscale,
+    finishClipUpscale(id) {
+      const entry = state.clipUpscale.list.find((u) => u.id === id)
+      if (!entry) throw new Error(`No upscale ${id}`)
+      const item = makeUpscaledItem(itemOrThrow(entry.itemId), entry.how)
+      state.items.unshift(item)
+      setClipUpscale(id, { state: 'done', resultId: item.id, finishedAt: Date.now(), doing: undefined, progress: undefined, left: undefined })
+      emitAdded([item])
+      return item
+    },
     startAuto(ms) {
       const t = setInterval(() => {
         advanceTests()

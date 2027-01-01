@@ -134,6 +134,7 @@ export const COMMANDS = list({
     side: 'main', helper: 'no', first: 'path', help: 'Saves a copy of the setup as a .rulzupscale file.',
     args: { path: { type: 'path', required: true, help: 'The new file.' }, replace: { type: 'switch', help: 'Also over a file that is there.' } }
   },
+  release: { side: 'main', helper: 'no', help: 'Takes the models out of the memory, so that other programs can use the graphics card. Refused while a render or an install runs.', args: {} },
   quit: { side: 'main', helper: 'no', help: 'Closes the app. Refused while a render or an install runs.', args: {} }
 })
 
