@@ -13,7 +13,7 @@ const MAX_BYTES = 40 * 1024 * 1024
 const ID = /^[0-9a-f]{64}\.(png|jpg|jpeg|webp|bmp)$/
 
 /** Whether the first bytes are those of a picture, whatever its name says. */
-function isPicture(data: Buffer): boolean {
+export function isPicture(data: Buffer): boolean {
   const starts = (...bytes: number[]): boolean => bytes.every((b, i) => data[i] === b)
   return starts(0x89, 0x50, 0x4e, 0x47) || starts(0xff, 0xd8, 0xff) || starts(0x42, 0x4d) || (data.toString('latin1', 0, 4) === 'RIFF' && data.toString('latin1', 8, 12) === 'WEBP')
 }
@@ -21,6 +21,8 @@ function isPicture(data: Buffer): boolean {
 export class Photos {
   /** Photos that were deleted for good. Nobody gets one while its file still waits for a program that holds it. */
   private readonly gone = new Set<string>()
+  /** The clean-up at the start. A photo that comes meanwhile waits for it, or it would go as one that nobody uses. */
+  private tidying: Promise<unknown> = Promise.resolve()
 
   constructor(
     private readonly folder: string,
@@ -39,7 +41,14 @@ export class Photos {
     } catch (e) {
       throw e instanceof UserError ? e : new UserError(fileProblem(e, `${name} could not be read`))
     }
-    if (!isPicture(data)) throw new UserError(`${name} is damaged or not a picture. Choose another file.`)
+    return this.addData(data, type, name)
+  }
+
+  /** Keeps a photo under its checksum, which is always made here. */
+  async addData(data: Buffer, type: string, name: string): Promise<Photo> {
+    if (!PHOTO_TYPES.includes(type) || !isPicture(data)) throw new UserError(`${name} is damaged or not a picture. Choose another file.`)
+    if (data.length > MAX_BYTES) throw new UserError(`${name} is larger than 40 MB. Save a smaller copy and choose that one.`)
+    await this.tidying
     const id = `${createHash('sha256').update(data).digest('hex')}.${type}`
     this.gone.delete(id)
     if (!(await isFile(join(this.folder, id)))) {
@@ -54,6 +63,11 @@ export class Photos {
   async find(id: unknown, name: unknown): Promise<Photo | null> {
     if (typeof id !== 'string' || !ID.test(id) || this.gone.has(id) || !(await isFile(join(this.folder, id)))) return null
     return this.photo(id, typeof name === 'string' ? name.slice(0, 200) : '')
+  }
+
+  /** The bytes of a kept photo, or null when it is gone. */
+  read(id: string): Promise<Buffer | null> {
+    return ID.test(id) ? fs.readFile(join(this.folder, id)).catch(() => null) : Promise.resolve(null)
   }
 
   /** The full path, for the engine. */
@@ -77,8 +91,13 @@ export class Photos {
   }
 
   /** Deletes the photos nothing uses. */
-  async tidy(used: ReadonlySet<string> | null): Promise<void> {
-    if (!used) return
+  tidy(used: ReadonlySet<string> | null): Promise<void> {
+    const work = used ? this.deleteAllBut(used) : Promise.resolve()
+    this.tidying = work
+    return work
+  }
+
+  private async deleteAllBut(used: ReadonlySet<string>): Promise<void> {
     for (const name of await fs.readdir(this.folder).catch(() => [] as string[])) {
       if (ID.test(name) && !used.has(name)) await fs.rm(join(this.folder, name), { force: true }).catch(() => undefined)
     }

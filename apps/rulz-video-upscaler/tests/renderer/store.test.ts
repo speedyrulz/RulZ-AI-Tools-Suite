@@ -119,10 +119,105 @@ describe('states from main', () => {
     expect(store.getState()).toMatchObject({ page: 'upscale', boxId: null, canUndo: false, project: { stamp: 'other', boxes: [] } })
     expect(store.player.getState().frame).toBe(0)
   })
+  it('sends a change that still waits when main opens another file by itself', async () => {
+    store.choose({ size: '2k' })
+    fake.push(app({ seq: 2, source: source({ info: info({ stamp: 'other' }), project: project({ stamp: 'other' }) }) }))
+    await vi.advanceTimersByTimeAsync(400)
+    expect(saved()).toEqual([project({ size: '2k' })])
+    expect(store.getState().project?.stamp).toBe('other')
+  })
   it('stops listening', () => {
     store.dispose()
     fake.push(app({ seq: 9 }))
     expect(store.getState().app.seq).toBe(1)
+  })
+})
+
+describe('a project file', () => {
+  const theirs = project({ cuts: [0, 72], mode: 'objects', boxes: [box({ name: 'Theirs' })] })
+  const mine = project({ boxes: [box({ name: 'Mine' })] })
+  const names = (): string[] => store.getState().project!.boxes.map((b) => b.name)
+
+  it('takes the place of the open project, one Undo away, and that only once', async () => {
+    begin(app({ source: source({ project: mine }) }))
+    store.chooseBox('b1')
+    store.go('results')
+    store.patchBox('b1', { name: 'Just typed' })
+    // What main knew of it is older than what the window shows.
+    const opened = { revision: 2, before: mine }
+    fake.push(app({ seq: 2, source: source({ revision: 2, looking: true, project: theirs, opened }) }))
+    expect(store.getState()).toMatchObject({ page: 'upscale', boxId: null, project: theirs })
+    store.patchBox('b1', { text: 'typed after it' })
+    // The cuts are found a little later: `opened` is still there.
+    fake.push(app({ seq: 3, source: source({ revision: 3, project: theirs, opened }) }))
+    expect(store.getState().project!.boxes[0]).toMatchObject({ name: 'Theirs', text: 'typed after it' })
+    store.undo()
+    store.undo()
+    expect(names()).toEqual(['Just typed'])
+    store.undo()
+    expect([names(), store.getState().canUndo]).toEqual([['Mine'], false])
+    store.redo()
+    store.redo()
+    expect(store.getState().project).toMatchObject({ cuts: [0, 72], boxes: [{ name: 'Theirs' }] })
+    await vi.advanceTimersByTimeAsync(400)
+    expect(saved().at(-1)).toMatchObject({ mode: 'objects', boxes: [{ name: 'Theirs' }] })
+  })
+
+  it('counts also when the window only hears of it together with the cuts', () => {
+    begin(app({ source: source({ project: mine }) }))
+    store.patchBox('b1', { name: 'Just typed' })
+    fake.push(app({ seq: 5, source: source({ revision: 3, project: theirs, opened: { revision: 2, before: mine } }) }))
+    expect(names()).toEqual(['Theirs'])
+    store.undo()
+    expect(names()).toEqual(['Just typed'])
+  })
+
+  it('of another video can be taken back to what that video had, at its pictures', () => {
+    const clock = { frames: 72, fps: 12, start: 0, counted: false }
+    const before = project({ stamp: 'other', clock, cuts: [0, 30], boxes: [box({ name: 'Before', keys: { '35': [5, 5] } })] })
+    fake.push(app({ seq: 2, source: source({ info: info({ stamp: 'other' }), project: { ...theirs, stamp: 'other' }, opened: { revision: 1, before } }) }))
+    expect([names(), store.getState().canUndo]).toEqual([['Theirs'], true])
+    store.undo()
+    expect(store.getState().project).toMatchObject({ cuts: [0, 60], boxes: [{ name: 'Before', keys: { '71': [5, 5] } }] })
+    fake.push(app({ seq: 3, source: source({ info: info({ stamp: 'third' }), project: project({ stamp: 'third' }), opened: { revision: 2, before: null } }) }))
+    expect(store.getState().canUndo).toBe(false)
+  })
+
+  it('is saved with the last change in it, and says what is inside', async () => {
+    store.choose({ size: '2k' })
+    fake.answers['saveProjectFile'] = () => Promise.resolve({ ok: true, value: { name: 'Anna.rulzupscale', photos: 2, noted: [] } })
+    const saving = store.saveFile()
+    void store.saveFile()
+    await saving
+    expect(fake.names().filter((n) => n.startsWith('save'))).toEqual(['saveProject', 'saveProjectFile'])
+    expect(texts()).toEqual(['Saved as Anna.rulzupscale. It holds your setup with all names, words and photos, not the video. Share it only with people who may see the photos.'])
+    fake.answers['saveProjectFile'] = () => Promise.resolve({ ok: true, value: { name: 'b.rulzupscale', photos: 1, noted: ['ana.jpg'] } })
+    await store.saveFile()
+    expect(store.getState().toasts.at(-1)).toMatchObject({ tone: 'error', text: expect.stringContaining('The notes in ana.jpg could not be taken out.') })
+    fake.answers['saveProjectFile'] = () => Promise.resolve({ ok: true, value: null })
+    const said = texts().length
+    await store.saveFile()
+    expect([texts().length, store.getState().savingFile]).toEqual([said, false])
+  })
+
+  it('is not saved while the cuts are looked for', async () => {
+    begin(app({ source: source({ looking: true }) }))
+    await store.saveFile()
+    expect(fake.names()).not.toContain('saveProjectFile')
+    expect(texts()[0]).toMatch(/cuts are still being looked for/)
+  })
+})
+
+describe('what main has to say by itself', () => {
+  it('is shown once, also when it was said before the window was there', () => {
+    const notice = { id: 1, tone: 'error' as const, text: 'Anna.rulzupscale could not be opened.' }
+    begin(app({ notice }))
+    expect(store.getState().toasts).toMatchObject([{ tone: 'error', text: notice.text }])
+    store.closeToast(store.getState().toasts[0]!.id)
+    fake.push(app({ seq: 2, notice }))
+    expect(texts()).toEqual([])
+    fake.push(app({ seq: 3, notice: { ...notice, id: 2 } }))
+    expect(texts()).toEqual([notice.text])
   })
 })
 

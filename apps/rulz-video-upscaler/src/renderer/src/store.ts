@@ -56,6 +56,8 @@ export interface State {
   stopAsked: { job: string; at: number } | null
   /** Start was pressed and main has not answered yet. */
   starting: boolean
+  /** The project is being saved as a file. */
+  savingFile: boolean
   /** Files are being dragged over the window. */
   dropping: boolean
 }
@@ -77,10 +79,11 @@ export class Store {
   constructor(readonly api: Api, first: AppState, private readonly now: () => number = Date.now) {
     this.state = {
       app: first, page: 'upscale', project: null, canUndo: false, canRedo: false, boxId: null, adding: false, skinLook: false, thumbs: {}, dialog: null,
-      toasts: [], resultId: null, closedJob: null, stopAsked: null, starting: false, dropping: false
+      toasts: [], resultId: null, closedJob: null, stopAsked: null, starting: false, savingFile: false, dropping: false
     }
     this.saver = new Saver((project) => api.saveProject(project), (message) => this.error(message))
     this.openSource(first)
+    if (first.notice) this.toast(first.notice.tone, first.notice.text)
   }
 
   listen(): void {
@@ -116,20 +119,43 @@ export class Store {
       this.openSource(app)
     } else {
       if (b) this.player.resize(b.info.frames, b.info.fps, b.info.start)
-      if (a && b && a.revision !== b.revision) this.adopt(app, b.project)
+      if (a && b?.opened && a.revision < b.opened.revision) this.replace(app, b.project)
+      else if (a && b && a.revision !== b.revision) this.adopt(app, b.project)
       else this.set({ app })
     }
     this.watchJob(old, app)
+    if (app.notice && app.notice.id !== old.notice?.id) this.toast(app.notice.tone, app.notice.text)
   }
 
   /** Another file, or none. */
   private openSource(app: AppState): void {
-    this.saver.drop()
+    // A project that was double-clicked can come while the last change of the file before it still waits.
+    void this.saver.flush()
     this.history.clear()
     this.asked = new Set()
     const source = app.source
+    // What a project file took the place of.
+    const before = source?.opened?.before
+    if (source && before) this.history.push(snapshotOf(retime(before, before.clock, source.info)), null, this.now())
     if (source) this.player.open(source.info.frames, source.info.fps, source.info.start)
-    this.set({ app, project: source?.project ?? null, canUndo: false, canRedo: false, boxId: null, adding: false, skinLook: false, thumbs: {}, page: source ? 'upscale' : this.state.page })
+    this.set({ app, project: source?.project ?? null, canUndo: this.history.canUndo, canRedo: false, boxId: null, adding: false, skinLook: false, thumbs: {}, page: source ? 'upscale' : this.state.page })
+    this.wantThumbs()
+  }
+
+  /** A project file was opened for the video that is open already. Its project counts, and the window's own is one Undo away. It comes
+   *  once: what main says after that goes through `adopt`. */
+  private replace(app: AppState, theirs: Project): void {
+    const old = this.file
+    const info = app.source?.info
+    const mine = this.state.project
+    const moves = old && info && !sameClock(old, info)
+    if (moves) this.history.map((step) => retime(step, old, info))
+    if (mine) this.history.push(snapshotOf(moves ? retime(mine, old, info) : mine), null, this.now())
+    this.saver.drop()
+    this.asked = new Set()
+    this.set({ app, project: theirs, boxId: null, adding: false, skinLook: false, thumbs: {}, page: 'upscale', canUndo: this.history.canUndo, canRedo: this.history.canRedo })
+    // An older copy may still be on its way to main.
+    this.saver.change(theirs)
     this.wantThumbs()
   }
 
@@ -257,6 +283,21 @@ export class Store {
     await this.before()
     const a = await this.run(this.api.openResultAsSource(id))
     if (a.ok) this.go('upscale')
+  }
+
+  /** Saves a copy of the project as a file to keep or pass on. */
+  async saveFile(): Promise<void> {
+    const { app, project, savingFile } = this.state
+    if (!project || savingFile) return
+    if (app.source?.looking) return this.info('The cuts are still being looked for. Save the file when that is done.')
+    this.set({ savingFile: true })
+    await this.before()
+    const a = await this.run(this.api.saveProjectFile())
+    this.set({ savingFile: false })
+    if (!a.ok || !a.value) return
+    const { name, photos, noted } = a.value
+    this.info(`Saved as ${name}. It holds your setup with all names, words and photos, not the video.${photos > 0 ? ' Share it only with people who may see the photos.' : ''}`)
+    if (noted.length > 0) this.error(`The notes in ${noted.join(', ')} could not be taken out. They can say where the photo was taken. Save a new copy of the photo in another program and use that one before you share the file.`)
   }
 
   async close(): Promise<void> {
@@ -713,6 +754,8 @@ export class Store {
     switch (c.do) {
       case 'open':
         return void this.open()
+      case 'save':
+        return void this.saveFile()
       case 'start':
         return void this.start()
       case 'undo':

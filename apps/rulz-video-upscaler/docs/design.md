@@ -96,6 +96,9 @@ stores what the person set up.
 - **Sound tracks**: AAC, MP3, AC-3 and ALAC are copied as they are, others become AAC. A track that cannot be read, like the
   second one of new iPhones, is left out, and the result says so. Sound with more channels than AAC takes becomes stereo.
 - **Kept parts**: a finished shot or box is kept. Starting again only renders what changed, also after a stop or a crash.
+- **Project files** (`.rulzupscale`): a copy of the setup with its photos, to keep or pass on, see [project-file.md](project-file.md). No path is
+  in it, only the video's name. It is treated as coming from a stranger: nothing in it is trusted, and opening one starts nothing. It asks
+  before it takes the place of boxes, photos or left-out shots, and the old setup stays one Undo away.
 
 ### What real renders showed
 

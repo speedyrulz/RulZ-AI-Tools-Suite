@@ -18,7 +18,7 @@ export const engine = (more: Partial<EngineState> = {}): EngineState => ({
   busy: null, held: false, partsBytes: null, updateReady: false, ...more
 })
 
-export const source = (more: Partial<OpenSource> = {}): OpenSource => ({ info: info(), url: 'upscaler://clip', preview: 'none', looking: false, following: null, project: project(), revision: 1, ...more })
+export const source = (more: Partial<OpenSource> = {}): OpenSource => ({ info: info(), url: 'upscaler://clip', preview: 'none', looking: false, following: null, project: project(), revision: 1, opened: null, ...more })
 
 export const job = (more: Partial<Job> = {}): Job => ({
   id: 'j1', state: 'running', stage: 'Rendering', detail: '', progress: 0.5, elapsed: 60, left: null, part: null, shot: null, download: null, kept: 0, error: null, sourceName: 'clip.mp4', sourceStamp: 'clip-1',
@@ -31,7 +31,7 @@ export const result = (more: Partial<Result> = {}): Result => ({
 })
 
 export const app = (more: Partial<AppState> = {}): AppState => ({
-  seq: 1, version: '0.1.0', opening: null, source: source(), job: null, results: [], known: [], engine: engine(),
+  seq: 1, version: '0.1.0', opening: null, source: source(), job: null, results: [], known: [], notice: null, engine: engine(),
   settings: { theme: 'dark', outputDir: 'C:\\Videos', engineDir: 'C:\\Engine', engineSource: 'app', ownWangp: null, extraModels: null, gpu: null, keepLoaded: 5, licences: { ltx: '2026-11-11', wangp: '2.0' }, h3Licence: null }, ...more
 })
 

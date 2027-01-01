@@ -1,16 +1,18 @@
 // The video or picture that is open, and its project. A newer open ends the interest in an older one: answers of the
 // engine that come for a source that is not open any more are dropped.
 import { promises as fs } from 'node:fs'
-import { basename, extname } from 'node:path'
+import { basename, dirname, extname, join } from 'node:path'
 import { withoutPhoto } from '@shared/photos'
 import { cleanCuts, clockOf, MAX_KEYS, retime } from '@shared/geometry'
-import type { Followed, FollowEnd, OpenSource, Photo, Project, SkinShot, SourceInfo } from '@shared/types'
+import type { Followed, FollowEnd, Notice, OpenSource, Photo, Project, SavedFile, SkinShot, SourceInfo } from '@shared/types'
+import type { Question, System } from './app'
 import type { EngineControl } from './engine/control'
 import { EngineEnded, fileProblem, UserError } from './errors'
-import { isFile, isFullPath, isRecord } from './files'
+import { isFile, isFullPath, isRecord, writeAtomic } from './files'
 import type { MediaFiles } from './media'
 import type { Photos } from './photos'
-import { cleanProject, cleanSkin, skinFields, withoutLone, type Projects } from './projects'
+import { composeProject, fits, isPlainName, isProject, lostIn, placed, PROJECT_TYPE, readProject, type ProjectFile } from './projectFile'
+import { atClock, cleanClock, cleanProject, cleanSkin, skinFields, withoutLone, type Projects } from './projects'
 import type { AppStore } from './store'
 
 export const VIDEO_TYPES = ['mp4', 'mov', 'mkv', 'webm', 'avi', 'm4v', 'wmv', 'mpg', 'mpeg', 'ts', 'm2ts', 'gif']
@@ -25,8 +27,11 @@ export interface SourcesDeps {
   media: MediaFiles
   projects: Projects
   photos: Photos
+  system: Pick<System, 'pickFile' | 'saveFile' | 'confirm'>
+  version: string
 }
 
+const typeOf = (path: string): string => extname(path).slice(1).toLowerCase()
 const isNumber = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
 
 /** The engine's description of a file, checked. */
@@ -76,6 +81,15 @@ function readFollowed(v: unknown, shot: [number, number], info: SourceInfo): Fol
   return { keys, size: v.size, from: Math.min(...frames), to: Math.max(...frames), ends: [end(before), end(after)] }
 }
 
+/** What would be a pity to lose, in words, or ''. */
+function workIn(project: Project | null): string {
+  if (!project) return ''
+  const { boxes, taomate, skipped } = project
+  const parts = [[boxes.length, 'box', 'boxes'], [taomate.photos.length, 'photo', 'photos'], [skipped.length, 'shot left out', 'shots left out']] as const
+  const words = parts.filter(([n]) => n > 0).map(([n, one, more]) => `${n} ${n === 1 ? one : more}`)
+  return words.length > 1 ? `${words.slice(0, -1).join(', ')} and ${words.at(-1)}` : (words[0] ?? '')
+}
+
 export class Sources {
   /** Counts the opens: only the newest one is shown when its answer comes. */
   private opens = 0
@@ -89,6 +103,9 @@ export class Sources {
   private revision = 0
   /** Sources that were open lately: what the window saves just after it opened another one still counts. */
   private readonly known = new Map<string, SourceInfo>()
+  /** A question or a file dialog about a project is open. */
+  private asking = false
+  private notices = 0
 
   constructor(private readonly d: SourcesDeps) {}
 
@@ -113,25 +130,143 @@ export class Sources {
   }
 
   async open(path: string): Promise<void> {
+    this.mustBeKnownType(path)
+    await this.whileOpening(path, async (wanted) => {
+      const { info, project } = await this.d.projects.open(await this.describe(path), this.findPhoto)
+      if (wanted()) this.show(info, project)
+    })
+  }
+
+  private mustBeKnownType(path: string): void {
+    if (![...VIDEO_TYPES, ...PICTURE_TYPES].includes(typeOf(path))) throw new UserError(`The app cannot open ${basename(path)}. Choose a video such as MP4, MOV or MKV, or a picture such as PNG or JPG.`)
+  }
+
+  private async describe(path: string): Promise<SourceInfo> {
+    this.mustBeKnownType(path)
     const name = basename(path)
-    const type = extname(path).slice(1).toLowerCase()
-    if (![...VIDEO_TYPES, ...PICTURE_TYPES].includes(type)) throw new UserError(`The app cannot open ${name}. Choose a video such as MP4, MOV or MKV, or a picture such as PNG or JPG.`)
+    const found = await fs.stat(path).catch((e) => {
+      throw new UserError(fileProblem(e, `${name} could not be opened`))
+    })
+    if (!found.isFile()) throw new UserError(`${name} is a folder. Choose a video or a picture.`)
+    return readInfo(await this.d.engine.ask('open', { path }, 3 * 60_000))
+  }
+
+  /** `wanted` says whether nothing else was opened meanwhile. */
+  private async whileOpening(path: string, run: (wanted: () => boolean) => Promise<void>): Promise<void> {
     const mine = ++this.opens
-    this.d.store.update({ opening: name })
+    this.d.store.update({ opening: basename(path) })
     try {
-      const found = await fs.stat(path).catch((e) => {
-        throw new UserError(fileProblem(e, `${name} could not be opened`))
-      })
-      if (!found.isFile()) throw new UserError(`${name} is a folder. Choose a video or a picture.`)
-      const told = readInfo(await this.d.engine.ask('open', { path }, 3 * 60_000))
-      const { info, project } = await this.d.projects.open(told, this.findPhoto)
-      if (mine === this.opens) this.show(info, project)
+      await run(() => mine === this.opens)
     } catch (e) {
       // The person already opened something else, so nobody waits for this answer.
       if (mine === this.opens) throw e
     } finally {
       if (mine === this.opens) this.d.store.update({ opening: null })
     }
+  }
+
+  // ---------- project files ----------
+
+  /** Says something in the window that nobody asked for. */
+  tell(text: string, tone: Notice['tone'] = 'info'): void {
+    this.d.store.update({ notice: { id: ++this.notices, tone, text } })
+  }
+
+  private async dialog<T>(run: () => Promise<T>): Promise<T> {
+    this.asking = true
+    try {
+      return await run()
+    } finally {
+      this.asking = false
+    }
+  }
+
+  private ask(question: Question): Promise<boolean> {
+    return this.dialog(() => this.d.system.confirm(question))
+  }
+
+  /** Opens a project file: finds its video, asks what has to be asked, then shows it. It starts nothing and changes no setting. */
+  async openProject(path: string): Promise<void> {
+    if (this.asking) throw new UserError('Answer the open question first, then open the project again.')
+    const { projects, photos } = this.d
+    await this.whileOpening(path, async (wanted) => {
+      const file = await readProject(path)
+      const found = await this.findSource(file, path, wanted)
+      if (!found || !wanted()) return
+      const { told, same } = found
+      const kept = await projects.open(told, this.findPhoto)
+      const isOpen = (): boolean => this.now?.info.stamp === told.stamp
+      const before = (): Project | null => (isOpen() ? this.mustBeOpen().project : projects.has(told.stamp) ? kept.project : null)
+      const work = workIn(before())
+      if (work && wanted() && !(await this.ask({ message: `This ${told.kind === 'image' ? 'picture' : 'video'} already has a setup with ${work}. Replace it?`, yes: 'Replace', no: 'Keep mine', careful: true }))) {
+        if (wanted() && !isOpen()) this.show(kept.info, kept.project)
+        return
+      }
+      // The clock somebody counted is better than what the file says now: the one kept here, then, for the same file, the project's.
+      const info = kept.info === told && same ? atClock(told, cleanClock(file.project.clock, told)) : kept.info
+      const project = await cleanProject(await placed(file, info, (photo) => photos.addData(photo.data, photo.type, photo.name)), info, this.findPhoto)
+      if (!wanted()) return
+      this.show(info, project, { before: before() })
+      const words = [work ? 'The project was opened. Undo brings back the boxes and shots that were here before.' : '', lostIn(file, project)].filter(Boolean)
+      if (words.length > 0) this.tell(words.join(' '))
+      await projects.save(project, info.path).catch((e) => {
+        throw new UserError(fileProblem(e, 'The project could not be saved'))
+      })
+    })
+  }
+
+  /** The video or picture of a project: beside it, where this app saw it last, or where the person says. null: cancelled. */
+  private async findSource({ source }: ProjectFile, projectPath: string, wanted: () => boolean): Promise<{ told: SourceInfo; same: boolean } | null> {
+    const types = source.kind === 'image' ? PICTURE_TYPES : VIDEO_TYPES
+    const what = source.kind === 'image' ? 'picture' : 'video'
+    // The name is checked before the disk is asked: looking for \\server\a.mp4 would already send Windows' sign-in there.
+    const named = isPlainName(source.name) && types.includes(typeOf(source.name))
+    const beside = named ? join(dirname(projectPath), source.name) : null
+    const seen = this.d.projects.pathOf(source.stamp)
+    const sizeOf = async (path: string | null, look: typeof fs.stat): Promise<{ path: string; size: number }[]> => {
+      const s = path && (await look(path).catch(() => null))
+      return path && s && s.isFile() ? [{ path, size: s.size }] : []
+    }
+    // A link beside the project could lead anywhere.
+    const there = [...(await sizeOf(beside, fs.lstat as typeof fs.stat)), ...(await sizeOf(seen, fs.stat))]
+    let at: string | null = (there.find((f) => f.size === source.bytes) ?? there[0])?.path ?? null
+    let message = named ? `The ${what} ${source.name} is not beside the project.` : `The ${what} of this project was not found.`
+    for (;;) {
+      if (!at) {
+        if (!wanted() || !(await this.ask({ message, detail: `Choose the ${what} to open the project with.`, yes: `Choose the ${what}`, no: 'Cancel' })) || !wanted()) return null
+        at = await this.dialog(() => this.d.system.pickFile(`Choose the ${what} of the project`, [{ name: what === 'video' ? 'Videos' : 'Pictures', extensions: types }]))
+        if (!at || !wanted()) return null
+      }
+      const told = await this.describe(at)
+      const fit = fits(source, told)
+      if (fit === 'same') return { told, same: true }
+      if (fit === 'alike') {
+        const also = what === 'video' ? 'the same shape and length' : 'the same shape'
+        return wanted() && (await this.ask({ message: `${told.name} is not the same file as in the project, but it has ${also}. Use it?`, yes: 'Use it', no: 'Cancel' })) ? { told, same: false } : null
+      }
+      message = fit.no
+      at = null
+    }
+  }
+
+  /** Saves the open project as a file to keep or pass on. Later changes do not go into it. */
+  async saveFile(): Promise<SavedFile | null> {
+    const { info, project, looking } = this.mustBeOpen()
+    if (looking) throw new UserError('The cuts are still being looked for. Save the file when that is done.')
+    if (this.asking) return null
+    const start = join(dirname(info.path), `${basename(info.path, extname(info.path))}.${PROJECT_TYPE}`)
+    let path = await this.dialog(() => this.d.system.saveFile('Save a copy of the project', start, [{ name: 'RulZ Video Upscaler project', extensions: [PROJECT_TYPE] }]))
+    if (!path) return null
+    if (!isProject(path)) {
+      // The dialog asked about a file of another name, which may be the video itself.
+      path = `${path}.${PROJECT_TYPE}`
+      if (await isFile(path)) throw new UserError(`${basename(path)} is there already. Choose another name.`)
+    }
+    const { text, photos, noted } = await composeProject(this.d.version, info, project, (id) => this.d.photos.read(id))
+    await writeAtomic(path, text).catch((e) => {
+      throw new UserError(fileProblem(e, 'The file could not be saved'))
+    })
+    return { name: basename(path), photos, noted }
   }
 
   /** The source of now makes room: nothing more is wanted from the engine for it. */
@@ -143,15 +278,16 @@ export class Sources {
     return ++this.turn
   }
 
-  private show(info: SourceInfo, project: Project): void {
+  private show(info: SourceInfo, project: Project, from: { before: Project | null } | null = null): void {
     const turn = this.leave()
     this.known.delete(info.stamp)
     this.known.set(info.stamp, info)
     if (this.known.size > 20) this.known.delete([...this.known.keys()][0])
     const url = info.playable ? this.d.media.add(info.path, GROUP) : null
     const looking = project.cuts === null || !info.counted
+    const revision = ++this.revision
     this.d.store.update({
-      source: { info, url, preview: url ? 'none' : 'making', looking, following: null, project, revision: ++this.revision }
+      source: { info, url, preview: url ? 'none' : 'making', looking, following: null, project, revision, opened: from && { ...from, revision } }
     })
     if (looking) void this.lookForCuts(turn, info)
     if (!url) void this.makeCopy(turn, info)
@@ -192,7 +328,7 @@ export class Sources {
     const project = withoutLone({ ...now, clock: clockOf(counted), cuts: now.cuts ?? cuts, skipped: now.cuts ? now.skipped : [] })
     this.known.set(info.stamp, counted)
     this.set({ info: counted, looking: false, project, revision: ++this.revision })
-    await this.d.projects.save(project).catch(() => undefined)
+    await this.d.projects.save(project, info.path).catch(() => undefined)
   }
 
   private async makeCopy(turn: number, info: SourceInfo): Promise<void> {
@@ -246,7 +382,7 @@ export class Sources {
       if (!project.cuts) Object.assign(project, { cuts: this.now.project.cuts, skipped: this.now.project.skipped })
       this.set({ project })
     }
-    await this.d.projects.save(project).catch((e) => {
+    await this.d.projects.save(project, info.path).catch((e) => {
       throw new UserError(fileProblem(e, 'The project could not be saved'))
     })
   }
