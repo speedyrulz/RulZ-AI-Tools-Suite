@@ -21,7 +21,7 @@ import {
 } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { githubUrl } from '@shared/catalog'
-import { refFor, requirementRefLabel } from '@shared/requirements'
+import { installName, refFor, requirementRefLabel } from '@shared/requirements'
 import { gpuNote, workLine } from '@shared/running'
 import type { AppView, GpuStatus } from '@shared/types'
 import { worksWithRows } from '@shared/worksWith'
@@ -379,7 +379,7 @@ export function AppPage({
               const ref = refFor(app.requirements, id)
               return (
                 <Button key={id} size="sm" onClick={() => useApps.setState({ guide: ref })}>
-                  <BookOpen className="size-3.5" /> How to install {requirementRefLabel(ref)}
+                  <BookOpen className="size-3.5" /> How to install {installName(ref.id, requirementRefLabel(ref))}
                 </Button>
               )
             })}

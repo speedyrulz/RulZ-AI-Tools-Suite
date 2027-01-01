@@ -2,6 +2,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { REQUIREMENT_GUIDES, statusFor } from '@shared/requirements'
 import type { RequirementId, RequirementRef, RequirementStatus } from '@shared/types'
+import { isFresh } from './fresh'
 import { capture, refreshPath, runCommand } from './process'
 
 interface RequirementDef {
@@ -168,7 +169,7 @@ export async function checkRequirements(reloadPath = false): Promise<Requirement
     wingetAvailable = null
     lastCheck = null
   }
-  if (lastCheck && Date.now() - lastCheck.at < CHECK_TTL_MS) return lastCheck.result
+  if (lastCheck && isFresh(lastCheck.at, CHECK_TTL_MS)) return lastCheck.result
   const check = { at: Date.now(), result: runChecks() }
   lastCheck = check
   check.result.catch(() => {

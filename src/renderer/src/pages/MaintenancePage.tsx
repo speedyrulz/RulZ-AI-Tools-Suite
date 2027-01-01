@@ -1,5 +1,5 @@
 import { AlertTriangle, ArrowLeft, CheckCircle2, ClipboardCopy, FolderOpen, HardDrive, Loader2, Stethoscope, Trash2, Wrench, XCircle } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { findApp } from '@shared/catalog'
 import {
@@ -35,9 +35,17 @@ export function Status({ level, className }: { level: Level; className?: string 
 
 // ---------- 1. Check all apps ----------
 
-function CheckRowView({ row }: { row: CheckRow }) {
+function CheckRowView({ row, onChecked }: { row: CheckRow; onChecked: (row: CheckRow) => void }) {
   const job = useApps((s) => s.jobs[row.appId])
   const repairing = isActive(job)
+  const worked = useRef(repairing)
+  // A repair (or an update) that ends may have put the problem right: the app is looked at again.
+  useEffect(() => {
+    const ended = worked.current && !repairing
+    worked.current = repairing
+    // (one that was uninstalled meanwhile has nothing to check: its row stays as the check found it)
+    if (ended) void invoke('maintenance:checkOne', row.appId).then(onChecked, () => undefined)
+  }, [repairing, row.appId, onChecked])
   return (
     <div className="border-t border-border px-6 py-3">
       <div className="flex items-center gap-3">
@@ -109,6 +117,8 @@ function HealthCheck() {
     })
   }
 
+  const replaceRow = useCallback((row: CheckRow): void => setRows((list) => list.map((r) => (r.appId === row.appId ? row : r))), [])
+
   const copy = (): void => {
     void act(async () => {
       const text = await invoke('maintenance:report', rows)
@@ -148,7 +158,7 @@ function HealthCheck() {
         </p>
       )}
       {rows.map((r) => (
-        <CheckRowView key={r.appId} row={r} />
+        <CheckRowView key={r.appId} row={r} onChecked={replaceRow} />
       ))}
     </Section>
   )

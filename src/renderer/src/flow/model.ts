@@ -60,14 +60,19 @@ export function duration(ms: number): string {
   return `${h} h ${two(m % 60)} min`
 }
 
-/** How long a run has worked: from its first step's start to the end of its last, or to `now` while it works. */
+/**
+ * How long a run has taken: from its first step's start to the end of its last, or to `now` while it works or waits for
+ * the user (nothing runs for it then). Null when that is not known: it was cut off in its first step.
+ */
 export function elapsedMs(view: RunView, now: number): number | null {
   const steps = Object.values(view.state.steps)
   const starts = steps.map((s) => s.startedAt).filter((x): x is number => x !== null)
   if (starts.length === 0) return null
   const start = Math.min(...starts)
   const ends = steps.map((s) => s.endedAt).filter((x): x is number => x !== null)
-  const end = view.alive || ends.length === 0 ? now : Math.max(...ends)
+  const goesOn = view.alive || steps.some((s) => s.state === 'waiting-for-you')
+  if (!goesOn && ends.length === 0) return null
+  const end = goesOn ? now : Math.max(...ends)
   return Math.max(0, end - start)
 }
 

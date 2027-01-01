@@ -53,7 +53,7 @@ import { sendFolder, SendTo } from './sendTo'
 import { knownFolder } from './shortcuts'
 import { Store } from './store'
 import { BusyWatch } from './busyWatch'
-import { askAgain, closeDecision, hotkeyAllowed, loginItemPlan, quitDecision, quitQuestion, systemMode } from './tray'
+import { askAgain, closeDecision, hotkeyAllowed, LockAnswer, loginItemPlan, quitDecision, quitQuestion, systemMode } from './tray'
 import { TrayIcon } from './trayIcon'
 import { UsageStore } from './usage'
 import { demoRentals, VastApi, type Timers } from './vastApi'
@@ -811,7 +811,7 @@ async function main(): Promise<void> {
     // running: quitting would cancel it. Nor during a Destroy on the Rentals page: its outcome would be lost. Only the
     // Launch button: starts from the tray, the quick box or the jump list don't.
     // Nor while something sent from an app is asked about or handed over.
-    const busy = (): boolean => apps.hasActiveJobs() || rentals.destroyRunning() > 0 || sendTo.active
+    const busy = (): boolean => apps.hasActiveJobs() || apps.lockText() !== null || rentals.destroyRunning() > 0 || sendTo.active
     if (store.getSettings().closeOnLaunch && !busy()) {
       // One at a time, and called off when the window is brought back in the meantime (see showWindow).
       if (launchCloseTimer) clearTimeout(launchCloseTimer)
@@ -992,6 +992,8 @@ async function main(): Promise<void> {
       await installSelfUpdate(known, (f) => broadcast('self:progress', f), () => {
         // (asked before the download and again before the updater starts: it ends in a quit)
         if (rentals.destroyRunning()) throw new Error('A vast.ai instance is still being destroyed. Update the launcher when that is done.')
+        const other = apps.lockText()
+        if (other) throw new Error(other)
         return apps.activeJobNames()
       }, () => flow.running())
     } catch (e) {
@@ -1018,7 +1020,22 @@ async function main(): Promise<void> {
   let cancelling = false
   /** The question is open: a second quit (the tray's Quit again) must not open a second one on top. */
   let asking = false
+  /** Shows a quit question; true for its second button. */
+  const askToQuit = (question: ReturnType<typeof quitQuestion>): boolean => {
+    const options: Electron.MessageBoxSyncOptions = { type: 'warning', title: 'RulZ AI Tools Suite', ...question, defaultId: 0, cancelId: 0, noLink: true }
+    // A hidden or minimized window (the tray's Quit) makes a poor parent: the question would not be seen. Then it
+    // stands alone.
+    const win = mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized() ? mainWindow : null
+    asking = true
+    try {
+      return (win ? dialog.showMessageBoxSync(win, options) : dialog.showMessageBoxSync(options)) === 1
+    } finally {
+      asking = false
+    }
+  }
+  const lockAnswer = new LockAnswer()
   const confirmQuit = (): boolean => {
+    if (!quitting && !sessionEnding && !cancelling && !lockAnswer.mayQuit(apps.lockText(), (q) => !asking && askToQuit(q))) return false
     const destroyRun = rentals.destroyRunning()
     const destroying = destroyRun > 0
     const decision = quitDecision({ quitting, hasJobs: apps.hasActiveJobs(), sessionEnding, cancelling, asking, destroying })
@@ -1033,25 +1050,10 @@ async function main(): Promise<void> {
     // The quit comes by itself once the jobs are stopped (below, at most 15 s); quitting now would leave them running
     // half-stopped. The open question is not asked twice.
     if (decision === 'wait') return false
-    const options: Electron.MessageBoxSyncOptions = {
-      type: 'warning',
-      title: 'RulZ AI Tools Suite',
-      ...quitQuestion(decision === 'ask' ? apps.activeJobNames() : [], destroying, decision === 'ask' ? apps.closedJobNames() : []),
-      defaultId: 0,
-      cancelId: 0,
-      noLink: true
+    if (!askToQuit(quitQuestion(decision === 'ask' ? apps.activeJobNames() : [], destroying, decision === 'ask' ? apps.closedJobNames() : []))) {
+      lockAnswer.calledOff()
+      return false
     }
-    // A hidden or minimized window (the tray's Quit) makes a poor parent: the question would not be seen. Then it
-    // stands alone.
-    const win = mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized() ? mainWindow : null
-    let choice = 0
-    asking = true
-    try {
-      choice = win ? dialog.showMessageBoxSync(win, options) : dialog.showMessageBoxSync(options)
-    } finally {
-      asking = false
-    }
-    if (choice !== 1) return false
     // Nothing is closed yet, so an answer to this second question can still keep the launcher as it was.
     if (askAgain({ decision, destroyRun }, { hasJobs: apps.hasActiveJobs(), destroyRun: rentals.destroyRunning() })) return confirmQuit()
     // Certain from here on: no new Destroy (nor install, see cancelAll), and nothing more is asked or handed over, also

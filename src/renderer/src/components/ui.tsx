@@ -2,6 +2,7 @@ import * as RDialog from '@radix-ui/react-dialog'
 import * as RMenu from '@radix-ui/react-dropdown-menu'
 import { Check, X } from 'lucide-react'
 import { forwardRef, type ButtonHTMLAttributes, type ReactNode } from 'react'
+import { useFocusBack } from '../lib/focusBack'
 import { cn } from '../lib/format'
 
 type Variant = 'primary' | 'secondary' | 'ghost' | 'outline' | 'danger'
@@ -194,12 +195,13 @@ export function Dialog({
   /** A click beside the dialog closes it: call preventDefault where that would come by accident. */
   onInteractOutside?: (event: Event) => void
 }) {
+  const focus = useFocusBack(onOpenAutoFocus)
   return (
     <RDialog.Root open={open} onOpenChange={onOpenChange}>
       <RDialog.Portal>
         <RDialog.Overlay className="fixed inset-0 z-40 bg-scrim backdrop-blur-[2px]" />
         <RDialog.Content
-          onOpenAutoFocus={onOpenAutoFocus}
+          {...focus}
           onInteractOutside={onInteractOutside}
           className={cn(
             'fixed top-1/2 left-1/2 z-50 flex max-h-[86vh] w-[520px] max-w-[92vw] -translate-x-1/2 -translate-y-1/2 flex-col',

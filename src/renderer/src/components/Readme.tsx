@@ -61,7 +61,13 @@ export const Readme = memo(function Readme({
     const onLink = (href: string | undefined): void => {
       if (!href) return
       if (href.startsWith('#')) {
-        goTo(decodeURIComponent(href.slice(1)))
+        const id = href.slice(1)
+        try {
+          goTo(decodeURIComponent(id))
+        } catch {
+          // (a stray % in the link: taken as it stands)
+          goTo(id)
+        }
         return
       }
       const url = /^https?:\/\//i.test(href) ? href : doc?.linkBase ? resolveReadmeUrl(href, doc.linkBase) : null

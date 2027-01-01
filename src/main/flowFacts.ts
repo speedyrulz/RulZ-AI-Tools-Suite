@@ -1,6 +1,7 @@
 import { statfs } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { GpuFact } from '@shared/flow/window'
+import { isFresh } from './fresh'
 import { capture } from './process'
 
 // What the Workflows window needs to know of this PC to set a workflow up: its graphics cards and the free space where
@@ -40,7 +41,7 @@ export class GpuFacts {
   ) {}
 
   get(): Promise<GpuFact[] | null> {
-    if (this.last && this.now() - this.last.at < this.keepMs) return Promise.resolve(this.last.cards)
+    if (this.last && isFresh(this.last.at, this.keepMs, this.now())) return Promise.resolve(this.last.cards)
     this.reading ??= this.read()
       .catch(() => null)
       .then((cards) => {

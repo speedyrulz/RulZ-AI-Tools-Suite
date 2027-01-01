@@ -74,6 +74,7 @@ import {
 } from './archive'
 import { CatalogCache } from './catalogCache'
 import { download, publishedSha256 } from './download'
+import { isFresh } from './fresh'
 import { gitApply, gitPrepare, gitRollback, gitUntouched, gitUpdate, refuseDetachedHead, refuseLocalChanges, type GitPlan, type GitTools } from './gitVersions'
 import {
   appReleases,
@@ -1152,7 +1153,7 @@ export class AppManager {
   async syncCatalog(force: boolean): Promise<void> {
     const cache = this.liveCatalog
     const ttl = cache?.hasFailures() ? CATALOG_RETRY_MS : CATALOG_TTL_MS
-    if (!cache || (!force && Date.now() - cache.checkedAt() < ttl)) return
+    if (!cache || (!force && isFresh(cache.checkedAt(), ttl))) return
     try {
       const r = await cache.sync()
       await this.o.store.saveCache('github-etags.json', etagSnapshot()).catch(() => undefined)
@@ -1265,7 +1266,7 @@ export class AppManager {
 
   private async checkLatest(asked: boolean): Promise<void> {
     // A forced check costs about ten of GitHub's 60 requests an hour: one right after another reuses its answers.
-    const force = asked && Date.now() - this.lastForcedAt >= FORCED_CHECK_GAP_MS
+    const force = asked && !isFresh(this.lastForcedAt, FORCED_CHECK_GAP_MS)
     // Asked for: the release pages and branch heads the apps share are fetched again, not taken from the last minute.
     if (force) dropSharedLists()
     // Newer READMEs and screenshots, alongside the version checks.
@@ -1276,7 +1277,7 @@ export class AppManager {
     // Each app on its own: one that failed (or isn't published) doesn't make the others' answers stale.
     const due = CATALOG.filter((a) => {
       const e = this.latest.get(a.id)
-      return force || !e?.info || !e.at || now - e.at >= LATEST_TTL_MS
+      return force || !e?.info || !e.at || !isFresh(e.at, LATEST_TTL_MS, now)
     })
     let failed = false
     if (due.length) {
@@ -2521,7 +2522,7 @@ export class AppManager {
 
   private versionData(app: CatalogApp): Promise<VersionData> {
     const hit = this.versionLists.get(app.id)
-    if (hit && Date.now() - hit.at < VERSIONS_TTL_MS) return hit.data
+    if (hit && isFresh(hit.at, VERSIONS_TTL_MS)) return hit.data
     const data = this.fetchVersionData(app)
     this.versionLists.set(app.id, { at: Date.now(), data })
     // A failure is not kept: opening the list again asks again.
@@ -3037,7 +3038,15 @@ export class AppManager {
         // Keep what the app made in its folder (venv, models, outputs); replace the source files. Local edits to the app's
         // own files are overwritten, as in any update.
         if (before) await before()
-        await overlay(staged, dir)
+        try {
+          await overlay(staged, dir)
+        } catch (e) {
+          // Some files are new and some old. To git these would be local changes, and it would refuse every later update:
+          // recorded as an archive install, the same update can simply be done again.
+          if (prev.method !== 'archive') await this.o.store.setInstalled(ctx.appId, { ...prev, method: 'archive' }).catch(() => undefined)
+          const { name } = this.app(ctx.appId)
+          throw new Error(`Only some of ${name}'s files were replaced (${errorText(e)}). Do the same again before you use ${name}.`)
+        }
         await rm(staged, { recursive: true, force: true })
         if (stale.length) {
           ctx.log(`Removing the files that the installed version added (${stale.length} listed); any that changed since or sit behind a link are kept.`)
@@ -3414,6 +3423,11 @@ export class AppManager {
   /** Jobs run, or the other kind of work holds the lock. Its own lock doesn't count: the work asks again while it holds it. */
   busyFor(kind: keyof typeof LOCKED_MESSAGES): boolean {
     return this.hasActiveJobs() || (this.locked !== null && this.locked !== kind)
+  }
+
+  /** What Clean up or a settings restore is doing now, as a sentence; null when neither runs. */
+  lockText(): string | null {
+    return this.locked && LOCKED_MESSAGES[this.locked]
   }
 
   /** Apps whose settings are being restored: a start meanwhile would read half of them and write its own over the rest. */

@@ -5,7 +5,7 @@ click, keep it up to date and start it, all from one window.
 
 ![The launcher's home page](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/docs/screenshots/home-dark.png)
 
-**Latest version: 1.66.4**. Since 1.66.2 the guides are easier to scan. Since 1.66.0 the launcher has [RulZ Video Upscaler](Video-Upscaler), which
+**Latest version: 1.66.5**. Since 1.66.2 the guides are easier to scan. Since 1.66.0 the launcher has [RulZ Video Upscaler](Video-Upscaler), which
 makes videos and pictures bigger and sharper.
 
 What changed in every version is in the [release history](Settings-and-Launcher-Updates#release-history).
@@ -13,6 +13,7 @@ What changed in every version is in the [release history](Settings-and-Launcher-
 <details>
 <summary>What changed in recent launcher versions</summary>
 
+- **1.66.5**: fixes from an audit: the list of installed apps and the job notifications are safer when another program holds their files, and closing a dialog puts the keyboard back where it was.
 - **1.66.4**: the pages of RulZ Render and RulZ Video Upscaler say how the two work together.
 - **1.66.3**: new pictures on the pages of eight apps.
 - **1.66.2**: long guides and version lists fold into boxes, on the pages of the apps too.

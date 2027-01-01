@@ -2,6 +2,7 @@
 
 import { trimNotes, type FoundRelease } from '@shared/releaseNotes'
 import { listedTag } from '@shared/versions'
+import { isFresh } from './fresh'
 
 export type FetchFn = (url: string, init?: RequestInit) => Promise<Response>
 
@@ -370,7 +371,7 @@ const pageCache = new Map<string, { at: number; list: Promise<RawRelease[]> }>()
 function releasePage(repo: string, page: number): Promise<RawRelease[]> {
   const key = `${repo}#${page}`
   const hit = pageCache.get(key)
-  if (hit && Date.now() - hit.at < PAGE_TTL_MS) return hit.list
+  if (hit && isFresh(hit.at, PAGE_TTL_MS)) return hit.list
   const list = api(`/repos/${repo}/releases?per_page=${RELEASE_PAGE}&page=${page}`, slimReleases)
   pageCache.set(key, { at: Date.now(), list })
   list.catch(() => pageCache.delete(key))
@@ -586,7 +587,7 @@ export async function branchSha(repo: string, branch: string): Promise<string | 
   const folder = branch.slice(0, slash + 1)
   const key = `${repo}#${folder}`
   let hit = headsCache.get(key)
-  if (!hit || Date.now() - hit.at >= PAGE_TTL_MS) {
+  if (!hit || !isFresh(hit.at, PAGE_TTL_MS)) {
     const heads = api(`/repos/${repo}/git/matching-refs/heads/${folder}`, (refs: { ref: string; object: { sha: string } }[]) =>
       refs.map((r): [string, string] => [r.ref.replace(/^refs\/heads\//, ''), r.object.sha])
     )
