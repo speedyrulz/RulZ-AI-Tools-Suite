@@ -47,6 +47,14 @@ export function cleanSpots(given: unknown): Spot[] {
   })
 }
 
+/** The engine names boxes in one sentence of its note (`_tell_kept` in job.py). The sentence after it does not. */
+function withoutNames(note: string | null): string | null {
+  const at = note?.indexOf('Inside your boxes: ') ?? -1
+  if (note === null || at < 0) return note
+  const next = note.lastIndexOf('To see all that the model made')
+  return `${note.slice(0, at)}${next > at ? note.slice(next) : ''}`.trim() || null
+}
+
 function cleanResult(v: unknown): KeptResult[] {
   if (!isRecord(v) || typeof v.id !== 'string' || !/^[\w-]{1,64}$/.test(v.id) || !Array.isArray(v.files) || !isRecord(v.before)) return []
   const files = v.files.filter((f) => isFullPath(f))
@@ -160,6 +168,12 @@ export class Results {
     this.kept = this.kept.filter((r) => r.id !== id)
     await this.forget(result)
     await this.file.write(this.kept)
+  }
+
+  /** Takes the names that the person gave the boxes off the list. */
+  forgetNames(): Promise<void> {
+    this.kept = this.kept.map((r) => ({ ...r, note: withoutNames(r.note), spots: r.spots.map((s, i) => ({ ...s, name: `Box ${i + 1}` })) }))
+    return this.file.wipe(this.kept)
   }
 
   idle(): Promise<void> {

@@ -2,6 +2,7 @@
 // engine that come for a source that is not open any more are dropped.
 import { promises as fs } from 'node:fs'
 import { basename, extname } from 'node:path'
+import { withoutPhoto } from '@shared/photos'
 import { cleanCuts, clockOf, MAX_KEYS, retime } from '@shared/geometry'
 import type { Followed, FollowEnd, OpenSource, Photo, Project, SkinShot, SourceInfo } from '@shared/types'
 import type { EngineControl } from './engine/control'
@@ -221,6 +222,18 @@ export class Sources {
     this.opens++
     this.leave()
     this.d.store.update({ source: null, opening: null })
+  }
+
+  /** A photo is being deleted, so the open project goes on without it. */
+  dropPhoto(id: string): void {
+    const project = this.now && withoutPhoto(this.now.project, id)
+    if (project && project !== this.now?.project) this.set({ project, revision: ++this.revision })
+  }
+
+  /** Closes the source, and what the window still sends about any is not taken any more. */
+  forgetAll(): void {
+    this.close()
+    this.known.clear()
   }
 
   /** Takes over what the person changed in the window. */

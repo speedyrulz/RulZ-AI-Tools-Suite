@@ -41,6 +41,10 @@ const api: Api = {
   pickPhoto: call('pickPhoto'),
   dropPhoto: (file) => call<never>('dropPhoto')(webUtils.getPathForFile(file)),
 
+  remember: call('remember'),
+  forget: call('forget'),
+  forgetEverything: call('forgetEverything'),
+
   start: call('start'),
   stop: call('stop'),
 

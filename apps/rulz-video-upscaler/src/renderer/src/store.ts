@@ -1,7 +1,8 @@
 // The window's state: main's last state, the window's own copy of the open project, and what is only on the screen (page, chosen
 // box, open dialog, messages). Main stays the owner of everything that is kept.
 import { centreAt, clockOf, keyFrames, MAX_BOXES, retime, sameClock, shotOfBox, type Shot } from '@shared/geometry'
-import { H3_LICENCE, LICENCES, MAX_TAOMATE_PHOTOS, type Answer, type Api, type AppState, type Box, type FolderKind, type H3Basis, type LinkId, type Photo, type Project, type SettingsPatch, type Skin, type Taomate, type TaomatePhoto } from '@shared/types'
+import { withoutPhoto } from '@shared/photos'
+import { H3_LICENCE, LICENCES, MAX_TAOMATE_PHOTOS, MAX_TAOMATE_TEXT, type Answer, type Api, type AppState, type Box, type FolderKind, type H3Basis, type Known, type LinkId, type Photo, type Project, type SettingsPatch, type Skin, type Taomate, type TaomatePhoto } from '@shared/types'
 import { addBox, boxesIn, boxOf, copyBox, dropKey, followed, followText, patchBox, placeBox, removeBox, setMoves } from './lib/boxes'
 import { History, snapshotOf, type Snapshot } from './lib/history'
 import { isActive, startCheck, takesSkin, usesBoxes } from './lib/jobtext'
@@ -20,6 +21,10 @@ export type DialogState =
   | { kind: 'log'; lines: string[] | null; problem: string | null }
   | { kind: 'remove'; id: string }
   | { kind: 'clear' }
+  | { kind: 'remember'; given: Pick<Known, 'name' | 'text' | 'photo'> }
+  // These two lie over the settings.
+  | { kind: 'forget'; id: string }
+  | { kind: 'forget-all' }
 
 export interface Toast {
   id: number
@@ -562,12 +567,12 @@ export class Store {
     return this.withPhoto(() => this.api.dropPhoto(file), (photo) => this.patchTaomate({ photos: this.taomatePhotos.map((p) => (p.id === id ? { ...p, photo } : p)) }, null))
   }
 
-  private addTaomatePhoto(photo: Photo): void {
+  private addTaomatePhoto(photo: Photo, text = ''): void {
     const photos = this.taomatePhotos
     if (photos.length >= MAX_TAOMATE_PHOTOS) return this.info(`TaoMate takes ${MAX_TAOMATE_PHOTOS} photos at most. Remove one first.`)
     let number = photos.length + 1
     while (photos.some((p) => p.id === `t${number}`)) number++
-    this.patchTaomate({ photos: [...photos, { id: `t${number}`, photo, text: '', shot: null }] }, null)
+    this.patchTaomate({ photos: [...photos, { id: `t${number}`, photo, text, shot: null }] }, null)
   }
 
   patchTaomatePhoto(id: string, patch: Partial<Pick<TaomatePhoto, 'text' | 'shot'>>): void {
@@ -576,6 +581,48 @@ export class Store {
 
   removeTaomatePhoto(id: string): void {
     this.patchTaomate({ photos: this.taomatePhotos.filter((p) => p.id !== id) }, null)
+  }
+
+  // ---------- remembered people and things ----------
+
+  /** Puts a copy of the entry into the box: what is done to either later does not touch the other. */
+  useKnown(id: string, { name, text, photo }: Known): void {
+    const { project } = this.state
+    if (project) this.edit(patchBox(project, id, { name, text, photo }), null)
+  }
+
+  /** TaoMate has no name for a photo, so an entry without words gives its name. */
+  addKnownPhoto({ name, text, photo }: Known): void {
+    if (photo) this.addTaomatePhoto(photo, (text || name).slice(0, MAX_TAOMATE_TEXT))
+  }
+
+  async remember(given: Pick<Known, 'kind' | 'name' | 'text' | 'photo'>, agreed: boolean, replace: string | null): Promise<void> {
+    const a = await this.run(this.api.remember(given, agreed, replace))
+    if (!a.ok) return
+    if (this.state.dialog?.kind === 'remember') this.set({ dialog: null })
+    this.info(`${given.name.trim()} is remembered. You can use it in other videos too.`)
+  }
+
+  /** everywhere: its photo also leaves the videos, and no undo step may bring it back. */
+  async forget(id: string, everywhere: boolean): Promise<void> {
+    await this.saver.flush()
+    const photo = this.state.app.known.find((k) => k.id === id)?.photo?.id
+    const a = await this.run(this.api.forget(id, everywhere))
+    // When only the disk failed, the entry and the photo are gone all the same.
+    if (photo && everywhere && (a.ok || !this.state.app.known.some((k) => k.id === id))) {
+      this.history.map((step) => withoutPhoto(step, photo))
+      const { project } = this.state
+      const without = project && withoutPhoto(project, photo)
+      if (without && without !== project) this.put(without)
+    }
+    if (this.state.dialog?.kind === 'forget') this.set({ dialog: { kind: 'settings' } })
+  }
+
+  async forgetEverything(): Promise<void> {
+    await this.before()
+    const a = await this.run(this.api.forgetEverything())
+    if (this.state.dialog?.kind === 'forget-all') this.set({ dialog: a.ok ? null : { kind: 'settings' } })
+    if (a.ok) this.info('The remembered people and things, the photos and the setups of your videos were removed.')
   }
 
   // ---------- Real skin ----------

@@ -639,7 +639,7 @@ class Job:
         self._tell(f"In {'about ' + format(share, '.0%') if share >= 0.01 else 'less than 1%'} of the image the model did not match {yours}, so {yours} was kept there.")
         inside = [(name, sum(shares) / len(shares)) for name, shares in self.kept_in.values()]
         lost = [f"{name} about {part:.0%}" for name, part in inside if part >= 0.3]
-        if lost:
+        if lost:  # the only note with names in it: the app finds it by its first words to take them out (results.ts)
             self._tell(f"Inside your boxes: {', '.join(lost)}.")
         if lost or share >= 0.1:
             self._tell(f"To see all that the model made, switch {switch} off and press Start again: that needs no new render.")

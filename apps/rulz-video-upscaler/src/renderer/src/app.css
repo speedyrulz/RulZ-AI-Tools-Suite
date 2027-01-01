@@ -321,6 +321,12 @@ ul { padding: 0; list-style: none; }
 .vu-set { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); }
 .vu-set + .vu-set { padding-top: var(--space-4); border-top: 1px solid var(--border); }
 .vu-set .vu-folder { width: 100%; }
+.vu-knowns { display: flex; flex-direction: column; gap: var(--space-2); width: 100%; max-height: 300px; overflow: auto; scrollbar-width: thin; }
+.vu-known { display: flex; align-items: center; gap: var(--space-3); min-width: 0; }
+.vu-known img, .vu-known__none { flex: none; width: 48px; height: 48px; border-radius: var(--radius-sm); object-fit: cover; }
+.vu-known__none { border: 1px dashed var(--border-strong); }
+.vu-known__text { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; max-height: 96px; overflow: auto; overflow-wrap: anywhere; font: var(--text-body); color: var(--body); scrollbar-width: thin; }
+.vu-known__text b { color: var(--text); }
 .vu-log { margin: 0; padding: var(--space-3); border-radius: var(--radius-lg); background: var(--code-bg); color: var(--body); font: var(--text-code); white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto; height: min(56vh, 560px); }
 .vu-toasts { position: fixed; right: var(--space-6); bottom: var(--space-6); z-index: 120; display: flex; flex-direction: column; align-items: flex-end; gap: var(--space-2); }
 /* Over the picture where there is one, as everything around it has buttons. */

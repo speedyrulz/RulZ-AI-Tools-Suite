@@ -1,7 +1,7 @@
 // What the person set up for each source, kept by the source's stamp in projects.json, so that opening a file again brings
 // it back. A project that comes from the window or from the file is checked field by field.
 import { cleanCuts, clockOf, MAX_ALL_KEYS, MAX_BOXES, MAX_KEYS, retime, sameClock } from '@shared/geometry'
-import { MAX_TAOMATE_PHOTOS, NO_SKIN, REPAINT, SKIN_MOST_SEED, SKINS, type Box, type Clock, type How, type Mode, type Photo, type Project, type SizeId, type Skin, type SourceInfo, type Speed, type Taomate, type TaomatePhoto } from '@shared/types'
+import { MAX_TAOMATE_PHOTOS, MAX_TAOMATE_TEXT, NO_SKIN, REPAINT, SKIN_MOST_SEED, SKINS, type Box, type Clock, type How, type Mode, type Photo, type Project, type SizeId, type Skin, type SourceInfo, type Speed, type Taomate, type TaomatePhoto } from '@shared/types'
 import { isRecord, JsonFile } from './files'
 
 const KEEP = 200
@@ -67,7 +67,7 @@ async function cleanTaomate(given: unknown, findPhoto: FindPhoto): Promise<Taoma
   for (const one of Array.isArray(v.photos) ? v.photos.slice(0, MAX_TAOMATE_PHOTOS) : []) {
     if (!isRecord(one) || typeof one.id !== 'string' || !/^[\w-]{1,64}$/.test(one.id) || !isRecord(one.photo) || photos.some((p) => p.id === one.id)) continue
     const photo = await findPhoto(one.photo.id, one.photo.name)
-    if (photo) photos.push({ id: one.id, photo, text: text(one.text, 300), shot: isNumber(one.shot) && one.shot >= 0 ? Math.trunc(one.shot) : null })
+    if (photo) photos.push({ id: one.id, photo, text: text(one.text, MAX_TAOMATE_TEXT), shot: isNumber(one.shot) && one.shot >= 0 ? Math.trunc(one.shot) : null })
   }
   return { photos, text: text(v.text, 2000), repaint: between(v.repaint, REPAINT.min, REPAINT.max, REPAINT.start) }
 }
@@ -158,9 +158,27 @@ export class Projects {
     return this.file.write(this.saved)
   }
 
+  /** Takes a photo out of every project. It counts at once; rejects when the file could not be written. */
+  withoutPhoto(id: string): Promise<void> {
+    const isIt = (v: unknown): boolean => isRecord(v) && isRecord(v.photo) && v.photo.id === id
+    // They are checked when they are opened, so anything can be in here.
+    const projects = this.saved.projects.map((p) => ({
+      ...p,
+      ...(Array.isArray(p.boxes) ? { boxes: p.boxes.map((b) => (isIt(b) ? { ...b, photo: null } : b)) } : {}),
+      ...(isRecord(p.taomate) && Array.isArray(p.taomate.photos) ? { taomate: { ...p.taomate, photos: p.taomate.photos.filter((t) => !isIt(t)) } } : {})
+    }))
+    this.saved = { ...this.saved, projects }
+    return this.file.write(this.saved)
+  }
+
+  clear(): Promise<void> {
+    this.saved = { projects: [], last: null }
+    return this.file.wipe(this.saved)
+  }
+
   /** null when that is not known: the saved projects were damaged, and whoever repairs them needs their photos. */
   usedPhotos(): Set<string> | null {
-    if (this.file.damaged) return null
+    if (!this.file.sure) return null
     const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : [])
     const withPhotos = this.saved.projects.flatMap((p) => [...list(p.boxes), ...(isRecord(p.taomate) ? list(p.taomate.photos) : [])])
     return new Set(withPhotos.flatMap((b) => (isRecord(b) && isRecord(b.photo) && typeof b.photo.id === 'string' ? [b.photo.id] : [])))

@@ -38,6 +38,9 @@ class Work:
                 part.unlink()
             except OSError:
                 pass
+        # What a render needs only while it runs, also the photos it was given. One that was ended hard had no time to clear it
+        # (Job._tidy), and nothing goes on from there: finished parts were moved to "parts".
+        shutil.rmtree(self.folder / "wangp", ignore_errors=True)
         self._cuts_file = self.folder / "cuts.json"
         self._lock = threading.RLock()  # the cuts file
         self._looking = {}  # stamp -> the lock of the one who is reading that video

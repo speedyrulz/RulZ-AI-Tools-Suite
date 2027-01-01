@@ -173,6 +173,24 @@ processor, because the graphics card holds the video model then, and it is quick
 - **Compared with the original program** on a real close-up of 56 pictures: the points on the face lie half a pixel from it on average. OpenCV gives
   the same points as onnxruntime to 0.0002.
 
+### Remembered people and things
+
+A name, a few words and a photo that can be used again in another video (`src/main/people.ts`, kept in `people.json`, at most 200).
+
+- **The app finds faces, it never recognizes them.** No face vectors are made or kept. The person says who is who, from a list.
+- **Only when asked:** an entry is made with "Remember it for other videos", never by itself. For a person with a photo the app asks whether they
+  agreed, and main refuses without it. The answer is not kept: it is a reminder, not a proof.
+- **Using one is a copy** into the box or the TaoMate photos, as one undo step. Nothing that happens to the entry later changes a project or makes a
+  finished part old. TaoMate takes 300 letters for a photo, so longer words are cut there, and a name stands in for missing words.
+- **Which photos are kept:** those that a project or an entry uses (`App.usedPhotos`). When one of the two files was damaged or could not be
+  written, nobody knows, and no photo is deleted. The rest goes when the app closes and at the next start, not before: an undo step can still show it.
+- **Forget** takes only the entry away. With "Also take the photo out of my videos" the photo leaves every saved project, the open one and the undo
+  steps, and is deleted at once. Not while a render runs, because the engine reads the photo more than once.
+- **Remove everything** empties both files with their older copies (`.bak`, half-written ones), deletes the folder `photos`, and takes the names of boxes
+  out of `results.json`, also out of the notes. Results, project files and finished parts stay, and the dialog says so.
+- **After a render that was ended hard**, copies of photos can be left in the work folder `wangp`. The engine empties it at every start.
+- Everything is in the app's data folder, not encrypted: whoever uses the same Windows account can open it, and the window says so.
+
 ### TaoMate
 
 The fourth way of working (`mode: 'taomate'`), in `engine/upscaler/refine/taomate.py`. WanGP has TaoMate-RefVSR as an "upsampler" of its

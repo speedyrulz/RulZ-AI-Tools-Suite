@@ -85,9 +85,9 @@ export function Panel(props: { store: Store; s: State; app: AppState; source: Op
         )}
         {(project.mode === 'skin' || takesSkin(project.mode)) && <RealSkin store={store} source={source} project={project} looking={s.skinLook} />}
         {project.mode === 'skin' ? null : usesBoxes(project.mode) ? (
-          <Boxes store={store} source={source} project={project} shots={shots} boxId={s.boxId} adding={s.adding} />
+          <Boxes store={store} source={source} project={project} shots={shots} boxId={s.boxId} adding={s.adding} known={app.known} />
         ) : project.mode === 'taomate' ? (
-          <Taomate store={store} project={project} shots={shots} />
+          <Taomate store={store} project={project} shots={shots} known={app.known} />
         ) : (
           <section className="vu-section" aria-labelledby="vu-boxes-h">
             <h2 id="vu-boxes-h">Boxes and shots</h2>

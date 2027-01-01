@@ -1,8 +1,8 @@
 // The boxes of the shot on the stage: the list, and everything one box can be told.
 import { useEffect, useRef, useState } from 'react'
-import { ChevronDown, Copy, ImagePlus, ScanFace, Trash2, X } from 'lucide-react'
+import { BookmarkPlus, ChevronDown, Copy, ImagePlus, ScanFace, Trash2, X } from 'lucide-react'
 import type { Shot } from '@shared/geometry'
-import type { Box, OpenSource, Project } from '@shared/types'
+import type { Box, Known, OpenSource, Project } from '@shared/types'
 import { useFromFrame } from '../hooks'
 import { boxesIn, keysIn, MANY_KEYS } from '../lib/boxes'
 import { shotAt } from '../lib/shots'
@@ -11,12 +11,14 @@ import type { Store } from '../store'
 import { Progress, Slider, Switch } from '../ui/parts'
 import { usePhotoDrop } from './photodrop'
 import { AddBoxButton } from './Transport'
+import { UseKnown } from './UseKnown'
 
 const trustText = (trust: number): string => (trust >= 0.975 ? 'Closest' : trust >= 0.8 ? 'Close' : trust >= 0.6 ? 'Freer' : 'Freest')
 
 function PhotoField(props: { store: Store; box: Box }): React.JSX.Element {
   const { store, box } = props
   const { over, drop } = usePhotoDrop(store, (file) => void store.dropPhoto(box.id, file))
+  const empty = !box.photo && box.text.trim() === ''
   return (
     <div className="vu-field">
       <span className="vu-field__label" id={`photo-${box.id}`}>A photo of it</span>
@@ -33,6 +35,10 @@ function PhotoField(props: { store: Store; box: Box }): React.JSX.Element {
           Add a photo, or drop one here
         </button>
       )}
+      <p className="vu-hint">Use a photo of a person only if they agreed.</p>
+      <button type="button" className="rz-btn rz-btn--ghost rz-btn--sm vu-start" disabled={empty} title={empty ? 'Add a few words or a photo first' : undefined} onClick={() => store.openDialog({ kind: 'remember', given: { name: box.name, text: box.text, photo: box.photo } })}>
+        <BookmarkPlus className="rz-icon" aria-hidden />Remember it for other videos
+      </button>
     </div>
   )
 }
@@ -128,8 +134,8 @@ function CopyTo(props: { store: Store; box: Box; shots: Shot[]; index: number })
   )
 }
 
-function BoxEditor(props: { store: Store; box: Box; source: OpenSource; project: Project; shots: Shot[]; index: number }): React.JSX.Element {
-  const { store, box, source, project, shots, index } = props
+function BoxEditor(props: { store: Store; box: Box; source: OpenSource; project: Project; shots: Shot[]; index: number; known: Known[] }): React.JSX.Element {
+  const { store, box, source, project, shots, index, known } = props
   const shot = shots[index] as Shot
   return (
     <div className="vu-boxedit">
@@ -137,6 +143,7 @@ function BoxEditor(props: { store: Store; box: Box; source: OpenSource; project:
         <label className="vu-field__label" htmlFor={`name-${box.id}`}>Name</label>
         <input id={`name-${box.id}`} className="rz-input" type="text" maxLength={60} value={box.name} spellCheck={false} onChange={(e) => store.patchBox(box.id, { name: e.target.value })} />
       </div>
+      <UseKnown label="Use a remembered one" button="Use it" known={known} fits={(k) => k.text !== '' || k.photo !== null} onUse={(k) => store.useKnown(box.id, k)} />
       <div className="vu-field">
         <label className="vu-field__label" htmlFor={`text-${box.id}`}>What is it, in a few words?</label>
         <textarea id={`text-${box.id}`} className="rz-input vu-text" rows={3} maxLength={2000} value={box.text} placeholder="A round green sign with white letters" onChange={(e) => store.patchBox(box.id, { text: e.target.value })} />
@@ -157,8 +164,8 @@ function BoxEditor(props: { store: Store; box: Box; source: OpenSource; project:
   )
 }
 
-export function Boxes(props: { store: Store; source: OpenSource; project: Project; shots: Shot[]; boxId: string | null; adding: boolean }): React.JSX.Element {
-  const { store, source, project, shots, boxId, adding } = props
+export function Boxes(props: { store: Store; source: OpenSource; project: Project; shots: Shot[]; boxId: string | null; adding: boolean; known: Known[] }): React.JSX.Element {
+  const { store, source, project, shots, boxId, adding, known } = props
   const index = useFromFrame(store.player, (f) => shotAt(shots, f))
   const here = boxesIn(project, shots, index)
   const elsewhere = project.boxes.length - here.length
@@ -190,7 +197,7 @@ export function Boxes(props: { store: Store; source: OpenSource; project: Projec
                   <span className="vu-boxrow__name">{box.name || 'No name'}</span>
                   <ChevronDown className="rz-icon vu-boxrow__chevron" aria-hidden />
                 </button>
-                {open && <BoxEditor store={store} box={box} source={source} project={project} shots={shots} index={index} />}
+                {open && <BoxEditor store={store} box={box} source={source} project={project} shots={shots} index={index} known={known} />}
               </li>
             )
           })}

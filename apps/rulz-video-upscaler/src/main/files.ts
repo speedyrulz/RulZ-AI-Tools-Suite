@@ -101,6 +101,23 @@ export class JsonFile {
     return mine
   }
 
+  /** Writes it and deletes what damage or a crash left of older ones beside it, for what has to be gone for good. */
+  wipe(value: unknown): Promise<void> {
+    const [folder, name] = [dirname(this.path), basename(this.path)]
+    const mine = this.write(value).then(async () => {
+      const old = (await fs.readdir(folder)).filter((f) => f === `${name}.bak` || (f.startsWith(`.${name}.`) && f.endsWith('.new')))
+      for (const f of old) await removeAll(join(folder, f))
+      this.damaged = false
+    })
+    this.last = mine.catch(() => undefined) // the next write waits: its own half file must not be taken for an old one
+    return mine
+  }
+
+  /** What is in memory is all there is: nothing was damaged, and the last write worked. */
+  get sure(): boolean {
+    return !this.damaged && this.newest === null
+  }
+
   /** Everything asked for so far is on the disk, or could not be written. */
   idle(): Promise<void> {
     return this.last
