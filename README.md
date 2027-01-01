@@ -1487,10 +1487,10 @@ and write the same files in `~/.rulz_vast/fleet`. The tab is not shown when the 
   it as `uploads`).
 - **Not sent:** a file already there is not sent again, a file that is that setting's standard download is left to the
   instance to download, and a file changed since the run was queued is refused (queue it again).
-- **A past run's settings** (*Settings from: Past run*, run again from History, `--from`) were written by the
-  instance, so they never upload files of this computer and nothing in them is looked up here. A path with a drive or
-  a network share in them is refused by its text, and you pick the file on the Train tab or type it under Changes
-  instead; any other path in them is the instance's own.
+- **A past run's settings** (*Settings from: A past run's settings*, *A past Fleet run* in the new UI, run again from
+  History, `--from`) were written by the instance, so they never upload files of this computer and nothing in them is
+  looked up here. A path with a drive or a network share in them is refused by its text, and you pick the file on the
+  Train tab or type it under Changes instead; any other path in them is the instance's own.
 - A file this computer sent for that run before goes along again only once you confirm the list (History's Queue again
   on the Fleet now asks too); a continue sends its settings as they are and takes no file along.
 - **Never uploaded:** a drive, your home folder or a folder holding it.
@@ -1694,7 +1694,7 @@ Limits, and what to know:
   - A run goes on from its newest state on Drive, so keep *Save training state* on with a save every few hundred
     steps.
   - A configuration race and a full fine-tune keep no such state and start again.
-- **Compute units.** With *Release the GPU when done* ticked in the notebook (the default) the session is ended as
+- **Compute units.** With `RELEASE_GPU_WHEN_DONE` ticked in the notebook (the default) the session is ended as
   soon as everything is on Drive, also after a failed training, so no units go to an idle GPU.
 - **Room on Drive.** The package and the results both need it (15 GB without a storage plan).
   - When Drive is full, training goes on and the notebook says what could not be saved. Delete old packages in
@@ -2907,6 +2907,8 @@ and a run cannot disagree. There are two kinds:
   `keel5_fb`, `keel3_fb` or `hull`, the quantization list no `nvfp4`), and a config file that sets one stops the run at
   the start with the reason.
 
+  <details><summary>What is refused today</summary>
+
   Today these are:
 
   - SDXL's (see [SDXL](#sdxl)).
@@ -2924,8 +2926,13 @@ and a run cannot disagree. There are two kinds:
   - Keel's timestep switches (`keel_lookahead_switch1` / `2`) on MiniMax-H3-Image, which trains on its 6 sampling noise
     levels as drawn.
   - Your own noise levels for samples (`sample_sigmas`) on SDXL, Ostris MGIT and MiniMax-H3-Image.
+
+  </details>
+
 - **Ignored**: the model never reads the setting, so it does nothing there. It is greyed out but keeps its value, so a
   switch to another model and back loses nothing.
+
+  <details><summary>What is ignored</summary>
 
   These are:
 
@@ -2936,6 +2943,8 @@ and a run cannot disagree. There are two kinds:
   - The token length on Wan 2.2 and LTX (each always encodes its own fixed length).
   - `resolution_shift` on MiniMax-H3-Image, SDXL and Ostris MGIT.
   - The weight average (EMA) and render helper on Wan 2.2 A14B.
+
+  </details>
 
 Configuration-race rows are not greyed out (they are free text); a row that sets a refused value is stopped by the same
 check when the race starts.
@@ -3288,6 +3297,9 @@ weight_noise_bound_norm: false  # scale each tensor back to its pre-noise norm a
 - **Relative noise can let the weight norm creep up over a long run**, because a tensor that grows a little draws a
   little more noise. `weight_noise_bound_norm` stops that. The train log shows `weight norm` and `noise norm` every
   few steps: a weight norm still climbing after the loss has settled is the sign to turn it on.
+
+<details><summary>Order, randomness, where it applies and racing</summary>
+
 - **Order and randomness.** The noise is applied after the step and the weight average (`lora_ema`) update, so the
   average smooths it out.
   - It is applied on the primary GPU before the other GPUs copy the LoRA.
@@ -3301,6 +3313,9 @@ weight_noise_bound_norm: false  # scale each tensor back to its pre-noise norm a
     weights) or on a full fine-tune, and the WebUI greys the controls there with the reason.
 - **Racing.** `weight_noise`, `weight_noise_mode` and `weight_noise_bound_norm` can vary per configuration in a race,
   for example `weight_noise=0` against `weight_noise=0.0125`.
+
+</details>
+
 - **Mid-run checkpoints.** The fork's authors note that samples can look worse mid-run with noise on (extra limbs,
   body horror) before the run settles, and that the best checkpoint often sits in a narrow window. Keep the held-out
   best marker or frequent saves on.
@@ -3321,6 +3336,9 @@ module_dropout: 0.1             # 0 = off (0 to 0.9). 0.1 to 0.3 is the range to
 
 - **When it might help.** On a small set that is seen many times, where a LoRA can overfit. Try 0.1 to 0.3.
 - **Not `lora_dropout`.** That setting drops values at the adapter's input inside a layer. This one skips whole layers.
+
+<details><summary>Randomness, torch.compile, where it applies and racing</summary>
+
 - **One draw per batch.** The paper draws per example; at batch size 1 the two are the same. At least one module always
   stays on, so a batch always has a gradient.
 - **Off is off.** At 0 the run is exactly the run without the setting: no random number is drawn and no layer is
@@ -3343,6 +3361,8 @@ module_dropout: 0.1             # 0 = off (0 to 0.9). 0.1 to 0.3 is the range to
   (`race_follow`) as `lora_dropout` is.
 - **The log.** At the start of training, one line per configuration that uses it: the rate, the number of modules, the
   1 / (1 - p) factor and how many modules the first batch skipped.
+
+</details>
 
 ## Samples and monitoring
 
@@ -3637,10 +3657,14 @@ An epoch is one pass through the images that train now. Each resolution and each
 resolution step-up the present resolution alone), and a dataset with a `samples` cap counts as that many. An image that
 did not come up in the epoch keeps its verdict and its rate.
 
+<details><summary>How epochs were counted before</summary>
+
 Before, an epoch ended after as many samples as there are images. With several resolutions or repeats more than a
 quarter of the images had then not come up. They were judged on their old numbers a second time, so they were throttled,
 and excluded, too early. With one resolution and one repeat the verdicts are as before, until an image is excluded or
 sampling weights (the curriculum) leave some out of an epoch. Checked on CPU only.
+
+</details>
 
 `per_image_lr: true` acts on the verdicts the way Fizgig's loss watch does: stuck images are throttled x0.5, then x0.25
 (recovering one rung per epoch they are no longer stuck), exhausted ones ease to x0.6, the healthy cohort gets
@@ -4028,11 +4052,15 @@ two sweeps only the weights change and a picture's learned share is measured aga
 
 **Cost.** The three noise levels of a picture are batched, as are pictures of the same size and text length.
 
+<details><summary>What the cost depends on</summary>
+
 - The time saved depends on the model: most when a batch-1 forward is held up by the CPU or block swap, least when the
   GPU is already busy at batch 1.
 - Pictures and their fixed noise are kept in memory between sweeps, up to 4 GiB.
 - Readings at another batch size can differ very slightly with bf16 kernels; a batch size reduced after a GPU memory
   error stays reduced for the rest of the run.
+
+</details>
 
 **Held-out photos** are picked by file name, evenly through the set, so the same set always holds out the same ones.
 
@@ -4112,6 +4140,8 @@ Nothing the sweeps read stops or steers anything.
 **The sweep charts** (Monitor, Details view, Region watch section; one chart in 3.6.0, split up in 3.6.1) draw every
 sweep of the run against the step.
 
+<details><summary>What each chart shows</summary>
+
 - **The gap chart** on top: per region, how many points further it has been learned on the training pictures than on the
   held-out photos, one line per region, the subject (face, hair and skin together) thicker. A line that keeps rising is
   that region being memorised rather than learned. It needs held-out photos and sweeps of the training pictures.
@@ -4127,6 +4157,8 @@ A click on a name in a legend hides or shows its line.
 
 The charts need no new setting: they appear with a run's second sweep, and for a run with sweeps but no region watch the
 section shows the charts without the per-picture table.
+
+</details>
 
 ## Block audit (`block_audit_every`, experimental)
 
@@ -6336,9 +6368,12 @@ comes back chest-up has the chest in frame.
 - The space below the chin is kept per render in `likeness.jsonl` (`prompt_check`, `below`). The dataset check counts
   photos by the same rule.
 
-`full` does not ask for the feet. The models draw a "full body" prompt from head to thigh as often as from head to
-toe, and knees and ankles come and go with the pose, so they would report drift where the framing has not changed. A
-second face at least half as tall as the largest never keeps a one-person prompt. Without a body scorer the face's
+`full` does not ask for the feet.
+
+The models draw a "full body" prompt from head to thigh as often as from head to toe, and knees and ankles come and go
+with the pose, so they would report drift where the framing has not changed.
+
+A second face at least half as tall as the largest never keeps a one-person prompt. Without a body scorer the face's
 size alone decides, without a face scorer the hips do; a render with neither a face nor a pose counts as unclear.
 
 </details>
@@ -6588,10 +6623,11 @@ the Fleet downloaded; a run whose settings were never kept has only a part of th
 - Choose **This PC** or, when a Fleet is set up, **Fleet** (the first idle instance takes each run; when a run would
   upload files of this computer, files it sent for that run before, it lists them with their sizes first and queues
   that run only on **Upload and queue**).
-- A run whose settings were only partly recorded is not queued, and the notice says why. A vast.ai run's settings were
-  written by the instance, so a job name in them that is a path is refused, and so is a network path (a shared folder
-  of another computer) in any of its settings when it is queued again on This PC or opened in the Train tab (which
-  leaves a network output folder or resume state out); a run of this computer's own is taken as it is.
+- A run whose settings were only partly recorded is not queued, and the notice says why.
+  - A vast.ai run's settings were written by the instance, so a job name in them that is a path is refused, and so is a
+    network path (a shared folder of another computer) in any of its settings when it is queued again on This PC or
+    opened in the Train tab (which leaves a network output folder or resume state out); a run of this computer's own is
+    taken as it is.
 - **Compare settings** (two to four runs) lists only the settings that differ, one column per run; settings a run did
   not record are not compared.
 
@@ -8018,6 +8054,8 @@ and later). `x.jpg` and `x.png` beside each other are two pictures that share th
 If they show different things, one of them trains with the wrong caption, so the log, the start warnings and *Check
 dataset* name such pictures (three caption files at most). Nothing is said when there is no `x.txt`.
 
+<details><summary>Pictures that share a name: .jfif and .jpe files</summary>
+
 Versions before 5.29.0 did not read `.jfif` and `.jpe`, so many folders hold such a file next to the JPG that was made
 from it. A `.jfif` or `.jpe` beside a picture of the same name and another type (`x.jfif` beside `x.jpg` or `x.png`) is
 therefore that picture's original.
@@ -8029,6 +8067,8 @@ and so do *Set aside* and *Restore*. To train on both, give one its own name.
 A `.jfif` or `.jpe` without such a picture beside it trains. In a regularisation folder without a caption, or in an edit
 dataset without a control picture, it stops the run, as any picture there does. The start warnings name these files
 first, because a folder that worked before may hold some.
+
+</details>
 
 HEIC and HEIF, TIFF, GIF and JPEG XL pictures (and AVIF without the codec) are not read. They are left out, and the log,
 the start warnings and the dataset page say how many of each type and name a few (the regularisation folder: the log and
@@ -8042,11 +8082,15 @@ Caption dropout (`caption_dropout`, 5% of batches) trains on the trigger word al
 which is how a character LoRA is usually prompted. Off, a dropped caption is the empty prompt (FIBO: its null
 caption), the base model's unconditional input.
 
+<details><summary>Which trigger word is used</summary>
+
 The word is the picture's own: its dataset's trigger, else the run's, and with LoRA Isolation the joined word
 (`gweltman`). Isolation's side-by-side pictures keep their caption, because half of each is a stranger. Before 5.29.0
 only the run's trigger word was read: a trigger set on a dataset gave the empty prompt (or, beside a run's trigger, no
 dropout for that dataset), and Isolation the word before joining. The change was tested on a CPU with small stand-ins;
 its effect on a LoRA was not measured.
+
+</details>
 
 Caption embedding noise (`cep_gamma`, since 5.20.0, 0 = off, up to 15) is Conditional Embedding Perturbation: uniform
 noise on a training batch's text features, so the model memorises its picture / caption pairs less ("Slight Corruption
@@ -8101,7 +8145,7 @@ it:
   removed when a picture is set aside and are not ticked again.
 - **Captions** on the Check tab lists, without running anything, captions used on more than one picture, captions that
   are probably too long for the model (an estimate of its tokens) and words in nearly every caption (90% or more of at
-  least 10; the trigger word and *woman*, *man*, *person* are left out). *Show pictures* opens them. There is no
+  least 10; the trigger word and *woman*, *man*, *person* are left out). *Show N pictures* opens them. There is no
   missing-trigger warning: the Trainer adds the trigger itself.
 
 **Ignore areas (new UI).** *Ignore areas* on a picture opens an editor the size of the window. Paint over what
@@ -8159,7 +8203,7 @@ baselines (tick pictures that show the body you want), scan, marks and file (`lo
 - DINOv2 cosines sit high and close together, so there are no ArcFace-style 0.45 / 0.30 rules: the colours read off
   the scan's median and fence, and the fence has no floor.
 - A picture without shoulders and hips in the frame, or with under 60% of its window inside it (a portrait), gets no
-  score. It runs on the *Body score device* (Identity similarity) and downloads the pose model and DINOv2 once, as the
+  score. It runs on the *SAM 3 / NLF device* (Identity similarity) and downloads the pose model and DINOv2 once, as the
   trainer does. On one 60-photo set, 22 had a usable window; with three front views as baselines the fence flagged a
   pose lying on sand and two rear views. *Warm up look outliers* eases in the outliers of both scans.
 
