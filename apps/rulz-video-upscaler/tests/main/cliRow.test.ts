@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { run } from '../../src/cli/run'
 import { CommandPipe } from '../../src/main/commandPipe'
-import { clip, fakeView, later, startApp, until, type TestApp } from './helpers'
+import { clip, fakeView, later, release, startApp, type TestApp, until } from './helpers'
 
 vi.mock('../../src/main/files', async (load) => ({ ...(await load<typeof import('../../src/main/files')>()), freeBytes: async () => 500e9 }))
 
@@ -72,12 +72,13 @@ describe('a row of files', () => {
   it('ends with a stop while the models are looked for, and while a file is opened', async () => {
     for (const [how, when] of [
       [{ modelMs: 150 }, (a: TestApp) => a.state().engine.busy],
-      [{ slow: 150 }, (a: TestApp) => a.state().source?.looking]
+      [{ hold: true }, (a: TestApp) => a.state().source?.looking]
     ] as const) {
       const { a, cli } = await withPipe(how)
       const mine = cli('render', 'a.mp4', 'b.mp4')
       await until(() => when(a))
       expect((await cli('stop')).code).toBe(0)
+      release(a)
       const r = await mine
       expect(r.rows).toMatchObject([{ ok: false, message: 'The render was stopped before it began.' }, { done: 0, failed: 1, notStarted: 1 }])
       expect([r.code, a.state().job]).toEqual([1, null])

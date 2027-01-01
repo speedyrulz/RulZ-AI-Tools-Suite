@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Answer } from '@shared/types'
 import { CommandPipe, MAX_LINE, PIPE_FILE } from '../../src/main/commandPipe'
-import { clip, later, put, startApp, tempFolder, until } from './helpers'
+import { clip, later, put, release, startApp, tempFolder, until } from './helpers'
 
 afterEach(() => vi.restoreAllMocks())
 
@@ -186,7 +186,7 @@ describe('the pipe', () => {
   })
 
   it('works with the whole app: status while a long open runs', async () => {
-    const a = await startApp({ how: { slow: 200 } })
+    const a = await startApp({ how: { hold: true } })
     const dir = join(a.root, 'data')
     const pipe = new CommandPipe({ dataDir: dir, run: (given) => a.app.commands.run(given) })
     later(() => pipe.close())
@@ -198,6 +198,7 @@ describe('the pipe', () => {
     two.send({ id: 1, key: at.key, cmd: 'status' })
     await until(() => two.got.length === 1)
     expect([two.got[0].value.file.looking, one.got]).toEqual([true, []])
+    release(a)
     await until(() => one.got.length === 1)
     expect(one.got[0]).toMatchObject({ ok: true, value: { said: 'clip.mp4 is open.' } })
   })
