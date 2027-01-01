@@ -358,10 +358,13 @@ doing so when you resume them. In a config of your own, set `data.detect: all`.
 
 ### The same rows in several exports
 
-A new export of LLM Suite holds the old chats again, and a duplicated chat gives the same rows twice. **Check data** says how
-many rows are exact copies of another one, how many samples come out the same, and which chats went on after an earlier
-export. A copy has the same messages and tools, or the same document text. Its title, rating, file and line do not count.
-Two switches on the Data page act on this. Both are off, so nothing changes unless you turn them on:
+A new export of LLM Suite holds the old chats again, and a duplicated chat gives the same rows twice.
+
+**Check data** says how many rows are exact copies of another one, how many samples come out the same, and which chats
+went on after an earlier export. A copy has the same messages and tools, or the same document text.
+
+Its title, rating, file and line do not count. Two switches on the Data page act on this. Both are off, so nothing
+changes unless you turn them on:
 
 - **Leave out exact copies** uses only the first of them. A row that brings a new task ID stays, and so does a row that only has
   the same ID as another one but other content. Rows left out are counted under **Refused**.

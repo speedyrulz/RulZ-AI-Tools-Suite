@@ -32,7 +32,11 @@ Another drive letter, a new drive or a new name? Don't add it as a new folder. S
 2. It shows how many photos it found, and some names of the missing ones.
 3. Click **Use this folder**. Your names, albums and favourites stay.
 
-RulZ refuses a folder that is already in your library (or is inside or around a library folder), one with fewer than half of the photos, and one where less than 95% of the compared files are the same photos. Before the change it saves a small [[backup|Image-Organizer-Backup-and-Restore]] without face pictures in the `backups` folder of the data folder, and keeps the last 3. If that backup can't be saved, nothing changes. Photos that weren't found keep their names, and RulZ asks before it removes them, however few they are.
+RulZ refuses a folder that is already in your library (or is inside or around a library folder), one with fewer than half of the photos, and one where less than 95% of the compared files are the same photos.
+
+Before the change it saves a small [[backup|Image-Organizer-Backup-and-Restore]] without face pictures in the `backups` folder of the data folder, and keeps the last 3. If that backup can't be saved, nothing changes.
+
+Photos that weren't found keep their names, and RulZ asks before it removes them, however few they are.
 
 ## Many photos are missing
 

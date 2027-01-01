@@ -515,7 +515,7 @@ No run on real Colab has been made yet: it was tested with stand-ins for Drive, 
 - **Colab ends sessions.** At most 12 hours at a time (up to 24 with Pro+ and compute units), sooner when idle or out of
   units. A run goes on from its newest state on Drive, so keep *Save training state* on with a save every few hundred
   steps. A configuration race and a full fine-tune keep no such state and start again.
-- **Compute units.** With *Release the GPU when done* ticked in the notebook (the default) the session is ended as soon as
+- **Compute units.** With `RELEASE_GPU_WHEN_DONE` ticked in the notebook (the default) the session is ended as soon as
   everything is on Drive, also after a failed training, so no units go to an idle GPU.
 - **Room on Drive.** The package and the results both need it (15 GB without a storage plan). When Drive is full,
   training goes on and the notebook says what could not be saved. Delete old packages in `RulzTrainer/runs` yourself.

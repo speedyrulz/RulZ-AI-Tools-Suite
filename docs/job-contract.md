@@ -248,16 +248,22 @@ only news and may have been missed.
 4. `asked` and the key is not found: a queue on this PC can be read for certain, so the job is started with the same key.
    A **rent is never sent again**, see "Not known whether it was rented".
 5. After a Stop the job is `ended`. Resume then starts a new one with a new key, from the last saved state where the app
-   can, and says in a `note` which it is. The rentals of the old job stay in `rentals`: they cost money, and a stopped one
-   still does. While one of them is `held` no new job is started. One that was handed over after a Stop is ended by the runner
-   before it starts `train` again: the app then writes what became of it into `rentals`, without `held`, and starts the new
-   job. Such a training is not done, though its last rental was `held`. Nor is a new job started when there are 20, the most
-   a `job.json` can list: the command then ends with `failed` before it writes a new job, and the step has to be made again.
+   can, and says in a `note` which it is.
+   - The rentals of the old job stay in `rentals`: they cost money, and a stopped one still does. While one of them is
+     `held` no new job is started.
+   - One that was handed over after a Stop is ended by the runner before it starts `train` again: the app then writes
+     what became of it into `rentals`, without `held`, and starts the new job.
+   - Such a training is not done, though its last rental was `held`.
+   - Nor is a new job started when there are 20, the most a `job.json` can list: the command then ends with `failed`
+     before it writes a new job, and the step has to be made again.
 
 **Programs.** What has to outlive the command (the Trainer's WebUI) is started detached, outside its process tree, and
-listed in `programs`. At `done` and at Stop the command ends the ones it started itself, unless they now do something else
-too, such as another run in the queue. A program counts as the same one only when process id, start time and exe all
-match. Programs that were already running are never ended. `startedAt` is the start time Windows reports for the program, not
+listed in `programs`.
+
+At `done` and at Stop the command ends the ones it started itself, unless they now do something else too, such as
+another run in the queue. A program counts as the same one only when process id, start time and exe all match.
+
+Programs that were already running are never ended. `startedAt` is the start time Windows reports for the program, not
 the time the app wrote it down: more than a second off, and the runner cannot tell for certain which program is meant.
 
 `job.json` says `ended`, or does not exist, before a `done` and before a 3. The one exception is a job that is let go because
@@ -294,10 +300,11 @@ user approved:
   `delete`, `stop` or, for `train` only, `hold`.
 - `mostTraffic` is the most the uploads and downloads of one rental may cost, in dollars, 0 to 1000. It is counted inside the
   worst case. An offer whose price per GB times the planned GB is above it is not taken.
-- **`model`**, for `caption` only and required there: the model the machine downloads, `{ "name", "value" }` from the list
-  `model` in the app's `options`. A model file of this PC cannot be used on a rented machine. `name` is for people and says which card
-  and how much disk the model needs. Only `value` counts: it names repository, files and sizes, and the app takes it only when it is
-  exactly one of its own list, never a free address. One that is not in the list any more is `missing`. Every other kind refuses `model`:
+- **`model`**, for `caption` only and required there: the model the machine downloads, `{ "name", "value" }` from the
+  list `model` in the app's `options`. A model file of this PC cannot be used on a rented machine.
+  - `name` is for people and says which card and how much disk the model needs. Only `value` counts: it names
+    repository, files and sizes, and the app takes it only when it is exactly one of its own list, never a free address.
+  - One that is not in the list any more is `missing`. Every other kind refuses `model`:
 
   ```json
   {
@@ -317,11 +324,13 @@ user approved:
 - **A workflow with `hold`** is valid only when the very next step is a `lora-test` that has the training as its `input` and
   names it in `use`. Not even a review may come between, since the machine costs money meanwhile. A `use` that names
   anything else is refused.
-- **The command picks the offer** right before the rent: within the approval, never from the ignored list, a favorite first
-  when it costs at most 15% more. The worst case must fit into `mostCost`: the price for `hours` and the 30 minutes
-  below, plus `mostTraffic`. vast.ai's price per hour has the disk in it. What the disk of a stopped machine costs is shown
-  per day and is outside the limit. A price that is not known, the disk's and the traffic's too, does not fit. Nothing fits: look
-  again, for `lookHours` at most, then `no-offer`.
+- **The command picks the offer** right before the rent: within the approval, never from the ignored list, a favorite
+  first when it costs at most 15% more.
+  - The worst case must fit into `mostCost`: the price for `hours` and the 30 minutes below, plus `mostTraffic`.
+    vast.ai's price per hour has the disk in it. What the disk of a stopped machine costs is shown per day and is
+    outside the limit.
+  - A price that is not known, the disk's and the traffic's too, does not fit. Nothing fits: look again, for `lookHours`
+    at most, then `no-offer`.
 - **A machine that is of no use may be replaced** by the same command, under a new start key: only once the first one is ended for certain,
   and what all of them can cost together stays within `mostCost`.
 - **The machine ends its own GPU time.** A timer of `hours` and 30 minutes starts with the machine itself, not at the first

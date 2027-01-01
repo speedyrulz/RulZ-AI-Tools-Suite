@@ -270,7 +270,7 @@ moved or changed.
    type needs its full path. **Trainer datasets** switches back to it, **Browse…** picks any other
    folder. The Captioner finds RulZ Trainer next to itself in the suite; if it can't, **Find RulZ Trainer…** lets
    you point to it once.
-2. **All listed images** or **Only the selected images**. Images without a caption are always left out. Tick **Leave out
+2. **All … listed images** or **Only the … selected images** (the app fills in the numbers). Images without a caption are always left out. Tick **Leave out
    flagged images** to also leave out the ones the [caption check](#needs-review-caption-check) flags. **Leave out
    images not checked** (since 2.11.0) keeps only captions you marked as checked.
 

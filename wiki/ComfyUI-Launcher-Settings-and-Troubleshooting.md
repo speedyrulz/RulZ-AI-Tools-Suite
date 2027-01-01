@@ -12,6 +12,10 @@
 - **Keep the PC awake while a queue is running** (on by default): Windows does not go to sleep by itself while a server
   renders or has jobs waiting. The screen can still turn off. It works only while the launcher runs, and a server that
   was rendering but has not answered for 2 hours no longer counts.
+
+<details>
+<summary>Notifications and warnings</summary>
+
 - **Notifications:** when a server is ready, crashes or is restarted (on by default), stops, or when WSL RAM runs low.
   The crash setting also covers "is not answering" and "is not running any more" (a server that keeps running); the
   stopped setting also covers the warning before an idle stop. They need a notification area.
@@ -23,6 +27,12 @@
 - **Warn when a drive has less free than** (20 GB by default, 0 is off): for the drives a server writes to.
 - **Warn when WSL RAM available is below** a percentage (10% by default): used for the RAM bar, the warning before a
   start, and to skip a crash restart. For a Windows configuration it is the share of Windows RAM.
+
+</details>
+
+<details>
+<summary>Starting with Windows, the control service and log files</summary>
+
 - **Start the launcher when I sign in to Windows** and **Then start the checked configurations**: a shortcut
   in your Startup folder (one per config file) that opens the launcher in the tray; with the second box, it also starts
   the ticked configurations.
@@ -34,6 +44,8 @@
 - **Control service:** an HTTP service on 127.0.0.1 for scripts, off by default, with its port (8799) and token; see
   [Remote control](ComfyUI-Launcher-Remote-Control).
 - **Log files:** start a new file after a size (20 MB) and keep the last files of each configuration (10).
+
+</details>
 
 ## Phone alerts
 

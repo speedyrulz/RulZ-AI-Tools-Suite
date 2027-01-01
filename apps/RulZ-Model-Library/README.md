@@ -867,6 +867,9 @@ The index, settings, and logs are stored locally:
 
 What you can find there:
 
+<details>
+<summary>The files, one by one</summary>
+
 - `settings.json`: your settings, folder list and workflow folder list.
 - `settings.json.bak`: a copy of the last good settings, used by **Use the backup** above.
 - `index.sqlite`: the index of your model files and their hashes.
@@ -895,6 +898,8 @@ What you can find there:
   set aside after a problem (the index may also have `-wal` and `-shm` files with it). `index.sqlite.before-rebuild-<date>`
   is the index you had before **Rebuild index**. They are never deleted for you; delete them yourself when you no
   longer need them.
+
+</details>
 
 Set `RULZ_ML_HOME` before starting the app to use another folder.
 

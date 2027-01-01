@@ -58,10 +58,14 @@ Every file has one writer.
 | `spend.jsonl` | runner | Every change of a rented machine, with what was spent and is committed. Never shortened |
 | `runner.log` | runner | Its own errors |
 
-`<step>` is the step's id, with `-2`, `-3` for a later attempt. JSON files are written to a temporary file, flushed to the
-disk and renamed, with a few repeats when another program has the file open. If `state.json` cannot be saved for a minute (disk
-full, drive gone) the runner ends: short work then ends by itself and a long job is let go, as the contract says. A damaged
-or newer `state.json` is never replaced (nor is one made anew when it is gone from a workflow that may rent and was begun); the runner says so and ends.
+`<step>` is the step's id, with `-2`, `-3` for a later attempt. JSON files are written to a temporary file, flushed to
+the disk and renamed, with a few repeats when another program has the file open.
+
+If `state.json` cannot be saved for a minute (disk full, drive gone) the runner ends: short work then ends by itself and
+a long job is let go, as the contract says.
+
+A damaged or newer `state.json` is never replaced (nor is one made anew when it is gone from a workflow that may rent
+and was begun); the runner says so and ends.
 
 The apps' folders and Python programs are **not** in the run folder, which may come from elsewhere. The launcher writes them
 to `<userData>/flow/apps.json` before every start, from its own list of installed apps and each app's `rulz-jobs.json`.
@@ -139,18 +143,20 @@ tie its helpers to itself.
 
 ## What happens at a step
 
-0. **A command left over from a runner that is gone.** If `command` in the state still runs, it gets 60 seconds to end by itself,
-   since its input has closed. Then its tree is ended, as under Stop. Without this it would keep `job.lock` and every Resume
-   would wait for it. **The state alone is no reason to end a program**, since a run folder may come from elsewhere: id, start
-   time and program must fit, and its command line must hold this step's request, its result folder and `--watch-stdin`. What the command started is
-   ended only when it hangs from that program, or this runner saw it run. Anything else is named as possibly still running, and
-   the step waits until it is gone.
+0. **A command left over from a runner that is gone.** If `command` in the state still runs, it gets 60 seconds to end
+   by itself, since its input has closed. Then its tree is ended, as under Stop.
+   - Without this it would keep `job.lock` and every Resume would wait for it.
+   - **The state alone is no reason to end a program**, since a run folder may come from elsewhere: id, start time and
+     program must fit, and its command line must hold this step's request, its result folder and `--watch-stdin`.
+   - What the command started is ended only when it hangs from that program, or this runner saw it run. Anything else is
+     named as possibly still running, and the step waits until it is gone.
 1. **Attempt.** The state is saved, then `jobs/<step>.json` is written from the result folder of `input`, its corrections, and the
    settings. On Resume the same file is used again, so `--out` always belongs to one input and one set of settings.
-2. **An open job comes first.** If `job.json` names an open job, steps 3 and 4 are skipped: the job is what uses the card, and
-   the command only has to find it again. Without one, and when the last runner was cut off here, a `result.json`
-   that is there already is looked at first: that runner may have ended while it checked the result. If it is whole, the step is
-   done. After a stop or a failure the command is always started, and the app decides what is missing.
+2. **An open job comes first.** If `job.json` names an open job, steps 3 and 4 are skipped: the job is what uses the
+   card, and the command only has to find it again.
+   - Without one, and when the last runner was cut off here, a `result.json` that is there already is looked at first:
+     that runner may have ended while it checked the result. If it is whole, the step is done.
+   - After a stop or a failure the command is always started, and the app decides what is missing.
 3. **`check`** with the real folder. 90 seconds at most. Problems: `failed`, with the app's sentences.
 4. **GPU.** `needs.vramMb` against the free memory of the card with that UUID, every 30 seconds, for as long as it takes. A
    card that is gone or too small for it is `failed`, already at the start. If `nvidia-smi` gives no answer, the step waits. Free disk space is checked too.
@@ -184,22 +190,32 @@ added up. Any problem: `failed` at that step, and nothing has run.
    one, and ends with 3. It gets the same time again.
 5. Not ended with 3: `failed`, "could not be stopped for certain", with what may still run. Never shown as stopped.
 
-**What may still run** is also saved as data on the step, for the window (from launcher 1.53.0 on):
-`unsure: { after, at, programs }`. `after` is `close` when a close was asked, else `stop`; `at` is when it was found;
-`programs` lists each program that may still run (at most 100): `pid`, `program` (its file name), `startedAt` when known, and
-`longJob`, true for a program named in `job.json`. The sentence in `error` stays as it was. `unsure` is removed when a later
-stop, close, resume or rerun of the step ends for certain, or begins the step again: only once the earlier try is known to have
-ended (its leftover command ended, and no long job of it is open) or its long job was taken up again. A resume that cannot even
-start the app leaves it as it is. `state.json` files without it are read as
-before; one with a damaged `unsure` is refused like any other damaged state.
+**What may still run** is also saved as data on the step, for the window (from launcher 1.53.0 on): `unsure: { after,
+at, programs }`.
+
+`after` is `close` when a close was asked, else `stop`; `at` is when it was found; `programs` lists each program that
+may still run (at most 100): `pid`, `program` (its file name), `startedAt` when known, and `longJob`, true for a program
+named in `job.json`.
+
+The sentence in `error` stays as it was.
+
+`unsure` is removed when a later stop, close, resume or rerun of the step ends for certain, or begins the step again:
+only once the earlier try is known to have ended (its leftover command ended, and no long job of it is open) or its long
+job was taken up again.
+
+A resume that cannot even start the app leaves it as it is. `state.json` files without it are read as before; one with a
+damaged `unsure` is refused like any other damaged state.
 
 A stop that finds no running command but an open job starts at 4. When neither is left the step is stopped, and no app is started. `check` is ended at once: it changes nothing.
 
-**Ending a tree** (Stop, crash and leftover alike). The programs named in `job.json` are spared, with everything they started and
-every program **between** them and the command. They belong to the long job, and another run of the user may use them too. The
-ones between count because the `python.exe` of a Python environment is only a starter: ending it ends the real Python behind
-it (tried on 2026-12-20; programs that Python had started lived on, so they must be ended one by one). A `job.json` that is
-there but cannot be read: nothing is ended, "not for certain".
+**Ending a tree** (Stop, crash and leftover alike). The programs named in `job.json` are spared, with everything they
+started and every program **between** them and the command. They belong to the long job, and another run of the user may
+use them too.
+
+The ones between count because the `python.exe` of a Python environment is only a starter: ending it ends the real
+Python behind it (tried on 2026-12-20; programs that Python had started lived on, so they must be ended one by one).
+
+A `job.json` that is there but cannot be read: nothing is ended, "not for certain".
 
 All processes are listed with parent, start time and program. A child counts only when it started after its
 parent, since Windows hands process ids out again. Each is ended by id, start time and program together
@@ -208,19 +224,25 @@ parent, since Windows hands process ids out again. Each is ended by id, start ti
 
 ## Rented machines
 
-Steps of the kinds `caption`, `train` and `lora-test` may have `"place": "vast"`; any other is refused. `caption` and `train` rent
-a machine of their own each, one after the other; `lora-test` may use the training's. **The runner never rents, stops
-or deletes a machine itself.** The app's command rents for its step, and the runner starts the same app once more as
-`rental-end` to end it. The runner's own client for vast.ai (`vastList.ts`) knows `GET` and two addresses: the list of the
-machines, and one machine. A test of the built program holds it to that.
+Steps of the kinds `caption`, `train` and `lora-test` may have `"place": "vast"`; any other is refused. `caption` and
+`train` rent a machine of their own each, one after the other; `lora-test` may use the training's. **The runner never
+rents, stops or deletes a machine itself.**
+
+The app's command rents for its step, and the runner starts the same app once more as `rental-end` to end it. The
+runner's own client for vast.ai (`vastList.ts`) knows `GET` and two addresses: the list of the machines, and one
+machine.
+
+A test of the built program holds it to that.
 
 ### The limit
 
-- The user types **one limit for the whole workflow**. `Flow.create` checks it together with the numbers of every rental and
-  writes both to `approval.json` (`rent: { limit, rentals }`), and a copy to `<userData>/flow/approvals/<run id>.json`. Before
-  every start that may rent, the runner compares the two with each other and with `workflow.json`. One missing, or any
-  difference: nothing is rented. The run folder may come from elsewhere; the copy cannot. The request file of the step is
-  compared too, right before the start: it must be what `workflow.json` and the state give now, in everything but `mostCost`.
+- The user types **one limit for the whole workflow**. `Flow.create` checks it together with the numbers of every rental
+  and writes both to `approval.json` (`rent: { limit, rentals }`), and a copy to `<userData>/flow/approvals/<run
+  id>.json`.
+  - Before every start that may rent, the runner compares the two with each other and with `workflow.json`. One missing,
+    or any difference: nothing is rented. The run folder may come from elsewhere; the copy cannot.
+  - The request file of the step is compared too, right before the start: it must be what `workflow.json` and the state
+    give now, in everything but `mostCost`.
 - The limit must be at least the **sum** of the most that every machine of the workflow can cost (`worstOfAll`), so that captions
   are not paid for and the training then finds no money left. That is asked once, when the limit is typed. The comparison before a start
   asks for each machine alone, as before, so workflows that an older launcher approved stay approved.
@@ -230,13 +252,15 @@ machines, and one machine. A test of the built program holds it to that.
 - The most a machine can cost is **price x (hours + 30 minutes) + `mostTraffic`**. Before there is an offer the price is the
   highest that was approved; after that the numbers of the rental count, with the highest price that was ever told. vast.ai's
   price per hour has the disk in it. What a *stopped* machine costs for its disk is shown per day and is not part of the limit.
-- `mostCost` is the limit, less what was spent and what is committed, over **every** rental of the workflow, deleted ones too.
-  Nothing is kept back for a later step that rents: a caption step that rents a second machine, after a Resume or in place of one
-  that was too slow, may use money
-  the training was meant to have, and the training is then refused with `over-limit`. The limit itself is never passed.
-  (Keeping it back would refuse a plain stop and resume whenever the limit is exactly the sum that was asked for.)
-  It is worked out before every start of the command, also after a crash, and written into its request: the one number there that changes.
-  In `workflow.json` it is 0. What is not known never counts as 0: then nothing is rented.
+- `mostCost` is the limit, less what was spent and what is committed, over **every** rental of the workflow, deleted
+  ones too.
+  - Nothing is kept back for a later step that rents: a caption step that rents a second machine, after a Resume or in
+    place of one that was too slow, may use money the training was meant to have, and the training is then refused with
+    `over-limit`.
+  - The limit itself is never passed. (Keeping it back would refuse a plain stop and resume whenever the limit is
+    exactly the sum that was asked for.)
+  - It is worked out before every start of the command, also after a crash, and written into its request: the one number
+    there that changes. In `workflow.json` it is 0. What is not known never counts as 0: then nothing is rented.
 - What was counted as spent for a machine never becomes less (`last` in its note). When the clock was set back by more than 5
   minutes, or the times of a machine contradict each other, it counts with the most it can cost.
 - `spend.jsonl` that is **not there**, **empty** and **unreadable** are three things. One that is larger than 32 MiB or has a
@@ -278,11 +302,13 @@ stays open and the error says why. Machines of two apps are never in one `rental
 - A machine that is **held** goes only to the very next step, the test, which gets its start key in `use`. A pause waits until
   that test is done. The first check of the test has `"later"` there. A Stop or Close between the training and the test ends the
   machine while it still runs, so it can be deleted as approved.
-- It is held for the test only once the training is **done**. After a Stop a `train` with `hold` hands its machine over running (`held`, job
-  `ended`, exit 3), so that its files can be compared and it can be deleted. That one is held for nobody: the runner ends it with
-  one `rental-end` before the workflow rests. When the runner was cut off right after that 3, the next one ends it before a
-  Resume or anything else begins, or the launcher has it ended when it starts. The training itself keeps a held machine only
-  when a runner was cut off before it could save that the training is done: then its `result.json` is there, or no `STOP` is.
+- It is held for the test only once the training is **done**. After a Stop a `train` with `hold` hands its machine over
+  running (`held`, job `ended`, exit 3), so that its files can be compared and it can be deleted.
+  - That one is held for nobody: the runner ends it with one `rental-end` before the workflow rests.
+  - When the runner was cut off right after that 3, the next one ends it before a Resume or anything else begins, or the
+    launcher has it ended when it starts.
+  - The training itself keeps a held machine only when a runner was cut off before it could save that the training is
+    done: then its `result.json` is there, or no `STOP` is.
 - After a Stop a `train` or `lora-test` that was approved with `delete` proves its files and deletes the machine itself, before its 3.
   Then no `rental-end` is started. When it could only stop the machine, one is started, which names the missing files.
 - One `rental-end` gets at most 20 machines; more of them are ended one group after the other.
@@ -304,13 +330,20 @@ stays open and the error says why. Machines of two apps are never in one `rental
 
 `look` is taken away as soon as a command that may rent is started, so "nothing left" never stands beside a new machine.
 
-After the last end the runner asks vast.ai for its list and saves in `look` when it was, what is left of this workflow, and
-whether that is `sure`. It is sure only when the list was whole and each machine is in it or known to be gone, and when its
-status tells whether it bills: `exited`, `stopped`, `offline` and `inactive` that is not meant to run cost only the disk,
-`running` or on its way to it costs the full price, and anything else is unknown (`billing: null`). "No rentals of this workflow are left"
-is said only then. A machine that vanished without this workflow counts as deleted only when two whole lists at least 60
-seconds apart are without it, vast.ai answers 404 for it (or 200 with `instances` null or empty), and this very key saw it before
-(`<userData>/flow/vast-seen.json`, which holds a salted hash of the key). Without that it may be another account's key.
+After the last end the runner asks vast.ai for its list and saves in `look` when it was, what is left of this workflow,
+and whether that is `sure`.
+
+It is sure only when the list was whole and each machine is in it or known to be gone, and when its status tells whether
+it bills: `exited`, `stopped`, `offline` and `inactive` that is not meant to run cost only the disk, `running` or on its
+way to it costs the full price, and anything else is unknown (`billing: null`).
+
+"No rentals of this workflow are left" is said only then.
+
+A machine that vanished without this workflow counts as deleted only when two whole lists at least 60 seconds apart are
+without it, vast.ai answers 404 for it (or 200 with `instances` null or empty), and this very key saw it before
+(`<userData>/flow/vast-seen.json`, which holds a salted hash of the key).
+
+Without that it may be another account's key.
 
 The key is read as the launcher reads it, only by a runner with `--rent`. It is in no log, event or file of the run, and an
 error of vast.ai is never quoted.
@@ -320,11 +353,13 @@ error of vast.ai is never quoted.
 The Workflows window works nothing out itself: `money` of a run (`flowMoney.ts`) has every amount, and the most a new workflow can
 cost is `worstOfAll`, the sum over what may be rented. An amount is shown rounded **up** to a cent, so typing what is shown is always enough.
 
-- **Set up.** Captioning and the training each choose between this PC and vast.ai, with their own box of what may be rented. The test runs
-  where the training does: the training is `hold`, the test `{ use: 'step:train', then: 'delete' }`. The captions are `delete`, and
-  their card also has the model. Its list is `model` in the same answer of `options` that has the prompts, so the Captioner is asked once.
-  vast.ai is greyed out, with the reason, where `Facts.noRent` is set (not the installed launcher), when the command of that step's app has no
-  `rental-end`, and for captions when the Captioner lists no model.
+- **Set up.** Captioning and the training each choose between this PC and vast.ai, with their own box of what may be
+  rented. The test runs where the training does: the training is `hold`, the test `{ use: 'step:train', then: 'delete'
+  }`.
+  - The captions are `delete`, and their card also has the model.
+  - Its list is `model` in the same answer of `options` that has the prompts, so the Captioner is asked once. vast.ai is
+    greyed out, with the reason, where `Facts.noRent` is set (not the installed launcher), when the command of that
+    step's app has no `rental-end`, and for captions when the Captioner lists no model.
 - **Approve.** Each machine with its step, its numbers and what leaves this PC for it, then the most they can cost together. The field for the limit starts empty and lives only in that box: it is in no draft and never suggested. Approve and start
   works once `approveRent` takes the amount.
 - **Which step a machine is for:** with two steps that rent, the page goes by the step of the machine it speaks of, else by the next step that
@@ -347,19 +382,23 @@ cost is `worstOfAll`, the sum over what may be rented. An amount is shown rounde
 - **Questions** are sent back with their own values, once: a question stays locked until `handled` of the run changes. Delete anyway and
   It is not there ask first in a box that names the machine. A stopped machine is only ever started by the user: one of the training in the Trainer, one of the
   captions on vast.ai's own Instances page, since the Captioner has no page for it (`trainerMachine`).
-- **Lists.** `RunRow.machine` says what a run still has to do with a machine: `ending`, `left`, `unclear`, `unread`, `none-found` or
-  `closed-left`. All but the first and the last put it under "Waiting for you". `closed-left` is a quiet word on a run that was closed
-  anyway while vast.ai still listed a machine. A plain Close can end that way too, with a machine that was deleted and is still listed
-  as stopped: nobody was told of that one, so it is `left` for a day, then `closed-left` (nothing looks at vast.ai for a closed run any more).
+- **Lists.** `RunRow.machine` says what a run still has to do with a machine: `ending`, `left`, `unclear`, `unread`,
+  `none-found` or `closed-left`. All but the first and the last put it under "Waiting for you".
+  - `closed-left` is a quiet word on a run that was closed anyway while vast.ai still listed a machine.
+  - A plain Close can end that way too, with a machine that was deleted and is still listed as stopped: nobody was told
+    of that one, so it is `left` for a day, then `closed-left` (nothing looks at vast.ai for a closed run any more).
 - A run whose state is lost (`RunView.lost`) shows as failed, and only Stop and Close are offered.
 - `flow:open-rentals` shows the Rentals page in the launcher's own window. It takes no argument.
 
 ### When the PC was off
 
-A machine ends itself by its own timer. When the launcher starts it looks through all run folders, tells the user of each machine
-that is left, by name and price per day, and starts a runner with `--ends-only`. That one never rents. It carries out a stop or a
-close; what the user asks while it works is done after it. Any other request that was there before it began is dropped, with a
-line in the log of the run. While it works, a Resume must still be allowed as if no runner were there (`endsOnly` in what the pipe says).
+A machine ends itself by its own timer. When the launcher starts it looks through all run folders, tells the user of
+each machine that is left, by name and price per day, and starts a runner with `--ends-only`. That one never rents.
+
+It carries out a stop or a close; what the user asks while it works is done after it. Any other request that was there
+before it began is dropped, with a line in the log of the run.
+
+While it works, a Resume must still be allowed as if no runner were there (`endsOnly` in what the pipe says).
 
 What could not be ended is tried again every half hour until it is ended, and the user is told that ending it failed. When
 vast.ai could not be reached the next try comes after 2 minutes, then after twice as long each time. A workflow that was resumed
@@ -406,13 +445,16 @@ next one.
   user is told why.
 - A setup program run by hand stops the runner, since it is the same program. The run then shows as interrupted.
 - **Clean up, the restore and undo of settings, and Stop** (from launcher 1.53.0 on) leave alone an app that a running
-  workflow uses, and name the workflow. Clean up asks right before each folder it moves (the pip cache is no app's); the
-  restore and its undo ask for each app, whatever the owner said about closing it; Stop asks before it ends anything. An app
-  also counts as used while the Workflows window asks it for its saved choices (`options`), and while a program listed in
-  `unsure` of one of the last 20 runs is still there (the same process id, start time and file name; never the id alone; when
-  the programs cannot be listed, the app counts as used). The other way round, no workflow starts or goes on while Clean up,
-  a restore or a Stop of one of its apps is at work. A stop or close still can, when it goes to the runner already at work on
-  that workflow; one that would have to start a runner waits like anything else.
+  workflow uses, and name the workflow.
+  - Clean up asks right before each folder it moves (the pip cache is no app's); the restore and its undo ask for each
+    app, whatever the owner said about closing it; Stop asks before it ends anything.
+  - An app also counts as used while the Workflows window asks it for its saved choices (`options`), and while a program
+    listed in `unsure` of one of the last 20 runs is still there (the same process id, start time and file name; never
+    the id alone; when the programs cannot be listed, the app counts as used).
+  - The other way round, no workflow starts or goes on while Clean up, a restore or a Stop of one of its apps is at
+    work.
+  - A stop or close still can, when it goes to the runner already at work on that workflow; one that would have to start
+    a runner waits like anything else.
 - **Notices.** While the launcher runs (normally in the tray), a Windows notification says when a workflow waits for the user,
   is done or failed: once for each such change. A click opens the Workflows window. Nothing that was so before the launcher
   started is announced.
@@ -424,13 +466,22 @@ next one.
 
 ## Tests
 
-`tests/flow/`: a pretend job command (a small Node script) that succeeds, fails, hangs, crashes, prints rubbish, ignores `STOP`,
-leaves a child running, or starts a long job that outlives it. It watches its stdin as the contract says, else these tests would
-not test the runner's end. The engine is ended at every save and every start of a command,
-then started again, also while it checks a result: no finished item is made twice, no second long job starts, and the run ends the same. A command that crashes with an open job leaves that job running. The process and
-lock tests use real processes on Windows.
+`tests/flow/`: a pretend job command (a small Node script) that succeeds, fails, hangs, crashes, prints rubbish, ignores
+`STOP`, leaves a child running, or starts a long job that outlives it.
 
-For rented machines there is a pretend vast.ai (`tests/flow/vast.ts`) and a pretend app that rents there; no test can reach a
-network. The runner is ended at every save, start, request to vast.ai and pause, with its command ending or living on, and carried on by
-the next runner or by one with `--ends-only` first, also when that one cannot end a machine or reach vast.ai, or `state.json` is gone: no machine is forgotten, and there are never two at once.
+It watches its stdin as the contract says, else these tests would not test the runner's end.
+
+The engine is ended at every save and every start of a command, then started again, also while it checks a result: no
+finished item is made twice, no second long job starts, and the run ends the same.
+
+A command that crashes with an open job leaves that job running. The process and lock tests use real processes on
+Windows.
+
+For rented machines there is a pretend vast.ai (`tests/flow/vast.ts`) and a pretend app that rents there; no test can
+reach a network.
+
+The runner is ended at every save, start, request to vast.ai and pause, with its command ending or living on, and
+carried on by the next runner or by one with `--ends-only` first, also when that one cannot end a machine or reach
+vast.ai, or `state.json` is gone: no machine is forgotten, and there are never two at once.
+
 The same is done for a workflow that rents for its captions and again for its training (`vastTwice.test.ts`).

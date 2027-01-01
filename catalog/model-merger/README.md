@@ -78,9 +78,11 @@ folder, with text encoder and VAE).
   and has the same layers as A.
 - **Move into models** (own server) moves the file and its recipe into `models/diffusion_models/merged/` or
   `models/checkpoints/merged/`, so ComfyUI lists it. An existing file is never overwritten; the new one gets `-2`,
-  `-3`... instead. When the models folder is on another drive (for example `D:`), the file is first copied to a
-  hidden `.<name>.rulz-part` file there, checked, and only then given its name, so a stopped move never leaves a
-  half-written model that ComfyUI would list; the original is deleted only after that. A move may take up to an hour.
+  `-3`... instead.
+  - When the models folder is on another drive (for example `D:`), the file is first copied to a hidden
+    `.<name>.rulz-part` file there, checked, and only then given its name, so a stopped move never leaves a half-written
+    model that ComfyUI would list; the original is deleted only after that.
+  - A move may take up to an hour.
 - **Refresh models** on the Merge page reloads the server's model lists. They also reload by themselves after a merge,
   LoRA merge or quantize run puts a file into the models folder, and are retried a few times when loading fails.
 - **Cancel** removes only this merge from the queue or stops it while it runs, also on a server you share.

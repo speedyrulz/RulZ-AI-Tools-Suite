@@ -41,12 +41,15 @@ configs), the quantized layers, the estimate arithmetic, and a dry run of each s
 ## layer_memory.py
 
 Per config and base format: builds ONE layer of each kind from the real config (random weights, bf16, then int8 =
-`quant.py` W8A8 or 4-bit = nvfp4 storage dequantized on the fly, `nvfp4_matmul` off so it runs on both cards), LoRA
-rank 16 on every Linear of the layer (routed experts and router frozen; Linears whose smaller side is below 16 are
-skipped and listed), batch 1, bf16 activations, allocator capped at `--cap-gib` (15). A step is: forward under
-non-reentrant checkpoint with the checkpointed input offloaded to pinned RAM (`actoffload`), then recompute + backward.
-Peaks are read around each phase. The loss head is measured on its own (embedding + final norm + lm_head + chunked CE,
-and Liger's fused CE when it runs; Gemma's final logit soft-cap and Granite's logit scaling are applied).
+`quant.py` W8A8 or 4-bit = nvfp4 storage dequantized on the fly, `nvfp4_matmul` off so it runs on both cards), LoRA rank
+16 on every Linear of the layer (routed experts and router frozen; Linears whose smaller side is below 16 are skipped
+and listed), batch 1, bf16 activations, allocator capped at `--cap-gib` (15).
+
+A step is: forward under non-reentrant checkpoint with the checkpointed input offloaded to pinned RAM (`actoffload`),
+then recompute + backward. Peaks are read around each phase.
+
+The loss head is measured on its own (embedding + final norm + lm_head + chunked CE, and Liger's fused CE when it runs;
+Gemma's final logit soft-cap and Granite's logit scaling are applied).
 
 Configs (aliases, or any repo id / config.json path): `qwen3-8b`, `granite-4.1-8b`, `qwen3.6-27b`, `gemma-4-31b`,
 `qwen3.6-35b-a3b`, `gemma-4-26b-a4b` (repo ids `Qwen/Qwen3-8B`, `ibm-granite/granite-4.1-8b`, `Qwen/Qwen3.6-27B`,
