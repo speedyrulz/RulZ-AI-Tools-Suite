@@ -6,6 +6,7 @@ import { DEFAULT_LOAD_CONFIG } from '@shared/defaults'
 import type { BasaltLoad, LoadConfig, ModelEntry, ModelSampling } from '@shared/types'
 import { parseDoctor } from '../src/main/basalt/doctor'
 import { basaltCards, basaltFailure, buildBasaltArgs, loadForTasks, type BasaltArgsInput } from '../src/main/basalt/launch'
+import { BASALT_ADAPTER_ARCHS } from '../src/shared/basalt'
 import { buildServerArgs } from '../src/main/engine/args'
 
 /** The options of v0.11.0 this file can pass. `--adapter` is not among them. */
@@ -288,6 +289,19 @@ describe('the command line of a Basalt server', () => {
     const both = build(on, { launch, adapters: [{ name: 'Tone', path: join('loras', 'a.safetensors'), scale: 0.8 }] }).args
     expect(both.filter((a) => a === '--adapter')).toHaveLength(2)
     expect(both.flatMap((a, i) => (a === '--adapter' ? [both[i + 1]] : []))).toEqual([`${join('loras', 'a.safetensors')},scale=0.8`, `${map},mode=project,scale=1`])
+  })
+
+  it('decensor: the control vector is passed for every model Basalt applies one to, not only the first', () => {
+    const map = join('maps', 'refusals.gguf')
+    const launch = { flags: new Set([...V11, 'adapter']), gpus: GPUS, version: '0.12.0' }
+    const on = { decensor: 'file' as const, decensorFile: map, decensorStrength: 0.8 }
+    // Every architecture in BASALT_ADAPTER_ARCHS, so that dropping one silently cannot pass: a skipped decensor
+    // leaves a note, but a decensor that is never emitted at all leaves nothing behind to assert on.
+    for (const arch of BASALT_ADAPTER_ARCHS) {
+      const { args, notes } = build(on, { launch, model: model(arch) })
+      expect(valueOf(args, 'adapter'), arch).toBe(`${map},mode=project,scale=0.8`)
+      expect(notes.join(' '), arch).not.toContain('Decensor')
+    }
   })
 
   it('extra arguments go last; the ones the app sets are refused with a sentence', () => {
