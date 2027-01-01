@@ -131,7 +131,7 @@ export function ForgetAllDialog(props: { store: Store; s: State }): React.JSX.El
         </>
       }
     >
-      <p className="vu-p">This deletes the remembered people and things, every photo the app keeps, and what you set up for every video. The names of your boxes also go from the list of results. It cannot be undone.</p>
+      <p className="vu-p">This deletes the remembered people and things, every photo the app keeps, and what you set up for every video. The names of your boxes also go from the list of results, and the talk with the helper is cleared. It cannot be undone.</p>
       <p className="vu-p">Your own photos and videos, the results and your project files stay. Finished parts stay too, and they can show faces. You can remove them on the Engine page.</p>
       {rendering && <Status tone="warn">{NOT_NOW}</Status>}
     </Dialog>

@@ -17,6 +17,9 @@ export function isTextField(t: TargetLike | null): boolean {
 
 const ARROWS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'])
 
+/** What a key may still do while the keyboard is in the helper. Nothing there moves a box, plays the video or starts a render. */
+export const fromHelper = (c: Command): boolean => c.do === 'helper' || c.do === 'save' || c.do === 'undo' || c.do === 'redo'
+
 /** True when the key belongs to what has the focus. `byMouse`: the focus came from a click, so Space does not press the button
  *  again but plays, as people expect after they clicked somewhere. */
 export function belongsToTarget(t: TargetLike | null, key: string, byMouse: boolean): boolean {
@@ -41,7 +44,7 @@ export interface KeyLike {
 }
 
 export type Command =
-  | { do: 'open' | 'start' | 'undo' | 'redo' | 'play' | 'deselect' | 'removeBox' | 'addBox' | 'placeBox' | 'cut' | 'save' }
+  | { do: 'open' | 'start' | 'undo' | 'redo' | 'play' | 'deselect' | 'removeBox' | 'addBox' | 'placeBox' | 'cut' | 'save' | 'helper' }
   | { do: 'step'; frames: number }
   | { do: 'nudge'; dx: number; dy: number; far: boolean }
 
@@ -57,6 +60,7 @@ export function upscaleCommand(e: KeyLike, boxChosen: boolean, adding = false): 
     if (key === 'y') return { do: 'redo' }
     if (key === 'o') return { do: 'open' }
     if (key === 's' && !e.shiftKey) return { do: 'save' }
+    if (key === 'k' && !e.shiftKey) return { do: 'helper' }
     return null
   }
   const direction = DIRECTIONS[key]

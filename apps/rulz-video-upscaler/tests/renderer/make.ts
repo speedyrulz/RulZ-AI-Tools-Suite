@@ -1,5 +1,6 @@
 // Things the tests start from: a video, a project, the app's state and an Api that writes down what it was asked.
 import type { Command } from '@shared/commands'
+import type { HelperState } from '@shared/helper'
 import { NO_SKIN, NO_TAOMATE, type Answer, type Api, type AppState, type Box, type EngineState, type Job, type Known, type OpenSource, type Project, type Result, type SourceInfo } from '@shared/types'
 
 export const info = (more: Partial<SourceInfo> = {}): SourceInfo => ({
@@ -31,8 +32,13 @@ export const result = (more: Partial<Result> = {}): Result => ({
   files: [{ name: 'clip_fullhd.mp4', path: 'C:\\Videos\\clip_fullhd.mp4', url: 'upscaler://r1', exists: true }], before: { name: 'clip.mp4', url: 'upscaler://clip', exists: true }, spots: [], thumb: null, note: null, ...more
 })
 
+export const helper = (more: Partial<HelperState> = {}): HelperState => ({
+  setup: { server: 'ollama', url: 'http://127.0.0.1:11434/v1', model: 'qwen3:8b', sharesCard: true, agreed: null }, place: 'pc', hasKey: false, models: null, looking: false, busy: null, talk: [], card: null, problem: null, ...more
+})
+
 export const app = (more: Partial<AppState> = {}): AppState => ({
   seq: 1, version: '0.1.0', opening: null, source: source(), job: null, results: [], known: [], notice: null, engine: engine(),
+  helper: helper({ setup: { server: null, url: '', model: '', sharesCard: true, agreed: null }, place: null, problem: { text: 'Set up the helper first.', fix: 'setup' } }),
   settings: { theme: 'dark', outputDir: 'C:\\Videos', engineDir: 'C:\\Engine', engineSource: 'app', ownWangp: null, extraModels: null, gpu: null, keepLoaded: 5, licences: { ltx: '2026-11-11', wangp: '2.0' }, h3Licence: null }, ...more
 })
 

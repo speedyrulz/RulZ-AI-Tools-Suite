@@ -3,13 +3,13 @@ import { existsSync, mkdirSync, promises as fs, readdirSync, readFileSync, renam
 import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { OpenSource, Photo, Project } from '@shared/types'
-import { clip, put, startApp, until, type TestApp } from './helpers'
+import { clip, put, release, startApp, type TestApp, until } from './helpers'
 
 afterEach(() => vi.restoreAllMocks())
 
 const PNG = Buffer.from('89504e470d0a1a0a0000000049454e44ae426082', 'hex')
 const source = (a: TestApp): OpenSource => a.state().source!
-const settled = (a: TestApp): Promise<unknown> => until(() => !source(a).looking && source(a).preview !== 'making')
+const settled = (a: TestApp): Promise<unknown> => (release(a), until(() => !source(a).looking && source(a).preview !== 'making'))
 const asked = (a: TestApp): unknown[] => a.used.filter(([what]) => what === 'confirm').map(([, text]) => text)
 const box = { id: 'b1', name: 'Face', text: '', photo: null as Photo | null, size: 0.2, trust: 1, moves: true, keys: { '0': [640, 360], '100': [320, 180] } }
 const saved = (a: TestApp): Record<string, any>[] => JSON.parse(readFileSync(join(a.root, 'data', 'projects.json'), 'utf8')).projects
@@ -82,10 +82,11 @@ describe('saving a project as a file', () => {
   })
 
   it('waits for the cuts', async () => {
-    const a = await startApp({ how: { slow: 80 } })
+    const a = await startApp({ how: { hold: true } })
     await a.call('openDropped', clip(a.root))
     expect((await a.call('saveProjectFile')).message).toMatch(/cuts are still being looked for/)
     expect(a.used.some(([what]) => what === 'saveFile')).toBe(false)
+    await settled(a)
   })
 })
 
@@ -314,7 +315,7 @@ describe('opening a project file', () => {
   it('looks for the cuts again when there are thousands that the video has no room for, which could freeze the window', async () => {
     const a = await startApp()
     await savedFile(a)
-    const b = await elsewhere(a, { known: false, slow: 60 })
+    const b = await elsewhere(a, { known: false, hold: true })
     const there = join(b.root, 'clips', 'Anna.rulzupscale')
     const v = JSON.parse(readFileSync(there, 'utf8'))
     v.project.clock = { frames: 1_700_000, fps: 1000, start: 0, counted: true }
@@ -330,7 +331,7 @@ describe('opening a project file', () => {
   it('believes the project when the file itself names a wrong length, as recordings of a browser do', async () => {
     const a = await startApp()
     await savedFile(a)
-    const b = await elsewhere(a, { known: false, slow: 60 })
+    const b = await elsewhere(a, { known: false, hold: true })
     const there = join(b.root, 'clips', 'Anna.rulzupscale')
     const v = JSON.parse(readFileSync(there, 'utf8'))
     Object.assign(v.project, { clock: { frames: 480, fps: 24, start: 0, counted: true }, cuts: [0, 300] })
@@ -355,7 +356,7 @@ describe('opening a project file', () => {
     await a.call('saveProject', { ...source(a).project, boxes: [{ ...box, keys }] })
     a.answers.save = (start) => start
     await a.call('saveProjectFile')
-    const b = await elsewhere(a, { known: false, slow: 60, told: { fps: 20, frames: 200 }, counted: 240, clock: { fps: 24 } })
+    const b = await elsewhere(a, { known: false, hold: true, told: { fps: 20, frames: 200 }, counted: 240, clock: { fps: 24 } })
     await b.call('openDropped', join(b.root, 'clips', 'clip.rulzupscale'))
     expect(source(b)).toMatchObject({ looking: true, info: { fps: 24, frames: 240, counted: false } })
     await settled(b)

@@ -16,6 +16,22 @@ describe('undo and redo', () => {
     expect(h.redo(at(1))).toEqual(at(2))
     expect(h.canRedo).toBe(false)
   })
+  it('gives every step a number that it keeps, and the next one the next number', () => {
+    const h = new History()
+    expect(h.newest).toBeNull()
+    h.push(at(0), null, 0)
+    const first = h.newest!
+    h.push(at(1), 'command-1', 1)
+    h.push(at(2), 'command-1', 2)
+    expect(h.newest).toBe(first + 1)
+    h.undo(at(3))
+    expect(h.newest).toBe(first)
+    h.redo(at(1))
+    expect(h.newest).toBe(first + 1)
+    h.undo(at(3))
+    h.push(at(1), null, 3)
+    expect(h.newest).toBe(first + 2)
+  })
   it('forgets what was undone after a new change', () => {
     const h = new History()
     h.push(at(0), null, 0)

@@ -64,6 +64,11 @@ export interface State {
   dropping: boolean
   /** How following a face ended, for the box it was. */
   followNote: { box: string; text: string } | null
+  /** The helper is open beside the picture. */
+  helperOpen: boolean
+  /** How many steps of Undo lie above the last change that came from outside: 0 is the next Undo, below 0 it was taken back. null: nobody
+   *  knows any more, because something was changed by hand since. */
+  outside: number | null
 }
 
 const BROKEN = 'That did not work. Try it again, or close the app and open it again.'
@@ -88,7 +93,7 @@ export class Store {
   constructor(readonly api: Api, first: AppState, private readonly now: () => number = Date.now) {
     this.state = {
       app: first, page: 'upscale', project: null, canUndo: false, canRedo: false, boxId: null, adding: false, skinLook: false, thumbs: {}, dialog: null,
-      toasts: [], resultId: null, closedJob: null, stopAsked: null, starting: false, savingFile: false, dropping: false, followNote: null
+      toasts: [], resultId: null, closedJob: null, stopAsked: null, starting: false, savingFile: false, dropping: false, followNote: null, helperOpen: false, outside: null
     }
     this.saver = new Saver((project) => api.saveProject(project), (message) => this.error(message))
     this.openSource(first)
@@ -152,6 +157,7 @@ export class Store {
       else this.set({ app })
     }
     this.watchJob(old, app)
+    this.watchHelper(old, app)
     if (app.notice && app.notice.id !== old.notice?.id) this.toast(app.notice.tone, app.notice.text)
   }
 
@@ -167,7 +173,7 @@ export class Store {
     const before = source?.opened?.before
     if (source && before) this.keep(retime(before, before.clock, source.info), source.project)
     if (source) this.player.open(source.info.frames, source.info.fps, source.info.start)
-    this.set({ app, project: source?.project ?? null, canUndo: this.history.canUndo, canRedo: false, boxId: null, adding: false, skinLook: false, thumbs: {}, followNote: null, page: source ? 'upscale' : this.state.page })
+    this.set({ app, project: source?.project ?? null, canUndo: this.history.canUndo, canRedo: false, boxId: null, adding: false, skinLook: false, thumbs: {}, followNote: null, outside: null, page: source ? 'upscale' : this.state.page })
     this.wantThumbs()
   }
 
@@ -189,7 +195,7 @@ export class Store {
     if (mine) this.keep(moves ? retime(mine, old, info) : mine, theirs)
     this.saver.drop()
     this.asked = new Set()
-    this.set({ app, project: theirs, boxId: null, adding: false, skinLook: false, thumbs: {}, followNote: null, page: 'upscale', canUndo: this.history.canUndo, canRedo: this.history.canRedo })
+    this.set({ app, project: theirs, boxId: null, adding: false, skinLook: false, thumbs: {}, followNote: null, outside: null, page: 'upscale', canUndo: this.history.canUndo, canRedo: this.history.canRedo })
     // An older copy may still be on its way to main.
     this.saver.change(theirs)
     this.wantThumbs()
@@ -213,7 +219,7 @@ export class Store {
     // Looking for the cuts again forgets the corrections, so it can be taken back like any other change.
     if (mine?.cuts && !same) this.history.push(snapshotOf(mine), null, this.now())
     const boxId = boxOf(project, this.state.boxId)?.id ?? null
-    this.set({ app, project, boxId, thumbs, canUndo: this.history.canUndo, canRedo: this.history.canRedo })
+    this.set({ app, project, boxId, thumbs, canUndo: this.history.canUndo, canRedo: this.history.canRedo, ...(mine?.cuts && !same ? { outside: null } : {}) })
     if (project !== theirs) this.saver.change(project)
     this.wantThumbs()
   }
@@ -226,6 +232,12 @@ export class Store {
       if (job.state === 'done') this.info(`${job.sourceName} is finished. You find it on the Results page.`)
       if (job.state === 'error') this.error(`${job.sourceName} did not finish. ${job.error ?? 'The log on the Engine page says more.'}`)
     }
+  }
+
+  /** A question of the helper waits for a click. Who does not see it hears of it. */
+  private watchHelper(old: AppState, app: AppState): void {
+    const { card } = app.helper
+    if (card && card.id !== old.helper.card?.id && (!this.state.helperOpen || this.state.page !== 'upscale')) this.info('The helper has a question before it goes on. Open it on the Upscale page to answer.')
   }
 
   // ---------- messages ----------
@@ -397,7 +409,7 @@ export class Store {
     if (!old || project === old) return
     const choices = changedChoices(old, project)
     this.history.push({ ...snapshotOf(old), ...(choices && { choices }) }, tag, this.now())
-    this.put(project, more)
+    this.put(project, { outside: null, ...more })
   }
 
   /** What to do, size, speed and how it is saved. */
@@ -431,11 +443,18 @@ export class Store {
   }
 
   undo(): void {
+    this.back(-1)
     if (this.state.project) this.restore(this.history.undo(snapshotOf(this.state.project), this.state.project))
   }
 
   redo(): void {
+    this.back(1)
     if (this.state.project) this.restore(this.history.redo(snapshotOf(this.state.project), this.state.project))
+  }
+
+  private back(by: 1 | -1): void {
+    const { outside } = this.state
+    if (outside !== null && (by === 1 ? this.history.canRedo : this.history.canUndo)) this.set({ outside: outside + by })
   }
 
   private editShots(edit: Edit): void {
@@ -582,7 +601,7 @@ export class Store {
   /** There while a face is being followed, another one each time. Main tells it too, but with a little delay. */
   private tracking: object | null = null
 
-  private async track(id: string, frame: number, tag: string | null): Promise<Tracked> {
+  private async track(id: string, frame: number, tag: string | null, more: Partial<State> = {}): Promise<Tracked> {
     const no = (message: string, tone: Toast['tone'] | null = null): Tracked => ({ ok: false, message, tone })
     const gone = 'The box is not there any more.'
     const find = (): { box: Box; shot: Shot; is: string } | null => {
@@ -603,7 +622,7 @@ export class Store {
     if (!a.value) return no('Following the face was cancelled, so the box was left as it is.')
     if (!project || !this.file) return no(gone)
     if (find()?.is !== old.is) return no('The box was changed meanwhile, so it was left as it is.', 'info')
-    this.edit(followed(project, this.file, id, a.value), tag)
+    this.edit(followed(project, this.file, id, a.value), tag, more)
     const text = followText(a.value, box.size)
     this.set({ followNote: { box: id, text } })
     return { ok: true, value: text }
@@ -730,6 +749,10 @@ export class Store {
   async forgetEverything(): Promise<void> {
     await this.before()
     const a = await this.run(this.api.forgetEverything())
+    // Main forgets the talk. What was not sent yet, and a sentence with names of boxes, are only here.
+    this.draft = ''
+    this.drafts++
+    this.outsideSaid = null
     if (this.state.dialog?.kind === 'forget-all') this.set({ dialog: a.ok ? null : { kind: 'settings' } })
     if (a.ok) this.info('The remembered people and things, the photos and the setups of your videos were removed.')
   }
@@ -815,6 +838,30 @@ export class Store {
     if (a.ok && this.state.project?.mode === 'taomate') await this.start(true)
   }
 
+  // ---------- the helper ----------
+
+  /** What is being written to the helper. It stays when the panel or the page is closed. */
+  draft = ''
+  /** Goes up when the words in the field of an open panel have to go too. */
+  drafts = 0
+  /** The panel was opened by hand, so the keyboard goes there. It does not when it only comes back with its page. */
+  helperAsked = false
+  /** The sentence about the last change from outside. The command line can come after the helper, and then the newest change in the talk is
+   *  not the one that Undo takes back. */
+  outsideSaid: string | null = null
+
+  showHelper(open: boolean): void {
+    this.helperAsked = open
+    this.set({ helperOpen: open })
+  }
+
+  /** Asks main for something of the helper. Gives the sentence when it did not work, to be shown in the panel. */
+  async askHelper(call: (api: Api) => Promise<Answer>): Promise<string | null> {
+    const a = await this.answerOf(call(this.api))
+    await this.freshen()
+    return a.ok ? null : a.message
+  }
+
   // ---------- commands from outside ----------
 
   /** The mouse holds a box. What comes from outside waits until it lets go, so that the two do not pull at the same thing. */
@@ -847,13 +894,15 @@ export class Store {
       const { app } = this.scene()
       if (command.only?.open !== undefined && command.only.open !== app.source?.turn) throw new Refused('Another file or project was opened meanwhile, so nothing was changed.')
       const { projects } = this
+      const was = this.state.project
       const said = await this.carryOut(command)
+      if (this.state.project !== was && command.cmd !== 'undo' && command.cmd !== 'redo') this.outsideSaid = said
       const saved = await this.handOver()
       if (!saved.ok) return saved
       await this.freshen()
       const scene = this.scene()
       if (this.projects !== projects) throw new Refused('Another file or project was opened meanwhile.')
-      return { ok: true, value: { ...(said !== null && { said }), ...viewOf(scene, this.history.canUndo, this.history.canRedo) } }
+      return { ok: true, value: { ...(said !== null && { said }), ...viewOf(scene, this.history.canUndo, this.history.canRedo, this.history.newest) } }
     } catch (e) {
       return { ok: false, message: e instanceof Refused ? e.message : BROKEN }
     }
@@ -883,20 +932,20 @@ export class Store {
       const { box, frame } = followFrom(scene, args)
       if (this.tracking) throw new Refused('Another face is being followed. Wait until that is done.')
       this.reveal(box.id, frame)
-      const a = await this.track(box.id, frame, null)
+      const a = await this.track(box.id, frame, null, { outside: 0 })
       if (!a.ok) throw new Refused(a.message)
       return a.value
     }
     const step = STEPS[cmd]?.(scene, args)
     if (!step) throw new Refused(`The window cannot do ${cmd}.`)
     const tag = `command-${++this.steps}`
-    this.edit(step.project, tag, this.fitting(step.project))
+    this.edit(step.project, tag, { ...this.fitting(step.project), outside: 0 })
     this.wantThumbs()
     this.reveal(step.box, step.frame)
     if (cmd !== 'add-box' || !args.follow || !step.box || step.frame === undefined) return step.said
     // The box is made by now and stays, whatever becomes of the face.
     const problem = followProblem(scene) ?? (this.tracking ? 'Another face is being followed.' : null)
-    const a = problem ? { ok: false as const, message: problem } : await this.track(step.box, step.frame, tag)
+    const a = problem ? { ok: false as const, message: problem } : await this.track(step.box, step.frame, tag, { outside: 0 })
     return `${step.said} ${a.ok ? a.value : `It does not follow a face: ${a.message}`}`
   }
 

@@ -6,8 +6,9 @@ import { withoutPhoto } from '@shared/photos'
 import type { Store } from '../store'
 import type { Command } from '@shared/commands'
 import { clip, DEMO, picture, portrait } from './demo'
+import { HELPER_SCENES, helperAt, makeHelper, type HelperScene } from './helper'
 
-export const SCENES = ['empty', 'no-engine', 'broken', 'installing', 'engine', 'own', 'open', 'looking', 'boxes', 'hdr', 'taomate', 'skin', 'skin-look', 'skin-none', 'known', 'remember', 'follow', 'follow-lost', 'running', 'downloading', 'stopping', 'done', 'error', 'results', 'results-empty', 'compare', 'compare-picture', 'picture', 'project'] as const
+export const SCENES = ['empty', 'no-engine', 'broken', 'installing', 'engine', 'own', 'open', 'looking', 'boxes', 'hdr', 'taomate', 'skin', 'skin-look', 'skin-none', 'known', 'remember', 'follow', 'follow-lost', 'running', 'downloading', 'stopping', 'done', 'error', 'results', 'results-empty', 'compare', 'compare-picture', 'picture', 'project', ...HELPER_SCENES] as const
 type Scene = (typeof SCENES)[number]
 
 const GB = 1e9
@@ -35,7 +36,7 @@ export async function makeFakeApi(): Promise<Api> {
   document.documentElement.dataset.theme = theme
   const isPicture = scene === 'picture' || scene === 'compare-picture'
   // Drawing the demo clips takes some seconds, so a scene makes only those it shows. Without a second one the first stands in.
-  const withFile = ['open', 'boxes', 'running', 'downloading', 'stopping', 'done', 'error', 'looking', 'hdr', 'taomate', 'skin', 'skin-look', 'skin-none', 'known', 'remember', 'follow', 'follow-lost', 'project'].includes(scene)
+  const withFile = ['open', 'boxes', 'running', 'downloading', 'stopping', 'done', 'error', 'looking', 'hdr', 'taomate', 'skin', 'skin-look', 'skin-none', 'known', 'remember', 'follow', 'follow-lost', 'project', 'helper', 'helper-setup', 'helper-online', 'helper-key', 'helper-talk', 'helper-card', 'helper-running'].includes(scene)
   const compares = ['results', 'compare', 'boxes', 'done'].includes(scene)
   let before = isPicture ? picture(80, 640, true) : withFile || compares ? await clip(640, true) : ''
   const after = isPicture ? picture(80, 1920, false) : compares ? await clip(1280, false) : before
@@ -98,13 +99,14 @@ export async function makeFakeApi(): Promise<Api> {
           : scene === 'project' ? { ...open(video, { boxes: [boat, sign] }), opened: { revision: 1, before: project(video, { boxes: [sign] }) } }
           : withFile ? open(video, scene === 'open' ? {} : { boxes: [scene === 'follow' ? { ...boat, moves: true, keys: lively } : boat, sign], skipped: [108], mode: scene === 'hdr' || scene === 'taomate' || scene === 'skin' ? scene : 'upscale', skin: { ...NO_SKIN, on: scene.startsWith('skin') }, taomate: scene === 'taomate' ? { photos: [{ id: 't1', photo: { id: 'p1', name: 'sign-close-up.jpg', url: picture(80, 320, false) }, text: 'the shop sign', shot: 60 }], text: '', repaint: 0.65 } : NO_TAOMATE }) : null,
     job:
-      scene === 'running' ? job()
+      scene === 'running' || scene === 'helper-running' ? job()
         : scene === 'downloading' ? job({ state: 'running', stage: 'Getting the models', detail: 'Only this one time', progress: 0.03, left: null, part: null, shot: null, download: { name: 'ltx-2.5-22b-distilled-int8.safetensors', done: 7.92 * GB, total: 19.48 * GB, speed: 46e6 } })
           : scene === 'stopping' ? job({ state: 'stopping' })
             : scene === 'done' ? job({ state: 'done', progress: 1, elapsed: 413, resultId: 'r1', note: 'Shot 3 was left as it is.' })
               : scene === 'error' ? job({ state: 'error', error: 'Your graphics card ran out of memory in shot 1. Choose Full HD, or cut the shot in two with Cut here.' }) : null,
     results: after ? results : [],
-    known
+    known,
+    helper: helperAt(scene)
   }
 
   const listeners = new Set<(s: AppState) => void>()
@@ -141,13 +143,13 @@ export async function makeFakeApi(): Promise<Api> {
   let perform: ((ask: { id: number; command: Command }) => void) | null = null
   let asks = 0
   const waiting = new Map<number, (answer: Answer<unknown>) => void>()
-  Object.assign(window, {
-    command: (cmd: Command['cmd'], args: Command['args'] = {}) => new Promise((resolve) => {
-      if (!perform) return resolve({ ok: false, message: 'The window does not listen yet.' })
-      waiting.set(++asks, resolve)
-      perform({ id: asks, command: { cmd, args } })
-    })
+  const command = (cmd: Command['cmd'], args: Command['args'] = {}): Promise<Answer<unknown>> => new Promise((resolve) => {
+    if (!perform) return resolve({ ok: false, message: 'The window does not listen yet.' })
+    waiting.set(++asks, resolve)
+    perform({ id: asks, command: { cmd, args } })
   })
+  Object.assign(window, { command })
+  const helper = makeHelper({ now: () => state.helper, push: (patch) => push({ helper: { ...state.helper, ...patch } }), command, render: runJob })
 
   const api: Api = {
     state: () => Promise.resolve(state),
@@ -270,6 +272,7 @@ export async function makeFakeApi(): Promise<Api> {
       waiting.delete(id)
       return ok()
     },
+    ...helper,
     openLink: ok,
     openFolder: ok
   }
@@ -279,6 +282,7 @@ export async function makeFakeApi(): Promise<Api> {
 /** Puts the window where the scene is about. */
 export function showScene(store: Store): void {
   if (scene === 'skin-look' || scene === 'skin-none') store.lookAtSkin(true)
+  if (HELPER_SCENES.includes(scene as HelperScene)) store.showHelper(true)
   if (scene === 'known') store.openDialog({ kind: 'settings' })
   if (scene === 'remember') {
     store.chooseBox('b1')

@@ -201,6 +201,9 @@ export async function startApp(o: TestAppOptions = {}): Promise<TestApp> {
   }
 }
 
+/** Lets an engine that was started with `hold` answer. */
+export const release = (a: TestApp): unknown => put(join(a.root, 'engine', 'work', 'go'))
+
 /** A video that the fake engine takes for 240 frames with cuts at 0 and 120. The same name gives the same, unchanged file. */
 export function clip(root: string, name = 'clip.mp4'): string {
   const path = join(root, 'clips', name)

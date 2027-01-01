@@ -3,7 +3,7 @@
 import { promises as fs } from 'node:fs'
 import { basename } from 'node:path'
 import { cleanCuts, HDR_LONGEST } from '@shared/geometry'
-import { H3_LICENCE, LICENCES, type Download, type Job, type JobState, type OpenSource, type Project, type SourceInfo } from '@shared/types'
+import { H3_LICENCE, LICENCES, type Download, type Job, type JobState, type Mode, type OpenSource, type Project, type SourceInfo } from '@shared/types'
 import type { EngineControl } from './engine/control'
 import { explainExit } from './engine/failure'
 import type { EngineExit, EngineHost } from './engine/host'
@@ -33,6 +33,8 @@ export interface JobsDeps {
   photos: Photos
   results: Results
   awake: (reason: string, on: boolean) => void
+  /** Has others give back the graphics card before a render with this mode. Never throws. */
+  makeRoom?: (mode: Mode, signal: AbortSignal) => Promise<void>
   /** The render ended by itself, well or not. */
   ended?: (job: Job) => void
   stopMs?: number
@@ -83,6 +85,8 @@ interface Work {
   copy: string | null
   /** The person asked to stop. */
   stopping: boolean
+  /** Comes with `stopping`. */
+  stop: AbortController
   /** The files are made; only the entry in the list is missing. */
   made: boolean
   over: Promise<void>
@@ -139,7 +143,7 @@ export class Jobs {
     const { info, project } = this.check()
     let finish: () => void = () => undefined
     const over = new Promise<void>((done) => (finish = done))
-    const work: Work = { id: null, info, project, copy: this.d.sources.playableCopy, stopping: false, made: false, over, finish }
+    const work: Work = { id: null, info, project, copy: this.d.sources.playableCopy, stopping: false, stop: new AbortController(), made: false, over, finish }
     // Set before anything is waited for, so that a second press of Start never starts a second render.
     this.work = work
     this.count++
@@ -169,7 +173,12 @@ export class Jobs {
     try {
       const output = into ?? this.d.settings.get().outputDir
       await this.checkFiles(info, output)
+      await this.d.makeRoom?.(project.mode, work.stop.signal)
+      // The engine can end meanwhile, and that was the end of this render too.
+      if (this.work !== work) return
+      if (work.stopping) return this.close({ state: 'stopped' })
       await this.d.engine.start(true)
+      if (this.work !== work) return
       if (work.stopping) return this.close({ state: 'stopped' })
       const command = startCommand(info, project, output, (id) => this.d.photos.path(id))
       // The answer comes once the engine has checked the job; WanGP is loaded after it.
@@ -308,11 +317,13 @@ export class Jobs {
     if (!work) return
     if (force) {
       work.stopping = true
+      work.stop.abort()
       await this.d.host.kill()
       return
     }
     if (work.stopping) return
     work.stopping = true
+    work.stop.abort()
     this.set({ state: 'stopping' })
     if (work.id !== null) await this.askToStop(work)
   }

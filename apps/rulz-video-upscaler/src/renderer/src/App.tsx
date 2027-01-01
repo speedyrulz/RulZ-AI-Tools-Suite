@@ -3,8 +3,9 @@ import { useEffect, useSyncExternalStore } from 'react'
 import { Upload } from 'lucide-react'
 import { Dialogs } from './dialogs/Dialogs'
 import { EnginePage } from './engine/EnginePage'
+import { helperKey } from './helper/focus'
 import { useTheme } from './hooks'
-import { belongsToTarget, isTextField, upscaleCommand } from './keys'
+import { belongsToTarget, fromHelper, isTextField, upscaleCommand } from './keys'
 import { Rail } from './Rail'
 import { ResultsPage } from './results/ResultsPage'
 import type { Store } from './store'
@@ -38,9 +39,16 @@ function useKeys(store: Store): void {
       const target = e.target as HTMLElement | null
       const command = upscaleCommand(e, store.boxOnStage() !== null && !target?.matches?.('[data-frames]'), s.adding)
       if (!command) return
+      if (command.do === 'helper') {
+        e.preventDefault()
+        return helperKey(store)
+      }
+      if (target?.closest?.('.vu-helper') && !fromHelper(command)) return
       // Ctrl+Enter starts and Ctrl+S saves from anywhere, also out of a text box. Every other key belongs to the text while someone types.
+      // So do Ctrl+Z and Ctrl+Y in the field of the helper after a message was sent: there is no word to take back in it, but what the helper did.
+      const isBack = (command.do === 'undo' || command.do === 'redo') && target?.hasAttribute?.('data-untouched') === true
       const byMouse = document.documentElement.dataset.focusBy === 'mouse'
-      if (command.do !== 'start' && command.do !== 'save' && belongsToTarget(target, e.key, byMouse)) {
+      if (command.do !== 'start' && command.do !== 'save' && !isBack && belongsToTarget(target, e.key, byMouse)) {
         // Enter makes the box, unless someone went to a button with Tab.
         if (command.do !== 'placeBox' || isTextField(target) || !byMouse) return
       }
