@@ -18,6 +18,8 @@ press Start, then compare before and after. Nothing is uploaded: the work is don
 
 ## Recent versions
 
+- **0.5.0**: adds a command line, `rulz-upscale`, which renders a whole folder of videos in a row, sets everything up that the window can, and lets an AI
+  agent such as Claude Code use the app (`RulZ-Video-Upscaler-Setup-0.5.0.exe`).
 - **0.4.0**: a box can follow a face by itself. People and things can be remembered with their words and photo and used again in other videos.
   Projects can be saved as a file and opened again (`RulZ-Video-Upscaler-Setup-0.4.0.exe`).
 - **0.3.0**: adds Real skin, which lays the pores and fine skin of real, scanned people on the faces of a video or a picture. It works by
@@ -195,6 +197,30 @@ A box is cut out of the picture, enlarged, refined on its own and laid back with
 - Recordings that are made of several parts, as from a TV or a camcorder, are read as one.
 - A sound track that cannot be read is left out, and the app says so. The second track of new iPhones (Spatial Audio) is one.
   Sound with very many channels gets fewer, which the app says too.
+
+</details>
+
+<details>
+<summary>From the command line: whole folders, scripts and AI agents</summary>
+
+`rulz-upscale.cmd`, in the folder the app was installed to, lets you type what the app should do. It works in the same app, so you see everything in its
+window, and it starts the app when it is not running. Do your first render in the window, because the licenses are accepted there. Then open the **Command
+Prompt**:
+
+```
+cd /d "%LOCALAPPDATA%\Programs\RulZ Video Upscaler"
+rulz-upscale render "D:\Clips\*.mp4" --size fullhd
+rulz-upscale status
+rulz-upscale --help
+```
+
+- The first line goes to the app's usual folder. The second renders every video in a folder, one after the other, and waits. Type the third in a
+  second Command Prompt, in the same folder, to see how far it is. The last one lists all commands, also those for boxes, faces and shots. With `--json` other programs
+  can read the answers.
+- It accepts no license for you, downloads models only with `--download`, deletes nothing and uploads nothing.
+- **An AI agent** that can run programs on your PC, such as Claude Code, can use it too: tell it to run `rulz-upscale.cmd guide` in that folder and read it
+  first. Have it ask you before it starts a render, because that can keep your graphics card busy for a long time. Most agents send what they read, such as file names,
+  to the company that runs them.
 
 </details>
 

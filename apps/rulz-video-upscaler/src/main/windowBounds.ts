@@ -20,6 +20,16 @@ export const DEFAULT_BOUNDS: Bounds = { width: 1440, height: 900, maximized: fal
 
 const isNumber = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
 
+/** Shows a new window. One that starts on the taskbar becomes as large as it was when the person brings it up; otherwise closing it would
+ *  save that it is not maximized any more. */
+export function showFirst(w: { show(): void; minimize(): void; maximize(): void; once(event: 'restore', run: () => void): unknown }, maximized: boolean, minimized: boolean): void {
+  if (minimized) {
+    if (maximized) w.once('restore', () => w.maximize())
+    w.minimize()
+  } else if (maximized) w.maximize()
+  else w.show()
+}
+
 /** What was saved, checked: a window that would be on no screen opens in the middle instead. */
 export function restoreBounds(saved: unknown, screens: readonly Rect[]): Bounds {
   if (!saved || typeof saved !== 'object') return { ...DEFAULT_BOUNDS }

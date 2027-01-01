@@ -3,7 +3,7 @@
 import { promises as fs } from 'node:fs'
 import { basename } from 'node:path'
 import { cleanCuts, HDR_LONGEST } from '@shared/geometry'
-import { H3_LICENCE, type Download, type Job, type JobState, type Project, type SourceInfo } from '@shared/types'
+import { H3_LICENCE, LICENCES, type Download, type Job, type JobState, type OpenSource, type Project, type SourceInfo } from '@shared/types'
 import type { EngineControl } from './engine/control'
 import { explainExit } from './engine/failure'
 import type { EngineExit, EngineHost } from './engine/host'
@@ -111,15 +111,16 @@ export class Jobs {
     if (this.job) this.d.store.update({ job: { ...this.job, ...change } })
   }
 
-  /** Throws a sentence when the render cannot start. Ends when the engine took it. */
-  async start(): Promise<void> {
-    if (this.work) throw new UserError('A render is running already. Wait until it is finished, or stop it.')
-    const { info, project, looking } = this.d.sources.mustBeOpen()
+  /** Throws a sentence when the open project cannot be rendered now. The files and the drives are looked at by `start`. */
+  check(): OpenSource {
+    if (this.work) throw new UserError('A render is running already. Wait until it is finished, or stop it.', 'app')
+    const source = this.d.sources.mustBeOpen()
+    const { info, project, looking } = source
     this.d.engine.mustBeReady()
     const { licences, h3Licence } = this.d.settings.get()
     if (project.mode === 'taomate') {
-      if (h3Licence?.version !== H3_LICENCE) throw new UserError('TaoMate draws with MiniMax H3. Read its license and say which case is yours first: press Start with TaoMate chosen.')
-    } else if (project.mode !== 'skin' && !licences.ltx) throw new UserError('The first render downloads the LTX models, about 43 GB. Read and agree to their license on the Engine page, then press Start again.')
+      if (h3Licence?.version !== H3_LICENCE) throw new UserError('TaoMate draws with MiniMax H3. Read its license and say which case is yours first: press Start with TaoMate chosen.', 'mode')
+    } else if (project.mode !== 'skin' && licences.ltx !== LICENCES.ltx) throw new UserError('The first render downloads the LTX models, about 43 GB. Read and agree to their license on the Engine page, then press Start again.', 'mode')
     if (looking) throw new UserError('The app is still looking for the cuts in this video. Start again when they are found.')
     const cuts = cleanCuts(project.cuts ?? [0], info.frames)
     if (project.mode === 'objects' && project.boxes.length === 0) throw new UserError('Refine objects needs at least one box. Draw a box around what should become sharper, then start again.')
@@ -130,7 +131,12 @@ export class Jobs {
     if (project.mode === 'taomate' && info.hdr) throw new UserError('TaoMate works on normal videos, and this one is HDR. Choose Upscale.')
     if (project.mode === 'skin' && info.hdr) throw new UserError('Real skin works on normal videos, and this one is HDR. Choose Upscale and switch Real skin on there.')
     if (project.mode !== 'hdr' && cuts.every((c) => project.skipped.includes(c))) throw new UserError('Every shot is left out, so there is nothing to render. Switch at least one shot on.')
+    return source
+  }
 
+  /** Throws a sentence when the render cannot start. Ends when the engine took it. `into`: a folder for this result only. */
+  async start(into?: string): Promise<void> {
+    const { info, project } = this.check()
     let finish: () => void = () => undefined
     const over = new Promise<void>((done) => (finish = done))
     const work: Work = { id: null, info, project, copy: this.d.sources.playableCopy, stopping: false, made: false, over, finish }
@@ -161,7 +167,7 @@ export class Jobs {
     this.d.awake('render', true)
     this.d.engine.planRelease()
     try {
-      const output = this.d.settings.get().outputDir
+      const output = into ?? this.d.settings.get().outputDir
       await this.checkFiles(info, output)
       await this.d.engine.start(true)
       if (work.stopping) return this.close({ state: 'stopped' })
@@ -186,10 +192,10 @@ export class Jobs {
     if (now.size !== info.bytes) throw new UserError(`${info.name} was changed since you opened it. Open it again, then start.`)
     await mustBeWritable(output, 'the results')
     const free = await freeBytes(output)
-    if (free !== null && free < OUTPUT_FREE) throw new UserError(`Less than 2 GB are free on the drive of ${output}. Free some space, or choose another folder for results in Settings.`)
+    if (free !== null && free < OUTPUT_FREE) throw new UserError(`Less than 2 GB are free on the drive of ${output}. Free some space, or choose another folder for results in Settings.`, 'app')
     const { engineDir } = this.d.settings.get()
     const work = await freeBytes(engineDir)
-    if (work !== null && work < WORK_FREE) throw new UserError(`Less than 5 GB are free on the drive of ${engineDir}, where the finished parts are kept. Free some space or delete kept parts on the Engine page.`)
+    if (work !== null && work < WORK_FREE) throw new UserError(`Less than 5 GB are free on the drive of ${engineDir}, where the finished parts are kept. Free some space or delete kept parts on the Engine page.`, 'app')
   }
 
   // ---------- Events ----------

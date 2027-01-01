@@ -18,7 +18,7 @@ export async function mustBeWritable(folder: string, what: string): Promise<void
     await fs.mkdir(folder, { recursive: true })
     await fs.writeFile(probe, '')
   } catch {
-    throw new UserError(`The app cannot write to ${folder}. Choose another folder for ${what}.`)
+    throw new UserError(`The app cannot write to ${folder}. Choose another folder for ${what}.`, 'app')
   }
   await fs.rm(probe, { force: true }).catch(() => undefined)
 }

@@ -34,7 +34,9 @@ class Service:
         self.quick = {"open": (self.side, lambda c: self.work.describe(self.text(c, "path"))), "usage": (self.side, lambda c: {"bytes": self.work.usage()}),
                       "thumbs": (self.pictures, lambda c: {"files": self.work.thumbs(self.text(c, "path"), self.numbers(c, "frames"), self.number(c, "width"))}),
                       "cuts": (self.long, self.cuts), "preview": (self.long, self.preview), "skin": (self.faces, self.skin),
-                      "follow": (self.following, self.follow)}
+                      "follow": (self.following, self.follow),
+                      # Beside a long follow. The skin's thread does not wait for anything long.
+                      "faces": (self.faces, lambda c: {"faces": self.work.faces(self.text(c, "path"), int(self.number(c, "frame")))})}
         self.slow = {"warm": lambda c: {"version": self.wangp.load()}, "models": self.models, "release": lambda c: {"held": self.wangp.release()},
                      "clear": lambda c: {"bytes": self.work.clear()}}
 

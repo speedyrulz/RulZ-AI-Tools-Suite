@@ -1,6 +1,6 @@
 // What a render will do and what it is doing, in words.
 import { HDR_LONGEST, madeSize, MIN_SHOT, shotOfBox, taomateSize } from '@shared/geometry'
-import type { AppState, EngineState, Job, MissingModel, Mode, Project, Skin, SourceInfo } from '@shared/types'
+import { H3_LICENCE, LICENCES, type AppState, type EngineState, type Job, type MissingModel, type Mode, type Project, type Skin, type SourceInfo } from '@shared/types'
 import { bytesText, countText, leftText, lengthText, sizeText, stem } from './format'
 import { includedShots, shotList } from './shots'
 
@@ -114,6 +114,12 @@ export function startCheck(app: Pick<AppState, 'engine' | 'source' | 'job'>, pro
     return project.boxes.length === 0 ? no('Add a box first. Only what is inside a box is changed.', 'box') : no('All boxes are in shots that are left out. Tick one of those shots, or add a box.', 'box')
   }
   return { ok: true }
+}
+
+/** The license the person still has to agree to before a render with this mode. Start asks for it in a dialog. */
+export function licenceToAgree({ settings }: Pick<AppState, 'settings'>, mode: Mode): 'ltx' | 'h3' | null {
+  if (mode === 'taomate') return settings.h3Licence?.version === H3_LICENCE ? null : 'h3'
+  return mode === 'skin' || settings.licences.ltx === LICENCES.ltx ? null : 'ltx'
 }
 
 /** Bytes of the models that still have to be downloaded, or null when a size is not known. */

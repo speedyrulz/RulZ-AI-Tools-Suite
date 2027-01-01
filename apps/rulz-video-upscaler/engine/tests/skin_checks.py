@@ -8,6 +8,7 @@ from pictures import face
 from upscaler import media, skin
 from upscaler.errors import UserError
 from upscaler.skin import box
+from upscaler.work import Work
 
 PORES = {"sharp": 0, "strength": 1}  # nothing but the scan
 
@@ -175,3 +176,19 @@ def a_box_goes_with_a_face(folder):
             assert "No face was found" in str(error)
         else:
             raise AssertionError("a box without a face was followed")
+
+
+def every_face_of_a_picture_is_named(folder):
+    """From left to right, with its own width and in the file's own dots: small ones, in a picture that is shrunk first, and in a video."""
+    work = Work(folder / "looks")
+    picture = face(2560, 1440, (1900, 600), 0.6)
+    picture[500:1000, 300:800] = face(500, 500, (250, 200), 0.3)
+    found = work.faces(media.save_image(picture, folder / "two.png"), 0)
+    assert len(found) == 2 and [set(one) for one in found] == [{"x", "y", "size"}] * 2, found
+    for one, (x, y, wide) in zip(found, ((550, 700, 63), (1900, 600, 126))):  # the drawn face is 210 wide
+        assert abs(one["x"] - x) < wide * 0.1 and abs(one["y"] - y) < wide * 0.2 and abs(one["size"] - wide) < wide * 0.15, found
+    assert work.faces(media.save_image(np.full((480, 640, 3), 90, np.uint8), folder / "none.png"), 0) == []
+    source = face_video(folder / "named.mp4", count=40)
+    for frame in (0, 39):
+        one, = work.faces(source, frame)
+        assert abs(one["x"] - 300 - frame) < 8 and abs(one["size"] - 210) < 25, one

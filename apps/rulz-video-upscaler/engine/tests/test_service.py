@@ -161,6 +161,19 @@ def test_following_tells_how_far_it_is_and_ends_by_itself_when_it_is_cancelled()
         assert line["id"] == number and not line["ok"] and line["error"]["kind"] == "user"
 
 
+def test_looking_for_faces_does_not_wait_for_a_long_follow():
+    said, go_on = queue.Queue(), threading.Event()
+    service = Service(SimpleNamespace(follow=lambda *_: go_on.wait(20), faces=lambda path, frame: [{"x": frame, "y": 2, "size": 3}]), SimpleNamespace(), None, None)
+    service.say = said.put
+    service.handle('{"id": 1, "cmd": "follow", "path": "/long.mkv", "shot": [0, 50], "frame": 7, "centre": [10, 20], "size": 0.2}')
+    service.handle('{"id": 2, "cmd": "faces", "path": "/long.mkv", "frame": 7}')
+    assert said.get(timeout=20) == {"id": 2, "ok": True, "result": {"faces": [{"x": 7, "y": 2, "size": 3}]}}
+    service.handle('{"id": 3, "cmd": "faces", "path": "/long.mkv"}')
+    assert said.get(timeout=20)["error"] == {"kind": "user", "message": "The command has no frame."}
+    go_on.set()
+    assert said.get(timeout=20)["id"] == 1
+
+
 def test_ffmpeg_ends_when_it_is_told_to():
     endless = ["-re", "-f", "lavfi", "-i", "testsrc=duration=60", "-f", "null", "-"]
     began = time.monotonic()

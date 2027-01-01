@@ -1,5 +1,7 @@
 // What the window and the main process say to each other. The engine's own lines are described in docs/engine-protocol.md.
 
+import type { Command, Why } from './commands'
+
 export type Mode = 'upscale' | 'objects' | 'hdr' | 'taomate' | 'skin'
 export type Speed = 'fast' | 'full'
 export type SizeId = 'fullhd' | '2k'
@@ -193,6 +195,8 @@ export interface OpenSource {
   /** The box that is being laid on a face through its shot, and how much of that is done. */
   following: { box: string; share: number } | null
   project: Project
+  /** Another number for every opening, also of the same file. */
+  turn: number
   /** Goes up when main changed the project itself (opened, cuts found). The window then takes `project` over. */
   revision: number
   /** A project file was opened: with which revision, and what this source had before, for one step of Undo. */
@@ -402,8 +406,8 @@ export interface SavedFile {
   noted: string[]
 }
 
-/** Every call answers with this: a sentence when it did not work. */
-export type Answer<T = null> = { ok: true; value: T } | { ok: false; message: string }
+/** Every call answers with this: a sentence when it did not work. `why` is for the commands from outside. */
+export type Answer<T = null> = { ok: true; value: T } | { ok: false; message: string; why?: Why }
 
 export type LinkId = 'ltx-licence' | 'wangp-licence' | 'wangp' | 'morpho' | 'driver' | 'vcredist' | 'wiki' | 'ltx' | 'h3-licence' | 'h3-permission' | 'h3-report' | 'taomate' | 'skins'
 
@@ -465,6 +469,12 @@ export interface Api {
   measureParts(): Promise<Answer>
   clearParts(): Promise<Answer>
   engineLog(): Promise<Answer<string[]>>
+
+  /** A command from outside (docs/commands.md) that the window carries out. The window answers each with commandDone. */
+  onCommand(listener: (ask: { id: number; command: Command }) => void): () => void
+  /** The window listens from now on. */
+  commandsReady(): Promise<Answer>
+  commandDone(id: number, answer: Answer<unknown>): Promise<Answer>
 
   openLink(link: LinkId): Promise<Answer>
   openFolder(kind: FolderKind): Promise<Answer>

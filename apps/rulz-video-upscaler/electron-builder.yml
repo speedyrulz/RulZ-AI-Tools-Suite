@@ -26,6 +26,10 @@ extraResources:
     to: THIRD_PARTY_NOTICES.md
   - from: licenses
     to: licenses
+# Beside the app's .exe, so that its folder is all anybody needs to know.
+extraFiles:
+  - from: build/rulz-upscale.cmd
+    to: rulz-upscale.cmd
 win:
   icon: build/icon.ico
   target:

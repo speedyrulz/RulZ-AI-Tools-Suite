@@ -28,7 +28,11 @@ export function productionCsp(): Plugin {
 const shared = { '@shared': resolve(__dirname, 'src/shared') }
 
 export default defineConfig({
-  main: { resolve: { alias: shared } },
+  main: {
+    resolve: { alias: shared },
+    // cli.js is the program behind rulz-upscale.cmd.
+    build: { rollupOptions: { input: { index: resolve(__dirname, 'src/main/index.ts'), cli: resolve(__dirname, 'src/cli/index.ts') } } }
+  },
   preload: { resolve: { alias: shared } },
   renderer: {
     resolve: { alias: { ...shared, '@renderer': resolve(__dirname, 'src/renderer/src') } },

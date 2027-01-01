@@ -7,14 +7,20 @@ export function isBackgroundMode(env: Record<string, string | undefined> = proce
 }
 
 /**
- * The data a copy of the app hands to the single-instance lock: whether it was started in background mode. The RUNNING
- * copy decides from this (the sender's wish), never from its own environment.
+ * The data a copy of the app hands to the single-instance lock: whether it was started in background mode, or minimized by
+ * the command line. The RUNNING copy decides from this (the sender's wish), never from its own environment.
  */
-export function backgroundLockData(env: Record<string, string | undefined> = process.env): { rulzBackground: boolean } {
-  return { rulzBackground: isBackgroundMode(env) }
+export function backgroundLockData(env: Record<string, string | undefined> = process.env, argv: readonly string[] = process.argv): { rulzBackground: boolean; minimized: boolean } {
+  return { rulzBackground: isBackgroundMode(env), minimized: isMinimized(argv) }
 }
 
+/** The command line starts the app with this: on the taskbar, not in front of the person's work. */
+export const MINIMIZED = '--minimized'
+export const isMinimized = (argv: readonly string[]): boolean => argv.includes(MINIMIZED)
+
+const says = (data: unknown, what: 'rulzBackground' | 'minimized'): boolean => !!data && typeof data === 'object' && !Array.isArray(data) && (data as Record<string, unknown>)[what] === true
+
 /** True when the data of a `second-instance` event says its sender was started in background mode. */
-export function sentInBackground(data: unknown): boolean {
-  return !!data && typeof data === 'object' && !Array.isArray(data) && (data as Record<string, unknown>).rulzBackground === true
-}
+export const sentInBackground = (data: unknown): boolean => says(data, 'rulzBackground')
+/** The same for a sender that was to start minimized. */
+export const sentMinimized = (data: unknown): boolean => says(data, 'minimized')

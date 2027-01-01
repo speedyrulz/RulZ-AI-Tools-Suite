@@ -179,6 +179,32 @@ def box_places(faces, start, frame, centre, size, width, tall):
             "from": start + first, "to": start + last, "fits": bool(big * FACE <= box[1])}
 
 
+# ---- the faces of one picture, for a box that is still to be made ----
+
+def all_faces(reader, picture):
+    """-> [(x, y, width)] of every face in a picture (RGB), from left to right. The finder alone also points at things that look like a
+    face, so each place counts only when the points are sure of one too."""
+    found = []
+    for area in reader.find(picture, closer=2):  # small ones as well: a box is mostly for those
+        points, sure = reader.points(picture, area[:4])
+        # The middle and the width as the points have them: a looked-at square is 1.5 times the face.
+        spot, wide = middle(points), float(np.ptp(points[:468, 0]))
+        if sure > .5 and all(np.linalg.norm(spot - other[:2]) > APART * max(wide, other[2]) for other in found):
+            found.append((*spot, wide))
+    return sorted(found)
+
+
+def find_faces(picture):
+    """Where the faces of one picture (RGB) are, in its own dots."""
+    from . import follow
+    tall, wide = picture.shape[:2]
+    share = min(1, LONG / max(wide, tall))
+    width, height = (max(round(side * share), 2) for side in (wide, tall))
+    with follow.few_threads():
+        found = all_faces(follow.Reader.get(), np.ascontiguousarray(media.resize(picture, width, height)))
+    return [{"x": round(x * wide / width), "y": round(y * tall / height), "size": round(size * wide / width)} for x, y, size in found]
+
+
 # ---- all of it ----
 
 def follow_box(clip, shot, frame, centre, size, temp, say=lambda share: None, check=lambda: None):

@@ -4,6 +4,7 @@ import { promises as fs } from 'node:fs'
 import { basename, dirname, extname, join } from 'node:path'
 import { withoutPhoto } from '@shared/photos'
 import { cleanCuts, clockOf, MAX_KEYS, retime } from '@shared/geometry'
+import type { SavedView } from '@shared/commands'
 import type { Followed, FollowEnd, Notice, OpenSource, Photo, Project, SavedFile, SkinShot, SourceInfo } from '@shared/types'
 import type { Question, System } from './app'
 import type { EngineControl } from './engine/control'
@@ -11,7 +12,7 @@ import { EngineError } from './engine/host'
 import { BadFile, EngineEnded, fileProblem, UserError } from './errors'
 import { isFile, isFullPath, isRecord, writeAtomic } from './files'
 import type { MediaFiles } from './media'
-import type { Photos } from './photos'
+import { photoId, type Photos } from './photos'
 import { composeProject, cutsFit, fits, isPlainName, isProject, lostIn, placed, PROJECT_TYPE, readProject, type ProjectFile } from './projectFile'
 import { atClock, cleanClock, cleanProject, cleanSkin, skinFields, withoutLone, type Projects } from './projects'
 import type { AppStore } from './store'
@@ -96,7 +97,9 @@ function workIn(project: Project | null, others: (number[] | null)[]): string {
 }
 
 /** What Undo brings back of a setup, without the ids and addresses that are made anew each time. */
-const undoable = ({ cuts, skipped, boxes, taomate, skin }: Project): string => JSON.stringify([cuts, skipped, boxes, taomate, skin], (key, v: unknown) => (key === 'id' || key === 'url' ? undefined : v))
+const undoable = ({ cuts, skipped, boxes, taomate, skin, mode, speed, size, how, faithful }: Project): string => JSON.stringify([cuts, skipped, boxes, taomate, skin, mode, speed, size, how, faithful], (key, v: unknown) => (key === 'id' || key === 'url' ? undefined : v))
+/** The same with the photos told apart by what is in them. */
+const withPhotos = (p: Project): string => undoable(p) + JSON.stringify([p.boxes.map((b) => b.photo?.id), p.taomate.photos.map((one) => one.photo.id)])
 
 export class Sources {
   /** Counts the opens: only the newest one is shown when its answer comes. */
@@ -116,6 +119,10 @@ export class Sources {
   /** Goes up when everything is forgotten: a save that was still being checked then must not bring a setup back. */
   private forgets = 0
   private notices = 0
+  /** The look for the cuts of the open file, and the moment that file makes room for another one. */
+  private looked: Promise<void> = Promise.resolve()
+  private away: () => void = () => undefined
+  private left: Promise<void> = new Promise((done) => (this.away = done))
 
   constructor(private readonly d: SourcesDeps) {}
 
@@ -139,9 +146,10 @@ export class Sources {
     return this.now
   }
 
-  async open(path: string): Promise<void> {
+  /** False when something else was opened meanwhile. */
+  async open(path: string): Promise<boolean> {
     this.mustBeKnownType(path)
-    await this.whileOpening(path, async (wanted) => {
+    return this.whileOpening(path, async (wanted) => {
       const { info, project } = await this.d.projects.open(await this.describe(path), this.findPhoto)
       if (wanted()) this.show(info, project)
     })
@@ -161,8 +169,8 @@ export class Sources {
     return readInfo(await this.d.engine.ask('open', { path }, 3 * 60_000))
   }
 
-  /** `wanted` says whether nothing else was opened meanwhile. */
-  private async whileOpening(path: string, run: (wanted: () => boolean) => Promise<void>): Promise<void> {
+  /** `wanted` says whether nothing else was opened meanwhile. So does the answer. */
+  private async whileOpening(path: string, run: (wanted: () => boolean) => Promise<void>): Promise<boolean> {
     const mine = ++this.opens
     this.d.store.update({ opening: basename(path) })
     try {
@@ -173,6 +181,7 @@ export class Sources {
     } finally {
       if (mine === this.opens) this.d.store.update({ opening: null })
     }
+    return mine === this.opens
   }
 
   // ---------- project files ----------
@@ -191,17 +200,20 @@ export class Sources {
     }
   }
 
-  private ask(question: Question): Promise<boolean> {
+  /** `quiet`: nobody may be asked, so the question is the reason why it is not done. `instead`: what to do then. */
+  private async ask(question: Question, quiet: boolean, instead = 'The app asks that only in its window, so open the project there.'): Promise<boolean> {
+    if (quiet) throw new UserError(`${question.message} ${instead}`)
     return this.dialog(() => this.d.system.confirm(question))
   }
 
-  /** Opens a project file: finds its video, asks what has to be asked, then shows it. It starts nothing and changes no setting. */
-  async openProject(path: string): Promise<void> {
+  /** Opens a project file: finds its video, asks what has to be asked, then shows it. It starts nothing and changes no setting. `quiet`:
+   *  it asks nothing and refuses instead, for a command from outside. `replace`: it may take the place of another setup. */
+  async openProject(path: string, { quiet = false, replace = false } = {}): Promise<boolean> {
     if (this.asking) throw new UserError('Answer the open question first, then open the project again.')
     const { projects, photos } = this.d
-    await this.whileOpening(path, async (wanted) => {
+    return this.whileOpening(path, async (wanted) => {
       const file = await readProject(path)
-      const found = await this.findSource(file, path, wanted)
+      const found = await this.findSource(file, path, wanted, quiet)
       if (!found || !wanted()) return
       const { told, same } = found
       const kept = await projects.open(told, this.findPhoto)
@@ -213,7 +225,15 @@ export class Sources {
       const info = kept.info === told && same ? atClock(told, cleanClock(given.clock, told)) : kept.info
       const { cuts } = await cleanProject({ ...given, boxes: [], taomate: null }, info, this.findPhoto)
       const work = workIn(before(), [cuts, projects.foundIn(told.stamp)])
-      if (work && wanted() && !(await this.ask({ message: `This ${told.kind === 'image' ? 'picture' : 'video'} already has a setup with ${work}. Replace it?`, yes: 'Replace', no: 'Keep mine', careful: true }))) {
+      // A project that was opened before, or is open, takes nothing away.
+      const again = async (): Promise<boolean> => {
+        const old = before()
+        const next = await cleanProject(await placed({ ...file, project: given }, info, async ({ data, type, name }) => ({ id: photoId(data, type), name, url: '' })), info, this.findPhoto)
+        return old !== null && withPhotos(old) === withPhotos(next)
+      }
+      const question = { message: `This ${told.kind === 'image' ? 'picture' : 'video'} already has a setup with ${work}. Replace it?`, yes: 'Replace', no: 'Keep mine', careful: true }
+      const instead = 'Allow that with replace (--replace on the command line), or open the project in the window, which asks.'
+      if (work && !replace && !(await again()) && wanted() && !(await this.ask(question, quiet, instead))) {
         if (wanted() && !isOpen()) this.show(kept.info, kept.project)
         return
       }
@@ -234,7 +254,7 @@ export class Sources {
   }
 
   /** The video or picture of a project: beside it, where this app saw it last, or where the person says. null: cancelled. */
-  private async findSource({ source }: ProjectFile, projectPath: string, wanted: () => boolean): Promise<{ told: SourceInfo; same: boolean } | null> {
+  private async findSource({ source }: ProjectFile, projectPath: string, wanted: () => boolean, quiet: boolean): Promise<{ told: SourceInfo; same: boolean } | null> {
     const types = source.kind === 'image' ? PICTURE_TYPES : VIDEO_TYPES
     const what = source.kind === 'image' ? 'picture' : 'video'
     // The name is checked before the disk is asked: looking for \\server\a.mp4 would already send Windows' sign-in there.
@@ -253,7 +273,7 @@ export class Sources {
     for (;;) {
       let at = next.shift() ?? null
       if (!at) {
-        if (!wanted() || !(await this.ask({ message, detail: `Choose the ${what} to open the project with.`, yes: `Choose the ${what}`, no: 'Cancel' })) || !wanted()) return null
+        if (!wanted() || !(await this.ask({ message, detail: `Choose the ${what} to open the project with.`, yes: `Choose the ${what}`, no: 'Cancel' }, quiet)) || !wanted()) return null
         at = await this.dialog(() => this.d.system.pickFile(`Choose the ${what} of the project`, [{ name: what === 'video' ? 'Videos' : 'Pictures', extensions: types }]))
         if (!at || !wanted()) return null
       }
@@ -270,7 +290,7 @@ export class Sources {
       if (fit === 'same') return { told, same: true }
       if (fit === 'alike') {
         const also = what === 'video' ? 'the same shape and length' : 'the same shape'
-        return wanted() && (await this.ask({ message: `${told.name} is not the same file as in the project, but it has ${also}. Use it?`, yes: 'Use it', no: 'Cancel' })) ? { told, same: false } : null
+        return wanted() && (await this.ask({ message: `${told.name} is not the same file as in the project, but it has ${also}. Use it?`, yes: 'Use it', no: 'Cancel' }, quiet)) ? { told, same: false } : null
       }
       message = fit.no
     }
@@ -278,27 +298,53 @@ export class Sources {
 
   /** Saves the open project as a file to keep or pass on. Later changes do not go into it. */
   async saveFile(): Promise<SavedFile | null> {
-    const { info, project, looking } = this.mustBeOpen()
-    if (looking) throw new UserError('The cuts are still being looked for. Save the file when that is done.')
+    const { info, project } = this.mustBeDone()
     if (this.asking) return null
     const start = join(dirname(info.path), `${basename(info.path, extname(info.path))}.${PROJECT_TYPE}`)
-    let path = await this.dialog(() => this.d.system.saveFile('Save a copy of the project', start, [{ name: 'RulZ Video Upscaler project', extensions: [PROJECT_TYPE] }]))
+    const path = await this.dialog(() => this.d.system.saveFile('Save a copy of the project', start, [{ name: 'RulZ Video Upscaler project', extensions: [PROJECT_TYPE] }]))
     if (!path) return null
-    if (!isProject(path)) {
-      // The dialog asked about a file of another name, which may be the video itself.
-      path = `${path}.${PROJECT_TYPE}`
-      if (await isFile(path)) throw new UserError(`${basename(path)} is there already. Choose another name.`)
-    }
+    // The dialog asked already about a file that is there.
+    const made = await this.writeFile(path, true, info, project)
+    return { name: basename(made.path), photos: made.photos, noted: made.noted }
+  }
+
+  /** The same without a dialog. `replace`: also over a file that is there. */
+  async saveFileAs(path: string, replace: boolean): Promise<Omit<SavedView, 'said'>> {
+    const { info, project } = this.mustBeDone()
+    if (!isPlainName(basename(path))) throw new UserError(`${basename(path) || path} is not a name for a file. Choose another one.`)
+    return this.writeFile(path, replace, info, project)
+  }
+
+  private mustBeDone(): OpenSource {
+    const now = this.mustBeOpen()
+    if (now.looking) throw new UserError('The cuts are still being looked for. Save the file when that is done.')
+    return now
+  }
+
+  private async writeFile(given: string, replace: boolean, info: SourceInfo, project: Project): Promise<Omit<SavedView, 'said'>> {
+    // What was said about replacing was about a file of another name, which may be the video itself.
+    const named = isProject(given)
+    const path = named ? given : `${given}.${PROJECT_TYPE}`
+    if (!(replace && named) && (await isFile(path))) throw new UserError(`${basename(path)} is there already. Choose another name${named ? ', or allow it to be replaced' : ''}.`)
     const { text, photos, noted, missing } = await composeProject(this.d.version, info, project, (id) => this.d.photos.read(id))
     await writeAtomic(path, text).catch((e) => {
       throw new UserError(fileProblem(e, 'The file could not be saved'))
     })
     if (missing.length > 0) this.tell(`The file was saved without ${missing.join(', ')}: ${missing.length === 1 ? 'this photo is' : 'these photos are'} not in the app's folder any more. Add ${missing.length === 1 ? 'it' : 'them'} again, then save once more.`, 'error')
-    return { name: basename(path), photos, noted }
+    return { path, photos, noted, missing }
+  }
+
+  /** Ends when the cuts of the open file are found or could not be. Throws a sentence when it is not open any more. */
+  async whenLooked(): Promise<void> {
+    const { turn } = this
+    await Promise.race([this.looked, this.left])
+    if (turn !== this.turn || !this.now) throw new UserError('Another file was opened meanwhile, or this one was closed.', 'app')
   }
 
   /** The source of now makes room: nothing more is wanted from the engine for it. */
   private leave(): number {
+    this.away()
+    this.left = new Promise((done) => (this.away = done))
     if (this.now) this.d.engine.mention('forget', { path: this.now.info.path })
     this.d.media.drop(GROUP)
     this.copy = null
@@ -315,9 +361,9 @@ export class Sources {
     const looking = project.cuts === null || !info.counted
     const revision = ++this.revision
     this.d.store.update({
-      source: { info, url, preview: url ? 'none' : 'making', looking, following: null, project, revision, opened: from && { ...from, revision } }
+      source: { info, url, preview: url ? 'none' : 'making', looking, following: null, project, turn, revision, opened: from && { ...from, revision } }
     })
-    if (looking) void this.lookForCuts(turn, info)
+    this.looked = looking ? this.lookForCuts(turn, info) : Promise.resolve()
     if (!url) void this.makeCopy(turn, info)
   }
 
@@ -426,7 +472,7 @@ export class Sources {
     if (looking) return
     this.stopFollowing()
     this.set({ looking: true, project: { ...project, cuts: null, skipped: [] }, revision: ++this.revision })
-    void this.lookForCuts(this.turn, info)
+    this.looked = this.lookForCuts(this.turn, info)
   }
 
   /** Lays a box on the face in it through its shot. null: it was cancelled, or another file was opened. */
@@ -490,6 +536,24 @@ export class Sources {
     if (!before || !after || !isNumber(made.width) || !isNumber(made.height)) throw new UserError('The picture could not be made. The log on the Engine page says more.')
     const faces = (Array.isArray(made.faces) ? made.faces : []).flatMap((f): [number, number][] => (isRecord(f) && isNumber(f.x) && isNumber(f.y) ? [[f.x, f.y]] : []))
     return { before, after, width: made.width, height: made.height, faces, face: isNumber(made.face) ? made.face : 0 }
+  }
+
+  /** The faces on a frame, from left to right: the middle of each as shares of the picture, its width as one of the picture's width. */
+  async faces(frame: number): Promise<{ x: number; y: number; width: number }[]> {
+    const { info } = this.mustBeOpen()
+    const turn = this.turn
+    const ask = (): Promise<unknown> => this.d.engine.ask('faces', { path: info.path, frame }, 3 * 60_000)
+    // Stopping a render can end the engine under this. Asking once more starts it again.
+    const answer = await ask().catch((e: unknown) => {
+      if (turn !== this.turn || !(e instanceof EngineEnded)) throw e
+      return ask()
+    })
+    if (turn !== this.turn) throw new UserError('Another file was opened meanwhile, or this one was closed.')
+    if (!isRecord(answer) || !Array.isArray(answer.faces)) throw new UserError('The faces could not be looked for. The log on the Engine page says more.')
+    const share = (v: number, side: number): number => Math.min(Math.max(v / side, 0), 1)
+    return answer.faces
+      .flatMap((f) => (isRecord(f) && isNumber(f.x) && isNumber(f.y) && isNumber(f.size) && f.size > 0 ? [{ x: share(f.x, info.width), y: share(f.y, info.height), width: share(f.size, info.width) }] : []))
+      .sort((a, b) => a.x - b.x)
   }
 
   async thumbs(frames: unknown, width: unknown): Promise<(string | null)[]> {

@@ -1,4 +1,5 @@
 // Things the tests start from: a video, a project, the app's state and an Api that writes down what it was asked.
+import type { Command } from '@shared/commands'
 import { NO_SKIN, NO_TAOMATE, type Answer, type Api, type AppState, type Box, type EngineState, type Job, type Known, type OpenSource, type Project, type Result, type SourceInfo } from '@shared/types'
 
 export const info = (more: Partial<SourceInfo> = {}): SourceInfo => ({
@@ -18,7 +19,7 @@ export const engine = (more: Partial<EngineState> = {}): EngineState => ({
   busy: null, held: false, partsBytes: null, updateReady: false, ...more
 })
 
-export const source = (more: Partial<OpenSource> = {}): OpenSource => ({ info: info(), url: 'upscaler://clip', preview: 'none', looking: false, following: null, project: project(), revision: 1, opened: null, ...more })
+export const source = (more: Partial<OpenSource> = {}): OpenSource => ({ info: info(), url: 'upscaler://clip', preview: 'none', looking: false, following: null, project: project(), turn: 1, revision: 1, opened: null, ...more })
 
 export const job = (more: Partial<Job> = {}): Job => ({
   id: 'j1', state: 'running', stage: 'Rendering', detail: '', progress: 0.5, elapsed: 60, left: null, part: null, shot: null, download: null, kept: 0, error: null, sourceName: 'clip.mp4', sourceStamp: 'clip-1',
@@ -37,6 +38,8 @@ export const app = (more: Partial<AppState> = {}): AppState => ({
 
 export interface FakeApi {
   api: Api
+  /** Sends a command as main does, and gives what the window answers. */
+  send(command: Command): Promise<Answer<unknown>>
   /** Every call in order: its name and what came with it. */
   calls: [string, ...unknown[]][]
   names(): string[]
@@ -51,11 +54,27 @@ export function fakeApi(first: AppState): FakeApi {
   const listeners = new Set<(s: AppState) => void>()
   const calls: FakeApi['calls'] = []
   const answers: FakeApi['answers'] = {}
+  let perform: Parameters<Api['onCommand']>[0] | null = null
+  let ready = false
+  const waiting: ((answer: Answer<unknown>) => void)[] = []
   const own = {
     state: () => Promise.resolve(state),
     onState: (listener: (s: AppState) => void) => {
       listeners.add(listener)
       return () => listeners.delete(listener)
+    },
+    onCommand: (listener: NonNullable<typeof perform>) => {
+      perform = listener
+      return () => { perform = null }
+    },
+    commandsReady: () => {
+      ready = perform !== null
+      return Promise.resolve({ ok: true, value: null })
+    },
+    commandDone: (id: number, answer: Answer<unknown>) => {
+      calls.push(['commandDone', id])
+      waiting[id]?.(answer)
+      return Promise.resolve({ ok: true, value: null })
     }
   }
   const api = new Proxy(own as unknown as Api, {
@@ -65,7 +84,11 @@ export function fakeApi(first: AppState): FakeApi {
         return answers[name]?.() ?? Promise.resolve({ ok: true, value: name === 'thumbs' ? (args[0] as number[]).map((f) => `t${f}`) : null })
       }
   })
-  return { api, calls, answers, names: () => calls.map((c) => c[0]), push: (s) => { state = s; listeners.forEach((l) => l(s)) } }
+  const send = (command: Command): Promise<Answer<unknown>> => new Promise((resolve, reject) => {
+    if (!perform || !ready) return reject(new Error('The window does not listen.'))
+    perform({ id: waiting.push(resolve) - 1, command })
+  })
+  return { api, send, calls, answers, names: () => calls.map((c) => c[0]), push: (s) => { state = s; listeners.forEach((l) => l(s)) } }
 }
 
 /** Lets everything that waits for an answer go on. */

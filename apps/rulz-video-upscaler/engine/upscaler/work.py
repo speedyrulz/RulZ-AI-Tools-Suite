@@ -169,6 +169,16 @@ class Work:
             raise UserError("This frame is not in the shot.")
         return box.follow_box(clip, shot, frame, centre, size, str(self.folder / "follow" / "shot.part.mp4"), say, check)
 
+    def faces(self, path, frame):
+        """Where the faces are in one picture of a video, or in the picture."""
+        path = os.path.abspath(path)
+        media.stamp_of(path)  # says so when the file is gone
+        picture = media.is_image(path)
+        clip = None if picture else self.clip(path)[0]
+        if not 0 <= frame < (1 if picture else clip.frames):
+            raise UserError("A picture has only one frame." if picture else f"This frame is not in the video. It has {clip.frames}.")
+        return box.find_faces(media.read_image(path)[..., ::-1] if picture else media.few_frames(clip, frame, 1)[0])
+
     # ---- size and clearing ----
 
     def _files(self):

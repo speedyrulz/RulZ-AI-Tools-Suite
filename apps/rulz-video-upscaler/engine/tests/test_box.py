@@ -2,8 +2,11 @@
 import numpy as np
 import pytest
 
+from pictures import number_of
+from upscaler import media
+from upscaler.errors import UserError
 from upscaler.skin import box
-from upscaler.skin.box import GAP, box_places, calm, choose_keys, glide, one_way
+from upscaler.skin.box import GAP, all_faces, box_places, calm, choose_keys, glide, one_way
 
 WIDE = np.array([400, 225])
 
@@ -112,3 +115,25 @@ def test_it_ends_where_somebody_else_takes_over():
     stands = Film(lambda frame: 100 + 5 * frame if frame < 40 else None, lambda frame: 330)
     why, places = followed(stands, 0, 119, at(100))
     assert why in ("near", "gone") and max(places) <= 40
+
+
+def test_only_sure_faces_count_each_once_and_from_left_to_right():
+    class Reader:
+        def find(self, picture, closer):
+            assert closer > 1
+            return [(x, 100, 60.0, 0.0, 0.9) for x in (700, 200, 210, 450)]
+
+        def points(self, picture, area):
+            return at(area[0]), 0.2 if area[0] == 450 else 0.9  # something that only looks like one
+    assert all_faces(Reader(), None) == [(200, 100, 40), (700, 100, 40)]  # the width of the face, not of the place that was looked at
+
+
+def test_the_faces_of_the_frame_that_was_asked_for(work, video, tmp_path, monkeypatch):
+    monkeypatch.setattr(box, "find_faces", lambda picture: number_of(picture))
+    source = video()
+    assert [work.faces(source, frame) for frame in (0, 17, 29)] == [0, 17, 29]
+    picture = media.save_image(np.zeros((90, 160, 3), np.uint8), tmp_path / "one.png")
+    assert work.faces(picture, 0) == 0
+    for path, frame, words in ((source, 30, "It has 30"), (source, -1, "not in the video"), (picture, 1, "only one frame"), (str(tmp_path / "gone.mp4"), 0, "not there any more")):
+        with pytest.raises(UserError, match=words):
+            work.faces(path, frame)

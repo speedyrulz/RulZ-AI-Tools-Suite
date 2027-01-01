@@ -38,12 +38,12 @@ export const isFolder = (path: string): Promise<boolean> =>
 /** Whether writeAtomic left this behind when the PC went down while it wrote `file`. */
 export const isHalfOf = (name: string, file: string): boolean => name.startsWith(`.${file}.`) && /^[0-9a-f]+\.new$/.test(name.slice(file.length + 2))
 
-/** Whole or not at all: written beside the file first. */
-export async function writeAtomic(file: string, data: string | Uint8Array): Promise<void> {
+/** Whole or not at all: written beside the file first. `mode`: who may read it, where the system goes by that. */
+export async function writeAtomic(file: string, data: string | Uint8Array, mode?: number): Promise<void> {
   await fs.mkdir(dirname(file), { recursive: true })
   const temp = join(dirname(file), `.${basename(file)}.${randomBytes(4).toString('hex')}.new`)
   try {
-    await fs.writeFile(temp, data, { flush: true })
+    await fs.writeFile(temp, data, { flush: true, mode })
     await move(temp, file)
   } catch (e) {
     await fs.rm(temp, { force: true }).catch(() => undefined)

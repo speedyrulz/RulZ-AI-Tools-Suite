@@ -96,6 +96,9 @@ export function Stage(props: { store: Store; source: OpenSource; project: Projec
   // Under the look at a face nothing can be pointed at, also not with Tab.
   const shown = skinLook ? [] : boxes
 
+  // The video can be closed while the mouse still holds a box.
+  useEffect(() => () => store.hold(false), [store])
+
   const point = (e: { clientX: number; clientY: number }): [number, number] => toSource((pic.current as HTMLDivElement).getBoundingClientRect(), e.clientX, e.clientY, info)
 
   const down = (e: ReactPointerEvent<HTMLDivElement>): void => {
@@ -120,6 +123,7 @@ export function Stage(props: { store: Store; source: OpenSource; project: Projec
       drag.current = { kind: 'move', box, grab: [at[0] - middle[0], at[1] - middle[1]], from: [e.clientX, e.clientY], tag, moved: false }
     }
     setDragging(drag.current.kind)
+    store.hold(true)
     e.currentTarget.setPointerCapture(e.pointerId)
   }
 
@@ -137,6 +141,7 @@ export function Stage(props: { store: Store; source: OpenSource; project: Projec
   const up = (): void => {
     drag.current = null
     setDragging(null)
+    store.hold(false)
   }
 
   return (

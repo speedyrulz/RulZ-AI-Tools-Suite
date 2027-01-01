@@ -324,6 +324,86 @@ In the comparison:
 | Ctrl+Arrows | Move the zoomed picture |
 | Esc | The whole picture, then back to the results |
 
+## From the command line
+
+You can also tell the app what to do by typing. That is handy for a whole folder of videos, for a script of your own, or for an AI agent that works
+on your PC. You do not need it: everything can be done in the window too.
+
+The program is called `rulz-upscale.cmd` and lies in the folder the app was installed to. It uses the same app: what you type happens in its window,
+where you can watch it and undo changes to the setup. When the app is not running, it is started minimized.
+
+Set up the engine and do your first render in the window, because the licenses are read and accepted there. Then open the **Command Prompt** from the
+Start menu and go to the app's folder. This is the usual one:
+
+```
+cd /d "%LOCALAPPDATA%\Programs\RulZ Video Upscaler"
+```
+
+**Render one video.** It waits until the render is finished and then shows where the result is:
+
+```
+rulz-upscale render "D:\Clips\beach.mp4" --mode upscale --size fullhd --speed fast
+```
+
+**Render all videos in a folder,** one after the other. When one fails, it goes on with the next. It ends early when you stop a render, when
+another video is opened in the app just before a render begins, or when no video can be rendered, for example because models are missing:
+
+```
+rulz-upscale render "D:\Clips\*.mp4" --size 2k
+```
+
+**Put a box on a face and let it follow.** `faces` looks for faces and shows where they are, as numbers that you can copy into `add-box`:
+
+```
+rulz-upscale open "D:\Clips\party.mp4"
+rulz-upscale faces --second 2
+rulz-upscale add-box --x 42 --y 31 --width 18 --second 2 --name Ana --follow
+rulz-upscale start
+```
+
+**See how far it is.** `wait` stays until the render is finished, and `stop` ends it:
+
+```
+rulz-upscale status
+rulz-upscale wait
+```
+
+**Get the answer as JSON,** a form that other programs can read. It works with every command:
+
+```
+rulz-upscale status --json
+```
+
+`rulz-upscale --help` lists all commands, and `rulz-upscale add-box --help` explains one of them. It shows results as plain lines, and
+some programs read letters such as ö wrong there: with `--json` every path arrives whole.
+
+**In a batch file of your own,** write `call` before `rulz-upscale`, or the file ends after the first one. For many videos give it a pattern such as
+`"D:\Clips\*.mp4"`, not one name after the other from a `for` loop: after `call`, Windows changes names that have a `%` or a `^` in them, and the
+video is not found.
+
+**If you render a project file again** after you changed something in its setup, also with `--skin` or `--size`, add `--replace`. Without it the app keeps the
+setup it has and tells you so.
+
+**What it never does:**
+
+- It accepts no license for you. A render that needs one is refused, and you accept it in the window.
+- It downloads no models unless you add `--download`. Without it you are only told how much it would be.
+- It deletes nothing, and it does not change your source files.
+- It uploads nothing, and it cannot be reached from other PCs or from web pages.
+
+### Let an AI agent use it
+
+An AI agent that can run programs on your PC, such as Claude Code, can use these commands for you. Tell it where the program is and let it read the
+guide that comes with it. For example:
+
+> Run "%LOCALAPPDATA%\Programs\RulZ Video Upscaler\rulz-upscale.cmd" guide and read it. Then make the videos in D:\Clips bigger. Ask me before you start a
+> render.
+
+- **Let it ask before it renders.** A render can keep your graphics card busy for a long time. The guide says so too, but the app cannot make an agent
+  ask.
+- Your videos stay on your PC with these commands. But most agents send what they read to the company that runs them: that includes the names of
+  your files and the words of your boxes.
+
 ## What it cannot do yet
 
 - It is not a video editor, and it does not serve other PCs.

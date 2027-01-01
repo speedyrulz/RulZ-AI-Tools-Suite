@@ -1,11 +1,13 @@
 // The window's state: main's last state, the window's own copy of the open project, and what is only on the screen (page, chosen
 // box, open dialog, messages). Main stays the owner of everything that is kept.
 import { centreAt, clockOf, keyFrames, MAX_BOXES, retime, sameClock, shotOfBox, type Shot } from '@shared/geometry'
+import type { Command as Outside, ProjectView } from '@shared/commands'
 import { withoutPhoto } from '@shared/photos'
-import { H3_LICENCE, LICENCES, MAX_TAOMATE_PHOTOS, MAX_TAOMATE_TEXT, type Answer, type Api, type AppState, type Box, type FolderKind, type H3Basis, type Known, type LinkId, type Photo, type Project, type SettingsPatch, type Skin, type Taomate, type TaomatePhoto } from '@shared/types'
-import { addBox, boxesIn, boxOf, copyBox, dropKey, followed, followText, patchBox, placeBox, removeBox, setMoves } from './lib/boxes'
-import { History, snapshotOf, type Snapshot } from './lib/history'
-import { isActive, startCheck, takesSkin, usesBoxes } from './lib/jobtext'
+import { LICENCES, MAX_TAOMATE_PHOTOS, MAX_TAOMATE_TEXT, type Answer, type Api, type AppState, type Box, type FolderKind, type H3Basis, type Known, type LinkId, type Photo, type Project, type SettingsPatch, type Skin, type Taomate, type TaomatePhoto } from '@shared/types'
+import { addBox, boxesIn, boxOf, copyBox, dropKey, followed, followText, FULL, patchBox, placeBox, removeBox, setMoves } from './lib/boxes'
+import { changedChoices, History, snapshotOf, type Snapshot } from './lib/history'
+import { isActive, licenceToAgree, startCheck, takesSkin, usesBoxes } from './lib/jobtext'
+import { followFrom, followProblem, Refused, STEPS, viewOf, type Scene } from './lib/perform'
 import { Player } from './lib/player'
 import { Saver } from './lib/saver'
 import { cutAt, joinWithBefore, pictureFrame, shotAt, shotList, toggleShot, type Edit } from './lib/shots'
@@ -64,6 +66,10 @@ export interface State {
   followNote: { box: string; text: string } | null
 }
 
+const BROKEN = 'That did not work. Try it again, or close the app and open it again.'
+/** How following ended. tone: how the window says it; null is not worth a message there. */
+type Tracked = { ok: true; value: string } | { ok: false; message: string; tone: Toast['tone'] | null }
+
 const THUMB_WIDTH = 240
 /** Small pictures asked for at once, so the first ones of a long video are there soon. */
 const THUMBS_AT_ONCE = 24
@@ -74,6 +80,7 @@ export class Store {
   private readonly history = new History()
   private readonly saver: Saver
   private stopListening: () => void = () => undefined
+  private stopCommands: () => void = () => undefined
   private toastId = 0
   private asked = new Set<number>()
   readonly player = new Player()
@@ -91,11 +98,21 @@ export class Store {
   listen(): void {
     this.stopListening = this.api.onState((app) => this.take(app))
     // What changed between the first state and now was told to nobody.
-    this.api.state().then((app) => this.take(app), () => undefined)
+    void this.freshen()
+    this.stopCommands = this.api.onCommand(({ id, command }) => {
+      void this.perform(command).then((answer) => this.api.commandDone(id, answer)).catch(() => undefined)
+    })
+    this.api.commandsReady().catch(() => undefined)
+  }
+
+  /** What main knows now. It sends its states with a little delay. */
+  private freshen(): Promise<void> {
+    return this.api.state().then((app) => this.take(app)).catch(() => undefined)
   }
 
   dispose(): void {
     this.stopListening()
+    this.stopCommands()
   }
 
   getState = (): State => this.state
@@ -148,10 +165,16 @@ export class Store {
     const source = app.source
     // What a project file took the place of.
     const before = source?.opened?.before
-    if (source && before) this.history.push(snapshotOf(retime(before, before.clock, source.info)), null, this.now())
+    if (source && before) this.keep(retime(before, before.clock, source.info), source.project)
     if (source) this.player.open(source.info.frames, source.info.fps, source.info.start)
     this.set({ app, project: source?.project ?? null, canUndo: this.history.canUndo, canRedo: false, boxId: null, adding: false, skinLook: false, thumbs: {}, followNote: null, page: source ? 'upscale' : this.state.page })
     this.wantThumbs()
+  }
+
+  /** What a project file takes the place of is one step of Undo, with the mode, the size and so on that it changes. */
+  private keep(old: Project, next: Project): void {
+    const choices = changedChoices(old, next)
+    this.history.push({ ...snapshotOf(old), ...(choices && { choices }) }, null, this.now())
   }
 
   /** A project file was opened for the video that is open already. Its project counts, and the window's own is one Undo away. It comes
@@ -163,7 +186,7 @@ export class Store {
     const mine = this.state.project
     const moves = old && info && !sameClock(old, info)
     if (moves) this.history.map((step) => retime(step, old, info))
-    if (mine) this.history.push(snapshotOf(moves ? retime(mine, old, info) : mine), null, this.now())
+    if (mine) this.keep(moves ? retime(mine, old, info) : mine, theirs)
     this.saver.drop()
     this.asked = new Set()
     this.set({ app, project: theirs, boxId: null, adding: false, skinLook: false, thumbs: {}, followNote: null, page: 'upscale', canUndo: this.history.canUndo, canRedo: this.history.canRedo })
@@ -226,14 +249,13 @@ export class Store {
 
   /** Runs a call and shows its sentence when it did not work. */
   async run<T>(call: Promise<Answer<T>>): Promise<Answer<T>> {
-    let answer: Answer<T>
-    try {
-      answer = await call
-    } catch {
-      answer = { ok: false, message: 'That did not work. Try it again, or close the app and open it again.' }
-    }
+    const answer = await this.answerOf(call)
     if (!answer.ok) this.error(answer.message)
     return answer
+  }
+
+  private answerOf<T>(call: Promise<Answer<T>>): Promise<Answer<T>> {
+    return call.catch(() => ({ ok: false, message: BROKEN }))
   }
 
   // ---------- pages and dialogs ----------
@@ -373,7 +395,8 @@ export class Store {
   private edit(project: Project, tag: string | null, more: Partial<State> = {}): void {
     const old = this.state.project
     if (!old || project === old) return
-    this.history.push(snapshotOf(old), tag, this.now())
+    const choices = changedChoices(old, project)
+    this.history.push({ ...snapshotOf(old), ...(choices && { choices }) }, tag, this.now())
     this.put(project, more)
   }
 
@@ -387,21 +410,32 @@ export class Store {
     })
   }
 
-  private restore(s: Snapshot | null): void {
+  /** What cannot stay on the screen with this project: a box that is gone or does not count, or the look at a skin that is off. */
+  private fitting(project: Project): Partial<State> {
+    const boxes = usesBoxes(project.mode)
+    return {
+      boxId: boxes ? (boxOf(project, this.state.boxId)?.id ?? null) : null,
+      ...(boxes ? {} : { adding: false }),
+      ...(project.mode === 'hdr' || (takesSkin(project.mode) && !project.skin.on) ? { skinLook: false } : {})
+    }
+  }
+
+  private restore(step: Snapshot | null): void {
     const { project } = this.state
-    if (!s || !project) return
+    if (!step || !project) return
+    const { choices, ...s } = step
     // Steps from before the cuts were found do not know them.
-    const next = { ...project, ...s, ...(s.cuts ? {} : { cuts: project.cuts, skipped: project.skipped }) }
-    this.put(next, { followNote: null, boxId: boxOf(next, this.state.boxId)?.id ?? null, ...(takesSkin(next.mode) && !next.skin.on ? { skinLook: false } : {}) })
+    const next = { ...project, ...s, ...choices, ...(s.cuts ? {} : { cuts: project.cuts, skipped: project.skipped }) }
+    this.put(next, { followNote: null, ...this.fitting(next) })
     this.wantThumbs()
   }
 
   undo(): void {
-    if (this.state.project) this.restore(this.history.undo(snapshotOf(this.state.project)))
+    if (this.state.project) this.restore(this.history.undo(snapshotOf(this.state.project), this.state.project))
   }
 
   redo(): void {
-    if (this.state.project) this.restore(this.history.redo(snapshotOf(this.state.project)))
+    if (this.state.project) this.restore(this.history.redo(snapshotOf(this.state.project), this.state.project))
   }
 
   private editShots(edit: Edit): void {
@@ -476,7 +510,7 @@ export class Store {
 
   private full(project: Project): boolean {
     if (project.boxes.length < MAX_BOXES) return false
-    this.info(`A project holds up to ${MAX_BOXES} boxes. Remove one first.`)
+    this.info(FULL)
     return true
   }
 
@@ -539,25 +573,40 @@ export class Store {
   /** The box goes with the face that is in it on the frame that is shown, through its whole shot. */
   async followFace(id: string): Promise<void> {
     this.player.pause()
+    const a = await this.track(id, this.player.getState().frame, null)
+    if (a.ok) {
+      if (this.boxOnStage()?.id !== id) this.info(a.value) // the note is in the box, which is closed
+    } else if (a.tone) this.toast(a.tone, a.message)
+  }
+
+  /** There while a face is being followed, another one each time. Main tells it too, but with a little delay. */
+  private tracking: object | null = null
+
+  private async track(id: string, frame: number, tag: string | null): Promise<Tracked> {
+    const no = (message: string, tone: Toast['tone'] | null = null): Tracked => ({ ok: false, message, tone })
+    const gone = 'The box is not there any more.'
     const find = (): { box: Box; shot: Shot; is: string } | null => {
       const box = boxOf(this.state.project, id)
       const shots = this.shots()
       const shot = box && shots[shotOfBox(box, shots)]
       return box && shot ? { box, shot, is: JSON.stringify([this.file?.stamp, shot, box.keys, box.size, box.moves]) } : null
     }
-    const { frame } = this.player.getState()
     const old = find()
-    if (!old || !this.file) return
+    if (!old || !this.file) return no(gone)
     const { box, shot } = old
     this.set({ followNote: null })
-    const a = await this.run(this.api.followFace({ box: id, frame, shot: [shot.start, shot.end], centre: shownMiddle(this.file, centreAt(box, frame, shot), box.size), size: box.size }))
+    const mine = (this.tracking = {})
+    const a = await this.answerOf(this.api.followFace({ box: id, frame, shot: [shot.start, shot.end], centre: shownMiddle(this.file, centreAt(box, frame, shot), box.size), size: box.size }))
     const { project } = this.state
-    if (!a.ok || !a.value || !project || !this.file) return
-    if (find()?.is !== old.is) return this.info('The box was changed meanwhile, so it was left as it is.')
-    this.edit(followed(project, this.file, id, a.value), null)
+    if (this.tracking === mine) this.tracking = null
+    if (!a.ok) return no(a.message, 'error')
+    if (!a.value) return no('Following the face was cancelled, so the box was left as it is.')
+    if (!project || !this.file) return no(gone)
+    if (find()?.is !== old.is) return no('The box was changed meanwhile, so it was left as it is.', 'info')
+    this.edit(followed(project, this.file, id, a.value), tag)
     const text = followText(a.value, box.size)
     this.set({ followNote: { box: id, text } })
-    if (this.boxOnStage()?.id !== id) this.info(text) // the note is in the box, which is closed
+    return { ok: true, value: text }
   }
 
   stopFollowing(): void {
@@ -705,9 +754,8 @@ export class Store {
     if (starting) return
     const check = startCheck(app, project)
     if (!check.ok) return this.info(check.reason)
-    if (project?.mode === 'taomate') {
-      if (!agreed && app.settings.h3Licence?.version !== H3_LICENCE) return this.set({ dialog: { kind: 'h3', busy: false } })
-    } else if (project?.mode !== 'skin' && !agreed && app.settings.licences.ltx !== LICENCES.ltx) return this.set({ dialog: { kind: 'license', which: 'ltx', busy: false } })
+    const licence = project && !agreed ? licenceToAgree(app, project.mode) : null
+    if (licence) return this.set({ dialog: licence === 'h3' ? { kind: 'h3', busy: false } : { kind: 'license', which: 'ltx', busy: false } })
     this.player.pause()
     this.set({ starting: true, closedJob: app.job?.id ?? null })
     await this.saver.flush()
@@ -765,6 +813,98 @@ export class Store {
     const a = await this.run(this.api.agreeH3(basis))
     this.set({ dialog: a.ok ? null : { kind: 'h3', busy: false } })
     if (a.ok && this.state.project?.mode === 'taomate') await this.start(true)
+  }
+
+  // ---------- commands from outside ----------
+
+  /** The mouse holds a box. What comes from outside waits until it lets go, so that the two do not pull at the same thing. */
+  private held: { over: Promise<void>; letGo: () => void } | null = null
+  private steps = 0
+
+  hold(on: boolean): void {
+    if (on === (this.held !== null)) return
+    if (this.held) {
+      this.held.letGo()
+      this.held = null
+    } else {
+      let letGo: () => void = () => undefined
+      const over = new Promise<void>((resolve) => (letGo = resolve))
+      this.held = { over, letGo }
+    }
+  }
+
+  /** The keyboard is in the picture or in the fields of a box right now. Choosing another box would take it away. App.tsx knows. */
+  handsOn: () => boolean = () => false
+
+  /** Carries out a command of the command line or the helper (docs/commands.md). Main has the project before this answers. */
+  async perform(command: Outside): Promise<Answer<ProjectView>> {
+    try {
+      await this.freshen()
+      while (this.held) {
+        await this.held.over
+        await this.freshen()
+      }
+      const { app } = this.scene()
+      if (command.only?.open !== undefined && command.only.open !== app.source?.turn) throw new Refused('Another file or project was opened meanwhile, so nothing was changed.')
+      const { projects } = this
+      const said = await this.carryOut(command)
+      const saved = await this.handOver()
+      if (!saved.ok) return saved
+      await this.freshen()
+      const scene = this.scene()
+      if (this.projects !== projects) throw new Refused('Another file or project was opened meanwhile.')
+      return { ok: true, value: { ...(said !== null && { said }), ...viewOf(scene, this.history.canUndo, this.history.canRedo) } }
+    } catch (e) {
+      return { ok: false, message: e instanceof Refused ? e.message : BROKEN }
+    }
+  }
+
+  private scene(): Scene {
+    const { app, project } = this.state
+    if (!app.source || !project) throw new Refused('No video or picture is open. Open one first.')
+    return { app, project, info: app.source.info, frame: this.player.getState().frame }
+  }
+
+  /** Main gets the project, also when an earlier save did not work. */
+  private handOver(): Promise<Answer> {
+    if (this.saver.lost && this.state.project) this.saver.change(this.state.project)
+    return this.saver.flush()
+  }
+
+  private async carryOut({ cmd, args }: Outside): Promise<string | null> {
+    const scene = this.scene()
+    if (cmd === 'show') return null
+    if (cmd === 'undo' || cmd === 'redo') {
+      if (!(cmd === 'undo' ? this.history.canUndo : this.history.canRedo)) return `Nothing changed: there is nothing to ${cmd}.`
+      this[cmd]()
+      return cmd === 'undo' ? 'The last change was taken back.' : 'The change that was taken back is there again.'
+    }
+    if (cmd === 'follow') {
+      const { box, frame } = followFrom(scene, args)
+      if (this.tracking) throw new Refused('Another face is being followed. Wait until that is done.')
+      this.reveal(box.id, frame)
+      const a = await this.track(box.id, frame, null)
+      if (!a.ok) throw new Refused(a.message)
+      return a.value
+    }
+    const step = STEPS[cmd]?.(scene, args)
+    if (!step) throw new Refused(`The window cannot do ${cmd}.`)
+    const tag = `command-${++this.steps}`
+    this.edit(step.project, tag, this.fitting(step.project))
+    this.wantThumbs()
+    this.reveal(step.box, step.frame)
+    if (cmd !== 'add-box' || !args.follow || !step.box || step.frame === undefined) return step.said
+    // The box is made by now and stays, whatever becomes of the face.
+    const problem = followProblem(scene) ?? (this.tracking ? 'Another face is being followed.' : null)
+    const a = problem ? { ok: false as const, message: problem } : await this.track(step.box, step.frame, tag)
+    return `${step.said} ${a.ok ? a.value : `It does not follow a face: ${a.message}`}`
+  }
+
+  /** Shows what was changed, as if the person had done it, but never under their hands. */
+  private reveal(box: string | undefined, frame: number | undefined): void {
+    if (this.state.adding || this.handsOn()) return
+    if (frame !== undefined) this.player.seek(frame)
+    if (box) this.showBox(box)
   }
 
   // ---------- keys ----------

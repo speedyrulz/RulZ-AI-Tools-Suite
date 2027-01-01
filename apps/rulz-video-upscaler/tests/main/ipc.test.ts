@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url'
 import { describe, expect, it, vi } from 'vitest'
 import { PROD_CSP, productionCsp } from '../../electron.vite.config'
 import { keepAwake } from '../../src/main/keepAwake'
-import { registerIpc, STATE_CHANNEL } from '../../src/main/ipc'
+import { COMMAND_CHANNEL, registerIpc, STATE_CHANNEL } from '../../src/main/ipc'
 import { isTrustedSender, isTrustedUrl, type SenderEventLike } from '../../src/main/trust'
 import { APP_DIR, startApp } from './helpers'
 
@@ -43,8 +43,8 @@ describe('window.upscaler', () => {
     const api = names(/export interface Api \{\n([^]*?)\n\}/.exec(types)![1])
     expect(names(/const api: Api = \{\n([^]*?)\n\}/.exec(preload)![1])).toEqual(api)
     for (const [, channel] of preload.matchAll(/^ {2}\w+: .*call(?:<never>)?\('(\w+)'\)/gm)) expect(api).toContain(channel)
-    expect(Object.keys((await startApp()).app.calls).sort()).toEqual(api.filter((n) => n !== 'onState'))
-    expect(preload).toContain(`'${STATE_CHANNEL}'`)
+    expect(Object.keys((await startApp()).app.calls).sort()).toEqual(api.filter((n) => n !== 'onState' && n !== 'onCommand'))
+    for (const channel of [STATE_CHANNEL, COMMAND_CHANNEL]) expect(preload).toContain(`'${channel}'`)
   })
 
   it('loads nothing from the web', () => {

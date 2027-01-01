@@ -110,6 +110,7 @@ export function App(props: { store: Store }): React.JSX.Element {
 
   useEffect(() => {
     store.listen()
+    store.handsOn = () => document.hasFocus() && document.activeElement?.closest('[data-stage], .vu-boxedit') != null
     const leave = (): void => store.leave()
     const hidden = (): void => {
       if (document.visibilityState === 'hidden') store.leave()
