@@ -552,6 +552,9 @@ only your own voice or a voice you have permission to use.
 - **Recordings.** Put `.wav`, `.mp3`, `.flac`, `.m4a`, `.aac`, `.ogg` or `.opus` files in the dataset, alone or beside
   pictures and clips. *Frames per training clip* can stay at 1. Use one spoken line per file, with a `.txt` of the
   same name holding the exact words.
+
+<details><summary>Length, loss weight, audio preservation, hearing it and resuming</summary>
+
 - **Length.** A recording trains up to 15.083 seconds. A longer one trains its start only, with a warning; one under
   0.3 seconds is skipped. The end is padded with silence to the next length H3 takes. A completely silent file stops
   the run and is named.
@@ -574,6 +577,8 @@ only your own voice or a voice you have permission to use.
   animated WebP. At 1 the samples are silent pictures.
 - **Resuming.** A training state saved before 4.121.0 resumes without sound. To add sound, start a new run, or set
   `resume_from` to the LoRA.
+
+</details>
 
 ## Module dropout (4.120.0)
 

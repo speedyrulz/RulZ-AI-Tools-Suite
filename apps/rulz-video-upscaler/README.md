@@ -4,11 +4,16 @@ A Windows app that makes videos and pictures bigger and sharper on your own NVID
 press Start, then compare before and after. Nothing is uploaded: the work is done on your PC. Part of the RulZ AI Tools
 family.
 
-**What to expect:** it was tested with real renders on one clip and one card, an RTX 4060 Ti with 16 GB. Scenery and things that
-move slowly came out a little crisper than with plain enlarging. The gain is modest, and the real Full HD version of that clip still
-looked clearly better. Small faces that move fast gained nothing: the model redraws them wrong, so the app keeps your clip there and
-they are only enlarged. TaoMate was tried on two close-ups of faces, on an RTX 4060 Ti and an RTX 5070 Ti: hair, eyes and skin came out clearly sharper and the
-people stayed themselves, but some skin marks were made up. Real skin was tried on real close-ups of two people. HDR, 2K and still pictures were not tried on a card yet.
+**What to expect:** it was tested with real renders on one clip and one card, an RTX 4060 Ti with 16 GB.
+
+- Scenery and things that move slowly came out a little crisper than with plain enlarging. The gain is modest, and the real
+  Full HD version of that clip still looked clearly better.
+- Small faces that move fast gained nothing: the model redraws them wrong, so the app keeps your clip there and they are
+  only enlarged.
+- TaoMate was tried on two close-ups of faces, on an RTX 4060 Ti and an RTX 5070 Ti: hair, eyes and skin came out clearly
+  sharper and the people stayed themselves, but some skin marks were made up.
+- Real skin was tried on real close-ups of two people.
+- HDR, 2K and still pictures were not tried on a card yet.
 
 **[Download](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/releases)** (or install it from the [RulZ AI Tools Suite](https://github.com/speedyrulz/RulZ-AI-Tools-Suite) launcher, under **Video**) · **[Wiki](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Video-Upscaler)**
 
@@ -127,19 +132,24 @@ things in the video, and it copies their real detail: skin, hair, fabric, letter
 - Videos only, and none that are HDR.
 
 **Who may use it:** the license of MiniMax H3 is written for everywhere but the US, the EU, the UK and South Korea, also for what you
-make with it. In the US you can use it here for personal, non-commercial purposes only. For anything commercial there, and for any use
-in the EU, the UK and South Korea, you need [permission from MiniMax](https://platform.minimax.io/h3-license) first. TaoMate's own files
-are for academic research and demonstration only, not for commercial use, wherever you are. The app asks which case is yours before the
-first render. Say clearly that your results were made with AI when you show them in public, and do not use them to improve other AI
-models. Forbidden use can be reported on the
-[issues page](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/issues).
+make with it.
+
+- In the US you can use it here for personal, non-commercial purposes only.
+- For anything commercial there, and for any use in the EU, the UK and South Korea, you need
+  [permission from MiniMax](https://platform.minimax.io/h3-license) first.
+- TaoMate's own files are for academic research and demonstration only, not for commercial use, wherever you are.
+- The app asks which case is yours before the first render.
+- Say clearly that your results were made with AI when you show them in public, and do not use them to improve other AI models.
+- Forbidden use can be reported on the [issues page](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/issues).
 
 The first TaoMate render downloads its models, about 42 GB. It needs none of the LTX models.
 
 **What a real render showed** (one clip, two close-ups of 2.5 seconds, 640 pixels wide, made four times bigger on two cards with 16 GB):
-each shot took about 6 minutes on an RTX 4060 Ti and 3 on an RTX 5070 Ti. About 5 GB of the card and 32 to 47 GB of main memory were in use. Hair, eyes and skin were clearly sharper
-than with plain enlarging, and both people were easy to recognize. The skin is not exactly the real one: small marks are made up, and
-more of them without a photo.
+
+- Each shot took about 6 minutes on an RTX 4060 Ti and 3 on an RTX 5070 Ti.
+- About 5 GB of the card and 32 to 47 GB of main memory were in use.
+- Hair, eyes and skin were clearly sharper than with plain enlarging, and both people were easy to recognize.
+- The skin is not exactly the real one: small marks are made up, and more of them without a photo.
 
 ### Real skin
 

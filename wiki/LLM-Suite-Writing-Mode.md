@@ -40,7 +40,7 @@ New in 0.52.0. A guided story walks you through setting up the story bible with 
 **Forms**
 
 - Saving writes the normal story bible files, so everything stays editable in the Editor.
-- An entry's own settings (priority, **Always include**, aliases) are kept.
+- An entry's own settings (priority, **In every request**, aliases) are kept.
 - Forms keep their text while you move between them. Leaving Guided, or opening, closing or creating another project, asks first when a form has unsaved changes.
 
 **Suggestions**
@@ -335,9 +335,9 @@ Entries for characters, places and things. Each is put into a request only when 
 <details>
 <summary>More details</summary>
 
-Entries for characters, places, objects and anything else, each with a name, aliases, keyword triggers, a priority and an **Always include** switch. An entry is put into a request when:
+Entries for characters, places, objects and anything else, each with a name, aliases, keyword triggers, a priority and an **In every request** switch. An entry is put into a request when:
 
-- it is set to **Always include**, or it is the scene's POV or one of the characters present;
+- it is set to **In every request**, or it is the scene's POV or one of the characters present;
 - its name, an alias or a trigger appears in the scene's beats, the text before the cursor, the selection or your note (whole words, any letter case; in Chinese, Japanese and Korean text also when other letters follow directly);
 - it was used earlier in the same scene;
 - another included entry mentions it (at half priority).

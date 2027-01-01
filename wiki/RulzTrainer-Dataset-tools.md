@@ -49,6 +49,8 @@ Open a dataset to:
 **Several datasets** can train in one run (tick them with **Train on this dataset**, or in the Train tab's Dataset
 section). Each dataset has its own row with:
 
+<details><summary>The settings of a dataset row</summary>
+
 - **Own resolutions** (none picked: the run's training resolutions) and **Repeats**, how often each image comes up per
   epoch (a dataset at 2 counts twice as much as one at 1).
 - **Loss weight** (above 0, default 1): multiplies the loss of every picture of the dataset, so 0.5 trains it half as
@@ -61,6 +63,8 @@ section). Each dataset has its own row with:
   training ([Training options](RulzTrainer-Training-options#edit-training-with-fibo-20-4220)).
 - **Face probe prompt** and **Body probe prompt**, shown with LoRA Isolation (see
   [One likeness check per person](#one-likeness-check-per-person-4280)).
+
+</details>
 
 A folder of ordinary pictures of other subjects of the same kind can also train beside your datasets as a
 regularisation set; that is set on the Train tab, not here

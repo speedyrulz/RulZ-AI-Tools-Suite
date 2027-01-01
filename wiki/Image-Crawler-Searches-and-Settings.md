@@ -260,12 +260,17 @@ The results of a signed-in search can be viewed and downloaded like any other se
 
 **What keeps your account safe while signed in:**
 
+<details>
+<summary>What the guard blocks</summary>
+
 - The crawler never opens an address that looks like log out, delete, remove, unsubscribe or deactivate: not as a
   link, a start address (refused) or a redirect step.
 - Every request of the page and its frames (pictures, scripts, the page's own requests and WebSockets) is checked by
   the browser, each redirect step included.
 - A window the page opens gets every request blocked and is closed at once; the crawl's page stays where it is.
 - Background workers do not start, and the page cannot send requests meant to outlive it (beacons, pings).
+
+</details>
 
 **Limits:**
 

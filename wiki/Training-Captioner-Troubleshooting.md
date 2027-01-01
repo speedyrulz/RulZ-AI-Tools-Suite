@@ -46,7 +46,11 @@ The address answered with a web page or with nothing. Check **Endpoint URLs** in
 The key was probably copied from a page that shows it shortened (`sk-1234…5678`). Copy the whole key and paste it again.
 
 ### Empty captions / "Ran out of tokens before answering"
-A thinking model spent its whole token budget reasoning, or stopped in the middle of its thinking. The image is marked red and nothing is saved, so the `.txt` never ends up holding just your prefix or the model's half-finished notes (versions before 1.3.0 could save those; look for captions that are only your prefix, or that contain `<think>`). Tick **Disable thinking** (Settings ▸ Generation), or if you want thinking, raise **Max new tokens** and set a sensible **Thinking limit**. For an external server, turn thinking off in that program.
+A thinking model spent its whole token budget reasoning, or stopped in the middle of its thinking.
+
+The image is marked red and nothing is saved, so the `.txt` never ends up holding just your prefix or the model's half-finished notes (versions before 1.3.0 could save those; look for captions that are only your prefix, or that contain `<think>`).
+
+Tick **Disable thinking** (Settings ▸ Generation), or if you want thinking, raise **Max new tokens** and set a sensible **Thinking limit**. For an external server, turn thinking off in that program.
 
 ### "Model returned an empty caption"
 Usually the same cause as above, or the model refused. Try another prompt or model. Nothing is saved for that image.

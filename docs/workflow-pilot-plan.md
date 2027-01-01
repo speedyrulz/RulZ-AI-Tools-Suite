@@ -1,19 +1,33 @@
 # Workflow pilot: plan
 
-Written 2026-12-20. Status: every stage is built and released; stage 6 came with launcher 1.65.0, where **Workflows** is on for
-everyone. What comes next is in `workflow-creator-needs.md`. How it went: stage 0 is done, the owner approved the drawings on the same day. Stage 1, the
-runner, is built (launcher 1.51.0) and described in `workflow-runner.md`. Stage 2, the apps' step commands, is built
-(launcher 1.52.0) and described in `workflow-steps.md`; they have run through the runner with pretend models only, no
-real model, GPU or rental yet. Stage 3, the window, is built (launcher 1.53.0, behind the setting **Workflows (preview)**).
-Stage 5, part 1 (training and testing on a rented vast.ai machine) is built (launcher 1.62.0, Trainer 5.26.0) and was tried
-on two rented RTX 4090 on 2026-12-27 and 2026-12-28: one run to the end, and one whose runner was ended by force during the
-training, resumed, then stopped. Both machines were deleted by the workflow, for $1.13 at most together. Not tried on a real
-machine: one that runs out of its hours, and one left stopped because a file is missing. Part 2, captioning on a rented
-machine, is built (launcher 1.64.0, Captioner 2.15.0). The Captioner's command was tried on four rented RTX 3090 on 2026-12-29, for
-$0.43 together: a stop during the download, a machine whose hour ran out, and one run to the end (10 pictures, 20 minutes) that
-replaced a machine that was too slow by itself. All four were deleted by the command. Not tried on a real machine: the caption
-step started from the window, a whole workflow with both rentals, and a machine that is stopped instead of deleted. Since Trainer 5.35.0
-a training machine that is far too slow is replaced as well (the rules are in `workflow-steps.md`), tried on the pretend vast.ai only.
+Written 2026-12-20. Status: every stage is built and released; stage 6 came with launcher 1.65.0, where **Workflows** is
+on for everyone. What comes next is in `workflow-creator-needs.md`. How it went: stage 0 is done, the owner approved the
+drawings on the same day.
+
+Stage 1, the runner, is built (launcher 1.51.0) and described in `workflow-runner.md`. Stage 2, the apps' step commands,
+is built (launcher 1.52.0) and described in `workflow-steps.md`; they have run through the runner with pretend models
+only, no real model, GPU or rental yet.
+
+Stage 3, the window, is built (launcher 1.53.0, behind the setting **Workflows (preview)**).
+
+Stage 5, part 1 (training and testing on a rented vast.ai machine) is built (launcher 1.62.0, Trainer 5.26.0) and was
+tried on two rented RTX 4090 on 2026-12-27 and 2026-12-28: one run to the end, and one whose runner was ended by force
+during the training, resumed, then stopped.
+
+Both machines were deleted by the workflow, for $1.13 at most together. Not tried on a real machine: one that runs out
+of its hours, and one left stopped because a file is missing.
+
+Part 2, captioning on a rented machine, is built (launcher 1.64.0, Captioner 2.15.0).
+
+The Captioner's command was tried on four rented RTX 3090 on 2026-12-29, for $0.43 together: a stop during the download,
+a machine whose hour ran out, and one run to the end (10 pictures, 20 minutes) that replaced a machine that was too slow
+by itself.
+
+All four were deleted by the command. Not tried on a real machine: the caption step started from the window, a whole
+workflow with both rentals, and a machine that is stopped instead of deleted.
+
+Since Trainer 5.35.0 a training machine that is far too slow is replaced as well (the rules are in `workflow-steps.md`),
+tried on the pretend vast.ai only.
 
 The pilot is the first step towards **RulZ AI Studio**, one app that holds every tool as a module. It builds **one
 fixed, fully automated workflow**: collect pictures, prepare them, caption them, train a LoRA on them and test it. You set it up
@@ -281,9 +295,12 @@ start the runner checks free disk space.
 
 ## Each step
 
-**Collect** (`crawl`, in `crawler_app`). Starts the Crawler's own server hidden, on free ports and on the chosen card only,
-drives it through the web API it has today, exports the result and ends what it started. Settled in stage 2: no second server
-is needed, the Crawler's own classes run inside the command (`workflow-steps.md`), also while the app is open. Uses the sign-in only if the user ticked it.
+**Collect** (`crawl`, in `crawler_app`). Starts the Crawler's own server hidden, on free ports and on the chosen card
+only, drives it through the web API it has today, exports the result and ends what it started.
+
+Settled in stage 2: no second server is needed, the Crawler's own classes run inside the command (`workflow-steps.md`),
+also while the app is open. Uses the sign-in only if the user ticked it.
+
 Whether `robots.txt` is followed is shown in the step's card, with the Crawler's own setting as it is. A run that pauses
 because the model server is gone is restarted once, then fails.
 
@@ -347,10 +364,11 @@ test makes sure it never calls `destroy` from `vastApi.ts`.
   Arming it at first contact, as today, leaves a gap: if this PC goes off between the rent and the first contact,
   nothing would stop the machine. If the timer is not running at first contact, the workflow ends the rental and says why.
 - **Train and test on one machine.** Today a machine is stopped or deleted 3 minutes after its send ends, so before the
-  test could start, and *leave running* arms no timer. A workflow's send gets a fourth choice, *hold*: the machine stays,
-  both timers stay armed. The end-of-run action then belongs to the last step on that machine, as its own command. It
-  follows the contract's rules with one change: today any test output on the machine turns *delete* into *stop*; for a
-  workflow it may be deleted once the test files are on this PC and checked too.
+  test could start, and *leave running* arms no timer.
+  - A workflow's send gets a fourth choice, *hold*: the machine stays, both timers stay armed. The end-of-run action
+    then belongs to the last step on that machine, as its own command.
+  - It follows the contract's rules with one change: today any test output on the machine turns *delete* into *stop*;
+    for a workflow it may be deleted once the test files are on this PC and checked too.
 - A training run that will not fit the time left is refused before it starts, when the Trainer knows its step time.
 - The launcher's Rentals page shows the ids above as belonging to a workflow.
 

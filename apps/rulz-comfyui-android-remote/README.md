@@ -36,12 +36,12 @@ installing from your browser when Android asks). A newer APK installs over the c
   video and audio player, before/after slider, text), save to the phone, share, and "Reuse
   settings", which loads a past job's values into its workflow's run screen. Video workflows that
   contain KJNodes' "Model Preview Override" node show a looping animated preview while sampling.
-- **Phase 5, built, device check pending** — background and polish. A run started on the phone is
-  followed with the screen off: a notification shows its progress and live preview, and another
-  one announces the result. After any disconnect the app asks the server what happened meanwhile.
-  A value the server refuses is marked on the run screen with the server's message. Several
-  servers can be saved and switched between, images shared from other apps become a workflow's
-  input, and the server's memory can be freed from the phone.
+- **Phase 5, built, device check pending** — background and polish. A run started on the phone is followed with the
+  screen off: a notification shows its progress and live preview, and another one announces the result.
+  - After any disconnect the app asks the server what happened meanwhile. A value the server refuses is marked on the
+    run screen with the server's message.
+  - Several servers can be saved and switched between, images shared from other apps become a workflow's input, and the
+    server's memory can be freed from the phone.
 
 ## Layout
 
