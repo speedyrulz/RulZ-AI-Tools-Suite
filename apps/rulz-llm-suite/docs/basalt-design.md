@@ -144,4 +144,9 @@ settings are KV format, draft window, faster repeated text (where the model has 
 ## 8. Not done
 
 - Nothing here was measured by the app's own tests on a GPU: they use a fake server, and Basalt's `--mock-engine` server.
-- Decensoring, custom chat templates, tensor rules and GPU layer counts are llama.cpp features and have no counterpart.
+- Custom chat templates, tensor rules and GPU layer counts are llama.cpp features and have no counterpart.
+- The decensor works from a map file only. A refusal map is a llama.cpp control vector, and Basalt applies one as
+  `--adapter FILE,mode=project` at the residual stream, which is the same operation; the app passes the map as an adapter
+  without a name, so it is always on, and the strength is the adapter's `scale`. Working a map out needs the model's
+  hidden states, which Basalt's API does not hand out, so the map has to be made by a llama.cpp build of the fork for the
+  same model. Only the architectures in `BASALT_ADAPTER_ARCHS` declare the residual place a control vector needs.

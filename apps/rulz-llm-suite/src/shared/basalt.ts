@@ -4,7 +4,8 @@
 // docs/basalt-design.md describes the whole. (types.ts holds the load settings and must not import this file: the phone
 // app copies types.ts.)
 import { isLocalInstance, isLocalModel, type SamplerSupport } from './cloud'
-import type { BasaltDrafter, LoadedInstance, ModelEntry, ReasoningEffort } from './types'
+import { splitArgs } from './engineOptions'
+import type { BasaltDrafter, BasaltLoad, LoadedInstance, ModelEntry, ReasoningEffort } from './types'
 
 export const BASALT_REPO = 'jesdga95/basalt'
 /** "owner/name" as GitHub allows it. */
@@ -65,8 +66,53 @@ export const BASALT_LOOKUP_ARCHS: readonly string[] = ['qwen4exp', 'deepseek41',
 /** The model has Basalt's prompt lookup. */
 export const hasLookup = (architecture: string | undefined): boolean => !!architecture && BASALT_LOOKUP_ARCHS.includes(architecture)
 
-/** The architectures whose adapters (LoRA) Basalt can load. */
+/**
+ * The architectures whose adapters (LoRA) Basalt can load. A control vector needs the same four: Basalt applies one at a
+ * model's residual stream, and only these declare that place.
+ */
 export const BASALT_ADAPTER_ARCHS: readonly string[] = ['qwen4exp', 'museglimmer', 'mistral5', 'deepseek41']
+
+/**
+ * The model takes a control vector, which is what a refusal map is: Basalt removes its direction from the residual stream
+ * (`--adapter FILE,mode=project`), the same operation as llama.cpp's --decensor.
+ */
+export const hasControlVector = (architecture: string | undefined): boolean => !!architecture && BASALT_ADAPTER_ARCHS.includes(architecture)
+
+/** The KV formats Qwen4's batch windows have kernels for; fp16 only while it is not resident (--kv-resident). */
+const QWEN4EXP_BATCH_KV: readonly string[] = ['int8', 'k8v5', 'nvfp4', 'fp16']
+/** Basalt's core::kElasticKvBaseBatch: a Qwen4 start at or below this context keeps no batch slot, so it takes no adapter. */
+const ELASTIC_KV_BASE = 4096
+
+/**
+ * Why this load can carry neither an adapter nor a control vector, or null when it can. These are the gates Basalt's own
+ * load path has (`read_adapters` per model, `no_adapters`, `batch_slots_off_reason`), not only the prose of its
+ * docs/configuration/adapters.md: each of them ends the start, so the app leaves the adapter out instead. It cannot see
+ * everything Basalt checks -- a Muse Glimmer 8-bit or mixed STQ/NVFP4 pack takes none either, and only the pack knows --
+ * so a start can still fail; basaltFailure's advice says what to do then. `kv` is the format a load really passes (kvOf),
+ * not the setting, because 'auto' picks one. `moreGpus` is how many cards help, because Basalt takes --gpu-mode only with
+ * more than one.
+ */
+export function basaltAdapterBlock(
+  architecture: string | undefined,
+  load: { gpuMode: BasaltLoad['gpuMode']; moreGpus: number; kv: string | null; contextLength: number | null; extraArgs?: string }
+): string | null {
+  const { gpuMode, moreGpus, kv, contextLength, extraArgs = '' } = load
+  const several = moreGpus > 0
+  if (several && gpuMode === 'tensor') return 'Basalt loads none while the GPUs share the work as tensors'
+  // Qwen4 and Muse Glimmer refuse a layer split; Mistral 5 Nano takes one card or peer mode. DeepSeek 4.1 takes a split.
+  if (several && gpuMode === 'split' && architecture !== 'deepseek41') return "Basalt loads none for this model while the GPUs split the model's layers"
+  if (architecture === 'qwen4exp') {
+    // Its adapters run in batch windows (qwen4exp/cli/kv_batch.hpp): they need a KV format that has those kernels, and a
+    // context over the elastic KV's base batch, or the start has no slot to run them in.
+    if (kv !== null && !QWEN4EXP_BATCH_KV.includes(kv)) return `Basalt loads none for this model with the ${kv} KV cache format`
+    if (contextLength !== null && contextLength <= ELASTIC_KV_BASE) return `Basalt loads none for this model with a context of ${ELASTIC_KV_BASE.toLocaleString('en-US')} tokens or less`
+    const given = splitArgs(extraArgs)
+    for (const flag of ['kv-resident', 'vram-elastic']) {
+      if (given.some((t) => t === `--${flag}` || t.startsWith(`--${flag}=`))) return `Basalt loads none for this model with --${flag} in the extra arguments`
+    }
+  }
+  return null
+}
 
 /** The app's effort level as Basalt names it; null = none set. */
 export const basaltEffort = (effort: ReasoningEffort): string | null => (effort === 'default' ? null : effort === 'minimal' ? 'low' : effort)
