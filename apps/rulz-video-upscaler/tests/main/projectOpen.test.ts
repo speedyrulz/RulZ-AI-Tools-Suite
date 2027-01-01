@@ -1,9 +1,11 @@
 // Saving and opening project files through the whole app.
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, promises as fs, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { describe, expect, it } from 'vitest'
-import type { OpenSource, Photo } from '@shared/types'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { OpenSource, Photo, Project } from '@shared/types'
 import { clip, put, startApp, until, type TestApp } from './helpers'
+
+afterEach(() => vi.restoreAllMocks())
 
 const PNG = Buffer.from('89504e470d0a1a0a0000000049454e44ae426082', 'hex')
 const source = (a: TestApp): OpenSource => a.state().source!
@@ -50,6 +52,33 @@ describe('saving a project as a file', () => {
     a.answers.save = () => join(a.root, 'clip.rulzupscale', 'x', 'a.rulzupscale')
     put(join(a.root, 'clip.rulzupscale'))
     expect((await a.call('saveProjectFile')).message).toMatch(/^The file could not be saved: /)
+  })
+
+  it('is not done without a photo that cannot be read, and waits a moment for a program that holds it', async () => {
+    const a = await startApp()
+    const file = await savedFile(a)
+    const before = readFileSync(file, 'utf8')
+    const read = fs.readFile.bind(fs) as (...all: unknown[]) => Promise<Buffer>
+    let codes: string[] = []
+    vi.spyOn(fs, 'readFile').mockImplementation((async (path: unknown, ...more: unknown[]) => {
+      const code = String(path).includes('photos') && codes.shift()
+      if (code) throw Object.assign(new Error(code), { code })
+      return read(path, ...more)
+    }) as never)
+    codes = ['EIO']
+    expect((await a.call('saveProjectFile')).message).toBe('The photo Anna.png could not be read: EIO. The file was not saved.')
+    expect(readFileSync(file, 'utf8')).toBe(before)
+    codes = ['EBUSY', 'EACCES']
+    expect((await a.call('saveProjectFile')).value).toMatchObject({ photos: 1 })
+    expect([codes, a.state().notice]).toEqual([[], null])
+  })
+
+  it('goes on without a photo that is gone, and says so', async () => {
+    const a = await startApp()
+    await savedFile(a)
+    rmSync(join(a.root, 'data', 'photos'), { recursive: true })
+    expect((await a.call('saveProjectFile')).value).toEqual({ name: 'Anna.rulzupscale', photos: 0, noted: [] })
+    expect(a.state().notice).toMatchObject({ tone: 'error', text: "The file was saved without Anna.png: this photo is not in the app's folder any more. Add it again, then save once more." })
   })
 
   it('waits for the cuts', async () => {
@@ -179,8 +208,97 @@ describe('opening a project file', () => {
     a.answers.confirm = [true]
     await a.call('openDropped', file)
     expect(source(a)).toMatchObject({ project: { mode: 'objects', skipped: [], boxes: [{ name: 'Face' }] }, opened: { revision: revision + 1, before: { skipped: [120], boxes: [{ name: 'Mine' }] } } })
-    expect(a.state().notice).toMatchObject({ tone: 'info', text: 'The project was opened. Undo brings back the boxes and shots that were here before.' })
+    expect(a.state().notice).toMatchObject({ tone: 'info', text: 'The project was opened. Undo brings back what was here before.' })
     expect(saved(a).map((p) => p.boxes[0].name)).toEqual(['Face'])
+  })
+
+  it('asks about words, Real skin and changed cuts too, but not about cuts the app found itself', async () => {
+    const a = await startApp()
+    await opened(a)
+    const plain = source(a).project
+    a.answers.save = (start) => start
+    const file = join(a.root, 'clips', 'clip.rulzupscale')
+    const save = async (change: Partial<Project>): Promise<void> => {
+      expect((await a.call('saveProject', { ...plain, ...change })).ok).toBe(true)
+      // What counts is also known when the video is not open any more.
+      await opened(a, clip(a.root, 'other.mp4'))
+    }
+    await a.call('saveProjectFile')
+    await save({ cuts: [0, 60, 90, 150] })
+    await a.call('openDropped', file)
+    await save({ taomate: { ...plain.taomate, text: 'She sings' } })
+    await a.call('openDropped', file)
+    await save({ skin: { ...plain.skin, on: true }, skipped: [120] })
+    await a.call('openDropped', file)
+    expect(asked(a)).toEqual(['changed cuts', 'words for TaoMate', '1 shot left out and Real skin'].map((what) => `This video already has a setup with ${what}. Replace it?`))
+    expect(a.state().notice).toBeNull()
+
+    // Nothing to ask about, and still not the same as before.
+    await save({ skin: { ...plain.skin, pores: 1.7 } })
+    await a.call('openDropped', file)
+    expect([asked(a).length, a.state().notice?.text]).toEqual([3, 'The project was opened. Undo brings back what was here before.'])
+    expect(source(a).opened!.before!.skin.pores).toBe(1.7)
+    const first = a.state().notice
+    await a.call('openDropped', file)
+    expect([source(a).project.skin.pores, a.state().notice]).toEqual([1, first])
+
+    const v = JSON.parse(readFileSync(file, 'utf8'))
+    put(file, JSON.stringify({ ...v, project: { ...v.project, cuts: [0, 50] } }))
+    await a.call('openDropped', file)
+    expect([asked(a).length, source(a).project.cuts]).toEqual([3, [0, 50]])
+  })
+
+  it('goes on to the next video, or to the question, when one cannot be read', async () => {
+    const a = await startApp()
+    const file = await savedFile(a, join(a.root, 'projects'))
+    await a.call('saveProject', { ...source(a).project, boxes: [] })
+    const v = JSON.parse(readFileSync(file, 'utf8'))
+    const broken = put(join(a.root, 'projects', 'broken.mp4'), 'video')
+    put(file, JSON.stringify({ ...v, source: { ...v.source, name: 'broken.mp4' } }))
+    expect((await a.call('openDropped', file)).ok).toBe(true)
+    expect([source(a).info.name, source(a).project.boxes.length, asked(a)]).toEqual(['clip.mp4', 1, []])
+
+    const b = await startApp()
+    renameSync(join(a.root, 'projects'), join(b.root, 'projects'))
+    const there = join(b.root, 'projects', 'Anna.rulzupscale')
+    b.answers.confirm = [true, true]
+    b.answers.file = join(b.root, 'projects', 'broken.mp4')
+    expect(await b.call('openDropped', there)).toEqual({ ok: true, value: null })
+    expect([asked(b), existsSync(broken)]).toEqual([Array(3).fill('Could not open broken.mp4.'), false])
+
+    // Another video would not help here.
+    const c = await startApp({ bare: true })
+    renameSync(join(b.root, 'projects'), join(c.root, 'projects'))
+    expect((await c.call('openDropped', join(c.root, 'projects', 'Anna.rulzupscale'))).message).toMatch(/engine is not set up/)
+    expect(asked(c)).toEqual([])
+  })
+
+  it('looks for the cuts again when there are thousands that the video has no room for, which could freeze the window', async () => {
+    const a = await startApp()
+    await savedFile(a)
+    const b = await elsewhere(a, { known: false, slow: 60 })
+    const there = join(b.root, 'clips', 'Anna.rulzupscale')
+    const v = JSON.parse(readFileSync(there, 'utf8'))
+    v.project.clock = { frames: 1_700_000, fps: 1000, start: 0, counted: true }
+    v.project.cuts = Array.from({ length: 99_999 }, (_v, i) => i * 17)
+    writeFileSync(there, JSON.stringify(v))
+    await b.call('openDropped', there)
+    expect(source(b)).toMatchObject({ looking: true, project: { cuts: null } })
+    expect(b.state().notice?.text).toBe('The cuts in this project do not fit the length of the video, so the app looks for them again.')
+    await settled(b)
+    expect(source(b).project.cuts).toEqual([0, 120])
+  })
+
+  it('believes the project when the file itself names a wrong length, as recordings of a browser do', async () => {
+    const a = await startApp()
+    await savedFile(a)
+    const b = await elsewhere(a, { known: false, slow: 60 })
+    const there = join(b.root, 'clips', 'Anna.rulzupscale')
+    const v = JSON.parse(readFileSync(there, 'utf8'))
+    Object.assign(v.project, { clock: { frames: 480, fps: 24, start: 0, counted: true }, cuts: [0, 300] })
+    writeFileSync(there, JSON.stringify(v))
+    await b.call('openDropped', there)
+    expect(source(b)).toMatchObject({ info: { frames: 480 }, project: { cuts: [0, 300] } })
   })
 
   it('opens the video with the own setup when that is to be kept', async () => {

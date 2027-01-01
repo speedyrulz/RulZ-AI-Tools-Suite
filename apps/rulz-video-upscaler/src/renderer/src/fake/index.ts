@@ -68,7 +68,7 @@ export async function makeFakeApi(): Promise<Api> {
   const own = scene === 'own'
 
   let state: AppState = {
-    seq: 1, version: '1.0.0', opening: null, notice: scene === 'project' ? { id: 1, tone: 'info', text: 'The project was opened. Undo brings back the boxes and shots that were here before.' } : null,
+    seq: 1, version: '1.0.0', opening: null, notice: scene === 'project' ? { id: 1, tone: 'info', text: 'The project was opened. Undo brings back what was here before.' } : null,
     settings: {
       theme, outputDir: 'C:\\Users\\You\\Videos\\RulZ Video Upscaler', engineDir: 'C:\\Users\\You\\AppData\\Local\\RulZ Video Upscaler\\engine', engineSource: own ? 'own' : 'app',
       ownWangp: own ? 'D:\\AI\\Wan2GP' : null, extraModels: null, gpu: null, keepLoaded: 5, licences: { ltx: withFile && scene !== 'open' ? LICENCES.ltx : null, wangp: engineOff ? null : LICENCES.wangp }, h3Licence: null
@@ -203,7 +203,7 @@ export async function makeFakeApi(): Promise<Api> {
       push({ source: state.source && { ...state.source, following: null } })
       const to = scene === 'follow-lost' ? Math.round((frame + end) / 2) : end - 1
       const keys = Object.fromEntries(Array.from({ length: Math.ceil((to - start + 1) / 4) }, (_, i) => [String(start + i * 4), [x + 90 * Math.sin((start + i * 4 - frame) / 9), y + 12 * Math.sin((start + i * 4 - frame) / 5)] as [number, number]]))
-      return done({ keys, size, from: start, to: start + (Object.keys(keys).length - 1) * 4, ends: [null, to < end - 1 ? 'gone' : null] })
+      return done({ keys, size, from: start, to: start + (Object.keys(keys).length - 1) * 4, tooLarge: false, ends: [null, to < end - 1 ? 'gone' : null] })
     },
     stopFollowing: () => (push({ source: state.source && { ...state.source, following: null } }), ok()),
     pickPhoto: () => done({ id: 'p1', name: 'sign-close-up.jpg', url: picture(80, 320, false) }),
@@ -218,9 +218,9 @@ export async function makeFakeApi(): Promise<Api> {
       const { source } = state
       push({
         known: state.known.filter((k) => k.id !== id),
-        ...(photo && source ? { source: { ...source, project: withoutPhoto(source.project, photo), revision: source.revision + 1 } } : {})
+        ...(photo && source ? { source: { ...source, project: withoutPhoto(source.project, [photo]), revision: source.revision + 1 } } : {})
       })
-      return ok()
+      return done(photo ? [photo] : [])
     },
     forgetEverything: () => (push({ known: [], source: null, job: null, results: state.results.map((r) => ({ ...r, spots: r.spots.map((s, i) => ({ ...s, name: `Box ${i + 1}` })) })) }), ok()),
     start: () => (runJob(), ok()),

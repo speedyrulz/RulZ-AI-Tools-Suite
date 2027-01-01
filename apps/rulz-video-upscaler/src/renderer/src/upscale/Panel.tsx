@@ -85,7 +85,7 @@ export function Panel(props: { store: Store; s: State; app: AppState; source: Op
         )}
         {(project.mode === 'skin' || takesSkin(project.mode)) && <RealSkin store={store} source={source} project={project} looking={s.skinLook} />}
         {project.mode === 'skin' ? null : usesBoxes(project.mode) ? (
-          <Boxes store={store} source={source} project={project} shots={shots} boxId={s.boxId} adding={s.adding} known={app.known} />
+          <Boxes store={store} source={source} project={project} shots={shots} boxId={s.boxId} adding={s.adding} known={app.known} note={s.followNote} />
         ) : project.mode === 'taomate' ? (
           <Taomate store={store} project={project} shots={shots} known={app.known} />
         ) : (

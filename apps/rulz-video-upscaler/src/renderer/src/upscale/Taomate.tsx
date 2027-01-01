@@ -2,6 +2,7 @@
 import { BookmarkPlus, ImagePlus, X } from 'lucide-react'
 import type { Shot } from '@shared/geometry'
 import { MAX_TAOMATE_PHOTOS, MAX_TAOMATE_TEXT, REPAINT, type Known, type Project, type TaomatePhoto } from '@shared/types'
+import { useKeptFocus } from '../hooks'
 import type { Store } from '../store'
 import { LinkButton } from '../dialogs/Dialogs'
 import { Slider } from '../ui/parts'
@@ -42,9 +43,10 @@ export function Taomate(props: { store: Store; project: Project; shots: Shot[]; 
   const { store, project, shots, known } = props
   const { photos, text, repaint } = project.taomate
   const { over, drop } = usePhotoDrop(store, (file) => void store.dropTaomatePhoto(file))
+  const kept = useKeptFocus<HTMLElement>('.vu-taophoto input, .vu-photo--empty')
   return (
     <>
-      <section className="vu-section" aria-labelledby="vu-tao-h" {...drop}>
+      <section className="vu-section" aria-labelledby="vu-tao-h" {...drop} {...kept}>
         <h2 id="vu-tao-h">Photos</h2>
         <p className="vu-hint">Sharp photos of the people and things in the video. TaoMate copies their real detail, so use only photos of people who agreed. You can also start without any.</p>
         {photos.length > 0 && <ul className="vu-taophotos">{photos.map((p, i) => <PhotoRow key={p.id} store={store} photo={p} number={i + 1} shots={shots} />)}</ul>}

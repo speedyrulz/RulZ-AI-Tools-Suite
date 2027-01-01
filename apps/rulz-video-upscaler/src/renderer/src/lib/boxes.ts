@@ -41,21 +41,21 @@ export const removeBox = (project: Project, id: string): Project => ({ ...projec
 export const MANY_KEYS = 20
 
 /** Puts the middle of the box somewhere. One that follows its subject gets a key on this frame, any other has one place. */
-export function placeBox(project: Project, info: SourceInfo, id: string, frame: number, centre: [number, number]): Project {
+export function placeBox(project: Project, info: SourceInfo, id: string, frame: number, centre: [number, number], shot: Shot = { start: 0, end: Infinity }): Project {
   return change(project, id, (b) => {
     const at = clampCentre(info, centre, b.size)
     if (!b.moves) return { ...b, keys: { [String(keyFrames(b)[0] ?? frame)]: at } }
-    return { ...b, keys: { ...b.keys, ...(keyFrames(b).length > MANY_KEYS && pulled(b, info, frame, at)), [String(frame)]: at } }
+    return { ...b, keys: { ...b.keys, ...(keysIn(b, shot).length > MANY_KEYS && pulled(b, info, frame, at, shot)), [String(frame)]: at } }
   })
 }
 
 /** The places within half a second of this frame, which go along with it, the closer the more. Otherwise a box with a place on nearly
  *  every frame would jump there and back. */
-function pulled(b: Box, info: SourceInfo, frame: number, to: [number, number]): Box['keys'] {
-  const [x, y] = centreAt(b, frame, { start: 0, end: Infinity })
+function pulled(b: Box, info: SourceInfo, frame: number, to: [number, number], shot: Shot): Box['keys'] {
+  const [x, y] = centreAt(b, frame, shot)
   const reach = Math.max(Math.round(info.fps / 2), 1)
   const moved: Box['keys'] = {}
-  for (const f of keyFrames(b)) {
+  for (const f of keysIn(b, shot)) {
     const share = 1 - Math.abs(f - frame) / reach
     const [a, c] = b.keys[String(f)] as [number, number]
     if (share > 0) moved[String(f)] = shownMiddle(info, [a + (to[0] - x) * share, c + (to[1] - y) * share], b.size).map((n) => Math.round(n * 100) / 100) as [number, number]
@@ -72,10 +72,10 @@ export function followed(project: Project, info: SourceInfo, id: string, { keys,
   })
 }
 
-/** What the person has to know about a face that was followed. null: nothing, the box goes with it all the way. */
-export function followText({ from, to, ends: [before, after], size }: Followed, oldSize: number): string | null {
-  const grown = size > oldSize + 0.005 ? 'The box was made larger so that the whole face fits.' : null
-  if (!before && !after) return grown
+/** What the person has to know about a face that was followed. */
+export function followText({ from, to, ends: [before, after], size, tooLarge }: Followed, oldSize: number): string {
+  const grown = tooLarge ? 'The box is as large as it can be, and the face is still larger.' : size > oldSize + 0.005 ? 'The box was made larger so that the whole face fits.' : ''
+  if (!before && !after) return `The face is followed through the whole shot.${grown ? ` ${grown}` : ''}`
   const where = before && after ? `from frame ${from + 1} to ${to + 1}` : after ? `up to frame ${to + 1}` : `from frame ${from + 1} on`
   const ends = [before, after]
   const why = !ends.includes('near') ? 'it is out of sight' : ends.includes('gone') ? 'it is out of sight or somebody else comes too close' : 'somebody else comes too close'

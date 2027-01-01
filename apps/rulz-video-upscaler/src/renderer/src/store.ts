@@ -60,6 +60,8 @@ export interface State {
   savingFile: boolean
   /** Files are being dragged over the window. */
   dropping: boolean
+  /** How following a face ended, for the box it was. */
+  followNote: { box: string; text: string } | null
 }
 
 const THUMB_WIDTH = 240
@@ -79,7 +81,7 @@ export class Store {
   constructor(readonly api: Api, first: AppState, private readonly now: () => number = Date.now) {
     this.state = {
       app: first, page: 'upscale', project: null, canUndo: false, canRedo: false, boxId: null, adding: false, skinLook: false, thumbs: {}, dialog: null,
-      toasts: [], resultId: null, closedJob: null, stopAsked: null, starting: false, savingFile: false, dropping: false
+      toasts: [], resultId: null, closedJob: null, stopAsked: null, starting: false, savingFile: false, dropping: false, followNote: null
     }
     this.saver = new Saver((project) => api.saveProject(project), (message) => this.error(message))
     this.openSource(first)
@@ -110,12 +112,21 @@ export class Store {
 
   // ---------- main's state ----------
 
+  /** Goes up with every other project that comes in: an answer from before it is not meant for it. */
+  private projects = 0
+
   take(app: AppState): void {
     const old = this.state.app
     if (app.seq < old.seq) return
     const a = old.source
     const b = app.source
-    if (a?.info.stamp !== b?.info.stamp || a?.info.path !== b?.info.path) {
+    const moved = a?.info.path !== b?.info.path
+    if (a && b?.opened && moved && a.info.stamp === b.info.stamp) {
+      // A project came with its own copy of the video that is open. Main takes the two for one, so a change that still waits here must
+      // not reach it any more.
+      this.player.open(b.info.frames, b.info.fps, b.info.start)
+      this.replace(app, b.project)
+    } else if (a?.info.stamp !== b?.info.stamp || moved) {
       this.openSource(app)
     } else {
       if (b) this.player.resize(b.info.frames, b.info.fps, b.info.start)
@@ -131,6 +142,7 @@ export class Store {
   private openSource(app: AppState): void {
     // A project that was double-clicked can come while the last change of the file before it still waits.
     void this.saver.flush()
+    this.projects++
     this.history.clear()
     this.asked = new Set()
     const source = app.source
@@ -138,13 +150,14 @@ export class Store {
     const before = source?.opened?.before
     if (source && before) this.history.push(snapshotOf(retime(before, before.clock, source.info)), null, this.now())
     if (source) this.player.open(source.info.frames, source.info.fps, source.info.start)
-    this.set({ app, project: source?.project ?? null, canUndo: this.history.canUndo, canRedo: false, boxId: null, adding: false, skinLook: false, thumbs: {}, page: source ? 'upscale' : this.state.page })
+    this.set({ app, project: source?.project ?? null, canUndo: this.history.canUndo, canRedo: false, boxId: null, adding: false, skinLook: false, thumbs: {}, followNote: null, page: source ? 'upscale' : this.state.page })
     this.wantThumbs()
   }
 
   /** A project file was opened for the video that is open already. Its project counts, and the window's own is one Undo away. It comes
    *  once: what main says after that goes through `adopt`. */
   private replace(app: AppState, theirs: Project): void {
+    this.projects++
     const old = this.file
     const info = app.source?.info
     const mine = this.state.project
@@ -153,7 +166,7 @@ export class Store {
     if (mine) this.history.push(snapshotOf(moves ? retime(mine, old, info) : mine), null, this.now())
     this.saver.drop()
     this.asked = new Set()
-    this.set({ app, project: theirs, boxId: null, adding: false, skinLook: false, thumbs: {}, page: 'upscale', canUndo: this.history.canUndo, canRedo: this.history.canRedo })
+    this.set({ app, project: theirs, boxId: null, adding: false, skinLook: false, thumbs: {}, followNote: null, page: 'upscale', canUndo: this.history.canUndo, canRedo: this.history.canRedo })
     // An older copy may still be on its way to main.
     this.saver.change(theirs)
     this.wantThumbs()
@@ -296,7 +309,7 @@ export class Store {
     this.set({ savingFile: false })
     if (!a.ok || !a.value) return
     const { name, photos, noted } = a.value
-    this.info(`Saved as ${name}. It holds your setup with all names, words and photos, not the video.${photos > 0 ? ' Share it only with people who may see the photos.' : ''}`)
+    this.info(`Saved as ${name}. It holds your setup with all names, words and photos, and the name and date of the video, not the video itself.${photos > 0 ? ' Share it only with people who may see the photos.' : ''}`)
     if (noted.length > 0) this.error(`The notes in ${noted.join(', ')} could not be taken out. They can say where the photo was taken. Save a new copy of the photo in another program and use that one before you share the file.`)
   }
 
@@ -351,6 +364,9 @@ export class Store {
   private put(project: Project, more: Partial<State> = {}): void {
     this.set({ project, canUndo: this.history.canUndo, canRedo: this.history.canRedo, ...more })
     this.saver.change(project)
+    // The button that ends it is in the box, so it ends with the box, or when boxes do not count any more.
+    const box = this.state.app.source?.following?.box
+    if (box && (!boxOf(project, box) || !usesBoxes(project.mode))) this.stopFollowing()
   }
 
   /** A change of boxes or shots that can be taken back. */
@@ -376,7 +392,7 @@ export class Store {
     if (!s || !project) return
     // Steps from before the cuts were found do not know them.
     const next = { ...project, ...s, ...(s.cuts ? {} : { cuts: project.cuts, skipped: project.skipped }) }
-    this.put(next, { boxId: boxOf(next, this.state.boxId)?.id ?? null, ...(takesSkin(next.mode) && !next.skin.on ? { skinLook: false } : {}) })
+    this.put(next, { followNote: null, boxId: boxOf(next, this.state.boxId)?.id ?? null, ...(takesSkin(next.mode) && !next.skin.on ? { skinLook: false } : {}) })
     this.wantThumbs()
   }
 
@@ -480,7 +496,9 @@ export class Store {
 
   moveBox(id: string, centre: [number, number], tag: string | null): void {
     const { project } = this.state
-    if (project && this.file) this.edit(placeBox(project, this.file, id, this.player.getState().frame, centre), tag)
+    const box = boxOf(project, id)
+    const shots = this.shots()
+    if (project && box && this.file) this.edit(placeBox(project, this.file, id, this.player.getState().frame, centre, shots[shotOfBox(box, shots)]), tag)
   }
 
   /** The chosen box while its shot is on the stage. In another shot it stays chosen, but the keys do not touch it. */
@@ -531,13 +549,15 @@ export class Store {
     const old = find()
     if (!old || !this.file) return
     const { box, shot } = old
+    this.set({ followNote: null })
     const a = await this.run(this.api.followFace({ box: id, frame, shot: [shot.start, shot.end], centre: shownMiddle(this.file, centreAt(box, frame, shot), box.size), size: box.size }))
     const { project } = this.state
     if (!a.ok || !a.value || !project || !this.file) return
     if (find()?.is !== old.is) return this.info('The box was changed meanwhile, so it was left as it is.')
     this.edit(followed(project, this.file, id, a.value), null)
     const text = followText(a.value, box.size)
-    if (text) this.info(text)
+    this.set({ followNote: { box: id, text } })
+    if (this.boxOnStage()?.id !== id) this.info(text) // the note is in the box, which is closed
   }
 
   stopFollowing(): void {
@@ -578,10 +598,10 @@ export class Store {
   }
 
   private async withPhoto(ask: () => Promise<Answer<Photo | null>>, use: (photo: Photo) => void): Promise<void> {
-    const stamp = this.file?.stamp
+    const { projects } = this
     const a = await this.run(ask())
-    // Another file can be open by now, and its first box has the same id.
-    if (a.ok && a.value && this.file?.stamp === stamp) use(a.value)
+    // Another file or project can be open by now, and its first box has the same id.
+    if (a.ok && a.value && this.projects === projects) use(a.value)
   }
 
   // ---------- TaoMate ----------
@@ -647,13 +667,12 @@ export class Store {
   /** everywhere: its photo also leaves the videos, and no undo step may bring it back. */
   async forget(id: string, everywhere: boolean): Promise<void> {
     await this.saver.flush()
-    const photo = this.state.app.known.find((k) => k.id === id)?.photo?.id
     const a = await this.run(this.api.forget(id, everywhere))
-    // When only the disk failed, the entry and the photo are gone all the same.
-    if (photo && everywhere && (a.ok || !this.state.app.known.some((k) => k.id === id))) {
-      this.history.map((step) => withoutPhoto(step, photo))
+    const gone = a.ok ? a.value : []
+    if (gone.length > 0) {
+      this.history.map((step) => withoutPhoto(step, gone))
       const { project } = this.state
-      const without = project && withoutPhoto(project, photo)
+      const without = project && withoutPhoto(project, gone)
       if (without && without !== project) this.put(without)
     }
     if (this.state.dialog?.kind === 'forget') this.set({ dialog: { kind: 'settings' } })

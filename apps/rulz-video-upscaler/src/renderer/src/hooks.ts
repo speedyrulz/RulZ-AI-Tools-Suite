@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useState, useSyncExternalStore, type RefObject } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
 import type { Player, PlayerState } from './lib/player'
 
 export const usePlayer = (player: Player): PlayerState => useSyncExternalStore(player.subscribe, player.getState)
@@ -42,4 +42,16 @@ export function useTheme(theme: 'dark' | 'light' | 'system'): 'dark' | 'light' {
     document.documentElement.dataset.theme = shown
   }, [shown])
   return shown
+}
+
+/** Keeps the place of the keyboard in a part whose buttons can go away when they are pressed: without it the next key would move a box
+ *  or step through the video. `to`: where it goes on, the last one that fits this selector. Spread the answer on the part. */
+export function useKeptFocus<T extends HTMLElement>(to: string): { ref: RefObject<T | null>; onFocus(): void; onBlur(): void } {
+  const ref = useRef<T>(null)
+  const inside = useRef(false)
+  // React tells of no blur for what it takes away itself, so `inside` still holds then.
+  useEffect(() => {
+    if (inside.current && document.activeElement === document.body) [...(ref.current?.querySelectorAll<HTMLElement>(to) ?? [])].at(-1)?.focus()
+  })
+  return { ref, onFocus: () => void (inside.current = true), onBlur: () => void (inside.current = false) }
 }

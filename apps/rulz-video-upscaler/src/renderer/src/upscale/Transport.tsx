@@ -28,7 +28,7 @@ export function Transport(props: { store: Store; info: SourceInfo; shots: Shot[]
   const shot = shots[shotAt(shots, frame)]
   const keys = box?.moves && shot ? keysIn(box, shot) : []
   return (
-    <div className="vu-transport">
+    <div className={`vu-transport${box?.moves ? ' is-counting' : ''}`}>
       <div className="vu-scrub">
         <input
           type="range"

@@ -3,6 +3,7 @@
 import { cleanCuts, clockOf, MAX_ALL_KEYS, MAX_BOXES, MAX_KEYS, retime, sameClock } from '@shared/geometry'
 import { MAX_TAOMATE_PHOTOS, MAX_TAOMATE_TEXT, NO_SKIN, REPAINT, SKIN_MOST_SEED, SKINS, type Box, type Clock, type How, type Mode, type Photo, type Project, type SizeId, type Skin, type SourceInfo, type Speed, type Taomate, type TaomatePhoto } from '@shared/types'
 import { isFullPath, isRecord, JsonFile } from './files'
+import { PHOTO_IDS } from './photos'
 
 const KEEP = 200
 const MODES: readonly Mode[] = ['upscale', 'objects', 'hdr', 'taomate', 'skin']
@@ -134,7 +135,10 @@ export class Projects {
 
   constructor(path: string) {
     this.file = new JsonFile(path)
+    this.file.dropHalves()
     const read = this.file.read()
+    // Something else in the file is damage too: its photos must not be tidied away.
+    if (read !== null && (!isRecord(read) || !Array.isArray(read.projects))) this.file.keepDamaged()
     const list = isRecord(read) && Array.isArray(read.projects) ? read.projects : []
     this.saved = { projects: list.filter((p) => isRecord(p) && typeof p.stamp === 'string').slice(-KEEP), last: isRecord(read) ? read.last : null }
   }
@@ -158,23 +162,29 @@ export class Projects {
     return isFullPath(path) ? path : null
   }
 
+  /** The cuts the app found in a source, so that changes by hand can be told from them. Like `path` only known here. */
+  foundIn(stamp: string): number[] | null {
+    const found = this.saved.projects.findLast((p) => p.stamp === stamp)?.found
+    return Array.isArray(found) ? found : null
+  }
+
   /** Kept in memory at once; rejects when the file could not be written. `path`: where the source is, without one it stays
-   *  where it was. */
-  save(project: Project, path = this.pathOf(project.stamp)): Promise<void> {
+   *  where it was. `found`: the cuts as the app found them itself. */
+  save(project: Project, path = this.pathOf(project.stamp), found = this.foundIn(project.stamp)): Promise<void> {
     // The address of a photo only counts until the app is closed.
     const boxes = project.boxes.map((b) => ({ ...b, photo: b.photo && { id: b.photo.id, name: b.photo.name } }))
     const taomate = { ...project.taomate, photos: project.taomate.photos.map((p) => ({ ...p, photo: { id: p.photo.id, name: p.photo.name } })) }
     const { mode, speed, size, how } = project  // staying true to the clip starts on for every file, and Real skin off
     this.saved = {
-      projects: [...this.saved.projects.filter((p) => p.stamp !== project.stamp), { ...project, boxes, taomate, path }].slice(-KEEP),
+      projects: [...this.saved.projects.filter((p) => p.stamp !== project.stamp), { ...project, boxes, taomate, path, found }].slice(-KEEP),
       last: { mode, speed, size, how, skin: { ...project.skin, on: false } }
     }
     return this.file.write(this.saved)
   }
 
-  /** Takes a photo out of every project. It counts at once; rejects when the file could not be written. */
-  withoutPhoto(id: string): Promise<void> {
-    const isIt = (v: unknown): boolean => isRecord(v) && isRecord(v.photo) && v.photo.id === id
+  /** Takes these photos out of every project. It counts at once; rejects when the file could not be written. */
+  withoutPhoto(ids: readonly unknown[]): Promise<void> {
+    const isIt = (v: unknown): boolean => isRecord(v) && isRecord(v.photo) && ids.includes(v.photo.id)
     // They are checked when they are opened, so anything can be in here.
     const projects = this.saved.projects.map((p) => ({
       ...p,
@@ -190,12 +200,14 @@ export class Projects {
     return this.file.wipe(this.saved)
   }
 
-  /** null when that is not known: the saved projects were damaged, and whoever repairs them needs their photos. */
+  /** null when that is not known: the saved projects were damaged. Whoever repairs the .bak needs its photos, so they count as used
+   *  for as long as it is there. */
   usedPhotos(): Set<string> | null {
-    if (!this.file.sure) return null
+    const old = this.file.inBackup(PHOTO_IDS)
+    if (!this.file.sure || !old) return null
     const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : [])
     const withPhotos = this.saved.projects.flatMap((p) => [...list(p.boxes), ...(isRecord(p.taomate) ? list(p.taomate.photos) : [])])
-    return new Set(withPhotos.flatMap((b) => (isRecord(b) && isRecord(b.photo) && typeof b.photo.id === 'string' ? [b.photo.id] : [])))
+    return new Set([...old, ...withPhotos.flatMap((b) => (isRecord(b) && isRecord(b.photo) && typeof b.photo.id === 'string' ? [b.photo.id] : []))])
   }
 
   idle(): Promise<void> {

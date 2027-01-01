@@ -1,9 +1,25 @@
 // Remembered people and things, and what forgetting leaves behind.
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, promises as fs, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MAX_KNOWN, NO_TAOMATE, type Known, type OpenSource, type Photo } from '@shared/types'
-import { clip, put, startApp, tempFolder, until, type TestApp } from './helpers'
+import { MediaFiles } from '../../src/main/media'
+import { Photos } from '../../src/main/photos'
+import { clip, installInto, put, startApp, tempFolder, until, type TestApp } from './helpers'
+
+afterEach(() => vi.restoreAllMocks())
+
+/** Holds up every delete of files whose path holds `part`, until the result is called. */
+function holdDeletes(part: string): () => void {
+  const rm = fs.rm.bind(fs)
+  let go: () => void = () => undefined
+  const held = new Promise<void>((done) => (go = done))
+  vi.spyOn(fs, 'rm').mockImplementation(async (path, options) => {
+    if (String(path).includes(part)) await held
+    return rm(path, options)
+  })
+  return go
+}
 
 const PNG = Buffer.from('89504e470d0a1a0a00', 'hex')
 const source = (a: TestApp): OpenSource => a.state().source!
@@ -112,6 +128,58 @@ describe('the photos of remembered ones', () => {
     }
   })
 
+  it('stay for as long as the kept damaged file names them, and no others', async () => {
+    const [named, nobody] = ['a', 'b'].map((c) => `${c.repeat(64)}.png`)
+    const contents: [string, string | Buffer][] = ['people.json', 'projects.json'].flatMap((file) => [[file, `{"x": [{"photo": {"id": "${named}"`], [file, Buffer.from(`{"id": "${named}"}`, 'utf16le')], [file, `{"another shape": "${named}"}`]])
+    for (const [file, content] of contents) {
+      const root = tempFolder()
+      installInto(join(root, 'engine'))
+      put(join(root, 'data', file), content)
+      for (const id of [named, nobody]) put(join(root, 'data', 'photos', id), PNG)
+      const a = await startApp({ root })
+      await remember(a)
+      await opened(a)
+      await a.app.shutdown()
+      expect(photosOf(a).sort(), `${file}, first time`).toEqual([named, nobody])
+      const again = await startApp({ root })
+      expect(photosOf(again), `${file} ${content}`).toEqual([named])
+      await again.app.shutdown()
+      rmSync(join(root, 'data', `${file}.bak`))
+      expect(photosOf(await startApp({ root }))).toEqual([])
+    }
+  })
+
+  it('and the lists leave nothing half written behind after a crash', async () => {
+    const a = await startApp()
+    const photo = await addPhoto(a)
+    await remember(a, { photo })
+    await a.app.shutdown()
+    const data = join(a.root, 'data')
+    const halves = [`photos/.${photo.id}.1a2b3c4d.new`, `photos/.${'c'.repeat(64)}.jpg.1a2b3c4d.new`, '.people.json.1a2b3c4d.new', '.projects.json.1a2b3c4d.new']
+    for (const half of halves) put(join(data, half), 'Ana')
+    // Also when nobody knows which photos are used.
+    put(join(data, 'projects.json'), 'nonsense')
+    const again = await startApp({ root: a.root })
+    expect(halves.filter((half) => existsSync(join(data, half)))).toEqual([])
+    expect(photosOf(a)).toEqual([photo.id])
+    put(join(data, halves[0]), 'Ana')
+    await again.call('forget', entry(again).id, true)
+    expect(photosOf(a)).toEqual([])
+  })
+
+  it('that are added during a slow clean-up stay, also one that it is about to delete', async () => {
+    const root = tempFolder()
+    const photos = new Photos(join(root, 'photos'), new MediaFiles())
+    const path = put(join(root, 'ana.png'), PNG)
+    const { id } = await photos.add(path)
+    const go = holdDeletes(id)
+    const tidied = photos.tidy(new Set())
+    const added = photos.add(path)
+    setTimeout(go, 30)
+    await Promise.all([tidied, added])
+    expect(existsSync(photos.path(id))).toBe(true)
+  })
+
   it('are not tidied away when the last change of the projects did not reach the disk', async () => {
     const a = await startApp()
     await opened(a)
@@ -190,6 +258,114 @@ describe('forgetting one', () => {
     expect(source(a).project.boxes[0].photo?.id).toBe(photo.id)
   })
 
+  it('everywhere finds the same picture that came back without its notes, or under another ending', async () => {
+    const a = await startApp()
+    const noted = Buffer.concat([PNG.subarray(0, 8), Buffer.from('\0\0\0\x01tEXtS....', 'latin1'), Buffer.from('0000000049454e44ae426082', 'hex')])
+    await opened(a)
+    const photo = (await a.call('dropPhoto', put(join(a.root, 'own', 'ana.png'), noted))).value as Photo
+    await setUp(a, photo)
+    a.answers.save = (start) => start
+    await a.call('saveProjectFile')
+    a.answers.confirm = [true]
+    await a.call('openDropped', join(a.root, 'clips', 'clip.rulzupscale'))
+    const back = source(a).project.boxes[0].photo!
+    await opened(a, 'second.mp4')
+    const other = (await a.call('dropPhoto', put(join(a.root, 'own', 'ana.webp'), noted))).value as Photo
+    await setUp(a, other)
+    const ids = [photo.id, back.id, other.id]
+    expect(new Set(ids).size).toBe(3)
+    const stays = await addPhoto(a, 'ben.png')
+    await remember(a, { photo })
+    const gone = await a.call('forget', entry(a).id, true)
+    expect([gone.ok, [...(gone.value as string[])].sort()]).toEqual([true, [...ids].sort()])
+    expect(photosOf(a)).toEqual([stays.id])
+    expect(source(a).project).toMatchObject({ boxes: [{ name: 'Ana', photo: null }], taomate: { photos: [] } })
+    const file = readFileSync(join(a.root, 'data', 'projects.json'), 'utf8')
+    for (const id of ids) expect(file).not.toContain(id)
+    await remember(a, { name: 'Ben', photo: stays })
+    expect((await a.call('forget', entry(a, 'Ben').id, false)).value).toEqual([])
+  })
+
+  it('everywhere touches nothing when the list cannot be written', async () => {
+    const a = await startApp()
+    await opened(a)
+    const photo = await addPhoto(a)
+    await setUp(a, photo)
+    await remember(a, { photo })
+    const file = join(a.root, 'data', 'people.json')
+    rmSync(file)
+    mkdirSync(join(file, 'in the way'), { recursive: true })
+    expect((await a.call('forget', entry(a).id, true)).message).toMatch(/^The entry could not be removed: /)
+    expect(entry(a)).toMatchObject({ name: 'Ana', photo })
+    expect(source(a).project).toMatchObject({ boxes: [{ photo }], taomate: { photos: [{ photo }] } })
+    expect(photosOf(a)).toEqual([photo.id])
+    expect(readFileSync(join(a.root, 'data', 'projects.json'), 'utf8')).toContain(photo.id)
+  }, 20_000)
+
+  it('everywhere gives the photos to the window also when one cannot be deleted yet, and says so', async () => {
+    const a = await startApp()
+    const photo = await addPhoto(a)
+    await remember(a, { photo })
+    vi.spyOn(fs, 'rm').mockImplementation(async () => Promise.reject(Object.assign(new Error('held'), { code: 'EIO' })))
+    expect(await a.call('forget', entry(a).id, true)).toEqual({ ok: true, value: [photo.id] })
+    expect(a.state().notice).toMatchObject({ tone: 'error', text: expect.stringMatching(/^The photo is not used any more, but it could not be deleted yet: .* The app tries again when you close it\.$/) })
+  })
+
+  it('everywhere holds up a render that starts meanwhile, and nobody gets the photo from then on', async () => {
+    const a = await startApp()
+    await opened(a)
+    const photo = await addPhoto(a)
+    await setUp(a, photo)
+    await remember(a, { photo })
+    const { project } = source(a)
+    const go = holdDeletes(photo.id)
+    const forgotten = a.call('forget', entry(a).id, true)
+    await until(() => source(a).project.boxes[0].photo === null)
+    expect(photosOf(a)).toEqual([photo.id])
+    await a.call('saveProject', project)
+    expect(source(a).project.boxes[0].photo).toBeNull()
+    const started = a.call('start')
+    await new Promise((done) => setTimeout(done, 30))
+    expect(a.state().job).toBeNull()
+    go()
+    expect([(await forgotten).ok, (await started).ok]).toEqual([true, true])
+    expect(a.state().job).not.toBeNull()
+  })
+
+  it('everywhere, and closing the app, empties what a render that was ended hard left in the work folder', async () => {
+    const a = await startApp({ how: { job: 'hang' } })
+    await opened(a)
+    const left = join(a.root, 'engine', 'work', 'wangp', 'r1_photo.png')
+    const photo = await addPhoto(a)
+    await remember(a, { photo })
+    await a.call('start')
+    put(left, PNG)
+    expect((await a.call('forget', entry(a).id, true)).ok).toBe(false)
+    expect(existsSync(left)).toBe(true) // the render needs it
+    await a.call('stop', true)
+    await until(() => a.state().job?.state === 'stopped')
+    expect((await a.call('forget', entry(a).id, true)).ok).toBe(true)
+    expect(existsSync(left)).toBe(false)
+    put(left, PNG)
+    await a.app.shutdown()
+    expect(existsSync(left)).toBe(false)
+  })
+
+  it('everywhere empties the folder of the followed shot too, but not while a face is followed', async () => {
+    const a = await startApp({ how: { follow: 'hang' } })
+    await opened(a)
+    for (const name of ['Ana', 'Ben']) await remember(a, { name, photo: await addPhoto(a) })
+    const copy = put(join(a.root, 'engine', 'work', 'follow', 'shot.part.mp4'))
+    const followed = a.call('followFace', { box: 'b1', frame: 5, shot: [0, 120], centre: [640, 360], size: 0.2 })
+    await until(() => source(a).following)
+    expect((await a.call('forget', entry(a).id, true)).ok).toBe(true)
+    expect(existsSync(copy)).toBe(true)
+    await a.call('stopFollowing')
+    await followed
+    expect((await a.call('forget', entry(a, 'Ben').id, true)).ok).toBe(true)
+    expect(existsSync(copy)).toBe(false)
+  })
+
   it('everywhere leaves the photo to another entry', async () => {
     const a = await startApp()
     const photo = await addPhoto(a)
@@ -249,6 +425,30 @@ describe('removing everything', () => {
     const again = await startApp({ root: a.root })
     await opened(again)
     expect(source(again).project).toMatchObject({ boxes: [], taomate: { photos: [] } })
+  })
+
+  it('also counts for a save that was still being checked', async () => {
+    const a = await startApp()
+    await opened(a)
+    const photo = await addPhoto(a)
+    // Each photo takes its time, as on a slow disk.
+    const photos = (a.app as unknown as { photos: Photos }).photos
+    const find = photos.find.bind(photos)
+    let looked = 0
+    vi.spyOn(photos, 'find').mockImplementation(async (id, name) => {
+      const found = await find(id, name)
+      looked++
+      await new Promise((done) => setTimeout(done, 20))
+      return found
+    })
+    const { project } = source(a)
+    const forgotten = a.call('forgetEverything')
+    const late = a.call('saveProject', { ...project, boxes: [{ ...box, photo }] })
+    expect((await forgotten).ok).toBe(true)
+    expect((await late).message).toBe('This project belongs to a file that is not open.')
+    expect(looked).toBeGreaterThan(0)
+    await a.app.shutdown()
+    expect(readFileSync(join(a.root, 'data', 'projects.json'), 'utf8')).not.toContain('Ana')
   })
 
   it('takes the names of boxes off the results and keeps the results', async () => {

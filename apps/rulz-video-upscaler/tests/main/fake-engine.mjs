@@ -16,6 +16,8 @@ const how = {
   /** How often the engine ends instead of following a face, and 'hang': it follows until nobody waits any more. */
   loses: 0,
   follow: 'ok',
+  /** false: the face is larger than any box. */
+  fits: true,
   held: true,
   ...JSON.parse(process.env.FAKE_ENGINE ?? '{}')
 }
@@ -123,7 +125,7 @@ const commands = {
     forgotten = false
     while (how.follow === 'hang' && !forgotten) await wait(5)
     if (forgotten) fail('user', 'Stopped.')
-    return { keys: { [shot[0]]: centre, [shot[1] - 1]: [99999, 50], [shot[1]]: [1, 1], x: [2, 2], [shot[0] + 1]: ['a', 2] }, size: 0.3, from: 0, to: 9999, ends: [null, 'near'] }
+    return { keys: { [shot[0]]: centre, [shot[1] - 1]: [99999, 50], [shot[1]]: [1, 1], x: [2, 2], [shot[0] + 1]: ['a', 2] }, size: 0.3, from: 0, to: 9999, fits: how.fits, ends: [null, 'near'] }
   },
   forget({ path, only }) {
     forgotten = true

@@ -4,6 +4,9 @@ import type { Answer } from '@shared/types'
 /** A message written for the person. Everything else that is thrown is a fault of the app. */
 export class UserError extends Error {}
 
+/** This one file cannot be used. Another one may. */
+export class BadFile extends UserError {}
+
 /** The engine ended before it answered. */
 export class EngineEnded extends UserError {}
 

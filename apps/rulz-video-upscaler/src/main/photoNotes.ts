@@ -120,10 +120,47 @@ function webp(data: Buffer): Buffer | null {
   return Buffer.concat([start, body])
 }
 
+/** Bytes that an uncompressed picture or its colours need, whatever the file says about its own size. What else the file holds is cut
+ *  off behind the picture and overwritten with zeros before it. null for a head that is not understood. */
+function bmp(data: Buffer): Buffer | null {
+  if (data.length < 26) return null
+  const [pixels, head] = [data.readUInt32LE(10), data.readUInt32LE(14)]
+  const old = head === 12
+  if ((!old && ![40, 52, 56, 108, 124].includes(head)) || data.length < 14 + head) return null
+  const [width, height] = old ? [data.readUInt16LE(18), data.readUInt16LE(20)] : [data.readInt32LE(18), Math.abs(data.readInt32LE(22))]
+  const bits = data.readUInt16LE(old ? 24 : 28)
+  const packing = old ? 0 : data.readUInt32LE(30)
+  if (width <= 0 || height <= 0 || ![1, 2, 4, 8, 16, 24, 32, 64].includes(bits)) return null
+  let size: number
+  if (packing === 0 || packing === 3 || packing === 6) size = Math.ceil((width * bits) / 32) * 4 * height
+  else if (packing === 1 || packing === 2) size = data.readUInt32LE(34) // run lengths: only the file knows
+  else return null // a JPG or PNG inside, with notes of its own
+  let end = pixels + size
+  const masks = head === 40 ? (packing === 3 ? 12 : packing === 6 ? 16 : 0) : 0
+  const listed = old ? 0 : data.readUInt32LE(46)
+  const colours = (listed || (bits <= 8 ? 2 ** bits : 0)) * (old ? 3 : 4)
+  if (size === 0 || pixels < 14 + head || end > data.length) return null
+  const out = Buffer.from(data)
+  out.fill(0, Math.min(14 + head + masks + colours, pixels), pixels)
+  const space = head >= 108 ? data.readUInt32LE(70) : 0
+  if (space === 0x4c494e4b) return null // LINK: the colour profile is the path of a file
+  if (space === 0x4d424544) { // MBED: it stands in the file
+    if (head !== 124) return null
+    const from = 14 + data.readUInt32LE(126)
+    const to = from + data.readUInt32LE(130)
+    if (from < end || to > data.length) return null
+    out.fill(0, end, from)
+    end = to
+  }
+  out.writeUInt32LE(end, 2)
+  out.fill(0, 6, 10)
+  return out.subarray(0, end)
+}
+
 /** The photo without its notes, or null when it could not be taken apart. Goes by the first bytes, not by the file's name. */
 export function withoutNotes(data: Buffer): Buffer | null {
   if (data[0] === 0xff && data[1] === 0xd8) return jpeg(data)
   if (ascii(data, 0, 4) === '\x89PNG') return png(data)
   if (ascii(data, 0, 4) === 'RIFF' && data.length > 12) return webp(data)
-  return data // BMP has no notes
+  return ascii(data, 0, 2) === 'BM' ? bmp(data) : null
 }

@@ -7,11 +7,12 @@ import { cleanCuts, clockOf, MAX_KEYS, retime } from '@shared/geometry'
 import type { Followed, FollowEnd, Notice, OpenSource, Photo, Project, SavedFile, SkinShot, SourceInfo } from '@shared/types'
 import type { Question, System } from './app'
 import type { EngineControl } from './engine/control'
-import { EngineEnded, fileProblem, UserError } from './errors'
+import { EngineError } from './engine/host'
+import { BadFile, EngineEnded, fileProblem, UserError } from './errors'
 import { isFile, isFullPath, isRecord, writeAtomic } from './files'
 import type { MediaFiles } from './media'
 import type { Photos } from './photos'
-import { composeProject, fits, isPlainName, isProject, lostIn, placed, PROJECT_TYPE, readProject, type ProjectFile } from './projectFile'
+import { composeProject, cutsFit, fits, isPlainName, isProject, lostIn, placed, PROJECT_TYPE, readProject, type ProjectFile } from './projectFile'
 import { atClock, cleanClock, cleanProject, cleanSkin, skinFields, withoutLone, type Projects } from './projects'
 import type { AppStore } from './store'
 
@@ -37,7 +38,7 @@ const isNumber = (v: unknown): v is number => typeof v === 'number' && Number.is
 /** The engine's description of a file, checked. */
 export function readInfo(v: unknown): SourceInfo {
   const numbers = ['width', 'height', 'frames', 'fps', 'seconds', 'bytes'] as const
-  if (!isRecord(v) || !isFullPath(v.path) || typeof v.stamp !== 'string' || !numbers.every((k) => isNumber(v[k]))) throw new UserError('The engine gave no usable answer about this file. Look at the log on the Engine page.')
+  if (!isRecord(v) || !isFullPath(v.path) || typeof v.stamp !== 'string' || !numbers.every((k) => isNumber(v[k]))) throw new BadFile('The engine gave no usable answer about this file. Look at the log on the Engine page.')
   const number = (k: (typeof numbers)[number]): number => v[k] as number
   return {
     path: v.path,
@@ -78,17 +79,24 @@ function readFollowed(v: unknown, shot: [number, number], info: SourceInfo): Fol
   if (!isRecord(v) || frames.length === 0 || !isNumber(v.size) || v.size <= 0 || v.size > 1) throw new UserError('The face could not be followed. The log on the Engine page says more.')
   const end = (e: unknown): FollowEnd => (e === 'gone' || e === 'near' ? e : null)
   const [before, after] = Array.isArray(v.ends) ? v.ends : []
-  return { keys, size: v.size, from: Math.min(...frames), to: Math.max(...frames), ends: [end(before), end(after)] }
+  return { keys, size: v.size, from: Math.min(...frames), to: Math.max(...frames), tooLarge: v.fits === false, ends: [end(before), end(after)] }
 }
 
-/** What would be a pity to lose, in words, or ''. */
-function workIn(project: Project | null): string {
+/** What would be a pity to lose, in words, or ''. `others`: cuts that nobody has to miss, because the app finds them again or the
+ *  project that comes has the same. */
+function workIn(project: Project | null, others: (number[] | null)[]): string {
   if (!project) return ''
-  const { boxes, taomate, skipped } = project
-  const parts = [[boxes.length, 'box', 'boxes'], [taomate.photos.length, 'photo', 'photos'], [skipped.length, 'shot left out', 'shots left out']] as const
-  const words = parts.filter(([n]) => n > 0).map(([n, one, more]) => `${n} ${n === 1 ? one : more}`)
+  const { boxes, taomate, skipped, cuts, skin } = project
+  const count = (n: number, one: string, more: string): string => (n > 0 ? `${n} ${n === 1 ? one : more}` : '')
+  const words = [
+    count(boxes.length, 'box', 'boxes'), count(taomate.photos.length, 'photo', 'photos'), taomate.text.trim() ? 'words for TaoMate' : '',
+    cuts && !others.some((o) => String(o) === String(cuts)) ? 'changed cuts' : '', count(skipped.length, 'shot left out', 'shots left out'), skin.on ? 'Real skin' : ''
+  ].filter(Boolean)
   return words.length > 1 ? `${words.slice(0, -1).join(', ')} and ${words.at(-1)}` : (words[0] ?? '')
 }
+
+/** What Undo brings back of a setup, without the ids and addresses that are made anew each time. */
+const undoable = ({ cuts, skipped, boxes, taomate, skin }: Project): string => JSON.stringify([cuts, skipped, boxes, taomate, skin], (key, v: unknown) => (key === 'id' || key === 'url' ? undefined : v))
 
 export class Sources {
   /** Counts the opens: only the newest one is shown when its answer comes. */
@@ -105,6 +113,8 @@ export class Sources {
   private readonly known = new Map<string, SourceInfo>()
   /** A question or a file dialog about a project is open. */
   private asking = false
+  /** Goes up when everything is forgotten: a save that was still being checked then must not bring a setup back. */
+  private forgets = 0
   private notices = 0
 
   constructor(private readonly d: SourcesDeps) {}
@@ -138,16 +148,16 @@ export class Sources {
   }
 
   private mustBeKnownType(path: string): void {
-    if (![...VIDEO_TYPES, ...PICTURE_TYPES].includes(typeOf(path))) throw new UserError(`The app cannot open ${basename(path)}. Choose a video such as MP4, MOV or MKV, or a picture such as PNG or JPG.`)
+    if (![...VIDEO_TYPES, ...PICTURE_TYPES].includes(typeOf(path))) throw new BadFile(`The app cannot open ${basename(path)}. Choose a video such as MP4, MOV or MKV, or a picture such as PNG or JPG.`)
   }
 
   private async describe(path: string): Promise<SourceInfo> {
     this.mustBeKnownType(path)
     const name = basename(path)
     const found = await fs.stat(path).catch((e) => {
-      throw new UserError(fileProblem(e, `${name} could not be opened`))
+      throw new BadFile(fileProblem(e, `${name} could not be opened`))
     })
-    if (!found.isFile()) throw new UserError(`${name} is a folder. Choose a video or a picture.`)
+    if (!found.isFile()) throw new BadFile(`${name} is a folder. Choose a video or a picture.`)
     return readInfo(await this.d.engine.ask('open', { path }, 3 * 60_000))
   }
 
@@ -197,17 +207,25 @@ export class Sources {
       const kept = await projects.open(told, this.findPhoto)
       const isOpen = (): boolean => this.now?.info.stamp === told.stamp
       const before = (): Project | null => (isOpen() ? this.mustBeOpen().project : projects.has(told.stamp) ? kept.project : null)
-      const work = workIn(before())
+      // The clock somebody counted is better than what the file says now: the one kept here, then, for the same file, the project's.
+      const wrong = same && !cutsFit(file, kept.info)
+      const given = wrong ? { ...file.project, cuts: null } : file.project
+      const info = kept.info === told && same ? atClock(told, cleanClock(given.clock, told)) : kept.info
+      const { cuts } = await cleanProject({ ...given, boxes: [], taomate: null }, info, this.findPhoto)
+      const work = workIn(before(), [cuts, projects.foundIn(told.stamp)])
       if (work && wanted() && !(await this.ask({ message: `This ${told.kind === 'image' ? 'picture' : 'video'} already has a setup with ${work}. Replace it?`, yes: 'Replace', no: 'Keep mine', careful: true }))) {
         if (wanted() && !isOpen()) this.show(kept.info, kept.project)
         return
       }
-      // The clock somebody counted is better than what the file says now: the one kept here, then, for the same file, the project's.
-      const info = kept.info === told && same ? atClock(told, cleanClock(file.project.clock, told)) : kept.info
-      const project = await cleanProject(await placed(file, info, (photo) => photos.addData(photo.data, photo.type, photo.name)), info, this.findPhoto)
+      const project = await cleanProject(await placed({ ...file, project: given }, info, (photo) => photos.addData(photo.data, photo.type, photo.name)), info, this.findPhoto)
       if (!wanted()) return
-      this.show(info, project, { before: before() })
-      const words = [work ? 'The project was opened. Undo brings back the boxes and shots that were here before.' : '', lostIn(file, project)].filter(Boolean)
+      const old = before()
+      this.show(info, project, { before: old })
+      const words = [
+        old && undoable(old) !== undoable(project) && 'The project was opened. Undo brings back what was here before.',
+        wrong && 'The cuts in this project do not fit the length of the video, so the app looks for them again.',
+        lostIn(file, project)
+      ].filter(Boolean)
       if (words.length > 0) this.tell(words.join(' '))
       await projects.save(project, info.path).catch((e) => {
         throw new UserError(fileProblem(e, 'The project could not be saved'))
@@ -228,16 +246,26 @@ export class Sources {
       return path && s && s.isFile() ? [{ path, size: s.size }] : []
     }
     // A link beside the project could lead anywhere.
-    const there = [...(await sizeOf(beside, fs.lstat as typeof fs.stat)), ...(await sizeOf(seen, fs.stat))]
-    let at: string | null = (there.find((f) => f.size === source.bytes) ?? there[0])?.path ?? null
+    const there = [...(await sizeOf(beside, fs.lstat as typeof fs.stat)), ...(seen === beside ? [] : await sizeOf(seen, fs.stat))]
+    const right = (f: { size: number }): number => Number(f.size === source.bytes)
+    const next = there.sort((a, b) => right(b) - right(a)).map((f) => f.path)
     let message = named ? `The ${what} ${source.name} is not beside the project.` : `The ${what} of this project was not found.`
     for (;;) {
+      let at = next.shift() ?? null
       if (!at) {
         if (!wanted() || !(await this.ask({ message, detail: `Choose the ${what} to open the project with.`, yes: `Choose the ${what}`, no: 'Cancel' })) || !wanted()) return null
         at = await this.dialog(() => this.d.system.pickFile(`Choose the ${what} of the project`, [{ name: what === 'video' ? 'Videos' : 'Pictures', extensions: types }]))
         if (!at || !wanted()) return null
       }
-      const told = await this.describe(at)
+      let told: SourceInfo
+      try {
+        told = await this.describe(at)
+      } catch (e) {
+        // A damaged or half copied file is no reason to give up; an engine that does not run is.
+        if (!(e instanceof BadFile || e instanceof EngineError)) throw e
+        message = e.message
+        continue
+      }
       const fit = fits(source, told)
       if (fit === 'same') return { told, same: true }
       if (fit === 'alike') {
@@ -245,7 +273,6 @@ export class Sources {
         return wanted() && (await this.ask({ message: `${told.name} is not the same file as in the project, but it has ${also}. Use it?`, yes: 'Use it', no: 'Cancel' })) ? { told, same: false } : null
       }
       message = fit.no
-      at = null
     }
   }
 
@@ -262,10 +289,11 @@ export class Sources {
       path = `${path}.${PROJECT_TYPE}`
       if (await isFile(path)) throw new UserError(`${basename(path)} is there already. Choose another name.`)
     }
-    const { text, photos, noted } = await composeProject(this.d.version, info, project, (id) => this.d.photos.read(id))
+    const { text, photos, noted, missing } = await composeProject(this.d.version, info, project, (id) => this.d.photos.read(id))
     await writeAtomic(path, text).catch((e) => {
       throw new UserError(fileProblem(e, 'The file could not be saved'))
     })
+    if (missing.length > 0) this.tell(`The file was saved without ${missing.join(', ')}: ${missing.length === 1 ? 'this photo is' : 'these photos are'} not in the app's folder any more. Add ${missing.length === 1 ? 'it' : 'them'} again, then save once more.`, 'error')
     return { name: basename(path), photos, noted }
   }
 
@@ -328,7 +356,7 @@ export class Sources {
     const project = withoutLone({ ...now, clock: clockOf(counted), cuts: now.cuts ?? cuts, skipped: now.cuts ? now.skipped : [] })
     this.known.set(info.stamp, counted)
     this.set({ info: counted, looking: false, project, revision: ++this.revision })
-    await this.d.projects.save(project, info.path).catch(() => undefined)
+    await this.d.projects.save(project, info.path, cuts).catch(() => undefined)
   }
 
   private async makeCopy(turn: number, info: SourceInfo): Promise<void> {
@@ -360,14 +388,15 @@ export class Sources {
     this.d.store.update({ source: null, opening: null })
   }
 
-  /** A photo is being deleted, so the open project goes on without it. */
-  dropPhoto(id: string): void {
-    const project = this.now && withoutPhoto(this.now.project, id)
+  /** Photos are being deleted, so the open project goes on without them. */
+  dropPhoto(ids: readonly string[]): void {
+    const project = this.now && withoutPhoto(this.now.project, ids)
     if (project && project !== this.now?.project) this.set({ project, revision: ++this.revision })
   }
 
   /** Closes the source, and what the window still sends about any is not taken any more. */
   forgetAll(): void {
+    this.forgets++
     this.close()
     this.known.clear()
   }
@@ -375,8 +404,11 @@ export class Sources {
   /** Takes over what the person changed in the window. */
   async save(given: unknown): Promise<void> {
     const info = isRecord(given) && typeof given.stamp === 'string' ? this.known.get(given.stamp) : undefined
-    if (!info) throw new UserError('This project belongs to a file that is not open.')
+    const gone = 'This project belongs to a file that is not open.'
+    if (!info) throw new UserError(gone)
+    const { forgets } = this
     const project = await cleanProject(given, info, this.findPhoto)
+    if (forgets !== this.forgets) throw new UserError(gone)
     if (this.now?.info.stamp === info.stamp) {
       // Cuts that were found while the window was still sending its copy are not lost.
       if (!project.cuts) Object.assign(project, { cuts: this.now.project.cuts, skipped: this.now.project.skipped })

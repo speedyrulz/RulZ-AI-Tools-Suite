@@ -68,6 +68,13 @@ describe('a box with many places', () => {
     for (let i = 79; i >= 0; i--) p = placeBox(p, info(), 'b1', 20, [400, 360 + i])
     for (const [f, [x, y]] of Object.entries(p.boxes[0]!.keys)) expect(Math.hypot(x - (300 + Number(f) * 5), y - 360)).toBeLessThan(1)
   })
+  it('goes by the places in the shot, as the panel does, and leaves the others alone', () => {
+    const before = many(MANY_KEYS + 10)
+    const cut = { start: 0, end: 20 }
+    expect(placeBox(project({ boxes: [before] }), info(), 'b1', 9, [400, 440], cut).boxes[0]!.keys).toEqual({ ...before.keys, '9': [400, 440] })
+    const far = placeBox(project({ boxes: [before] }), info(), 'b1', 44, [400, 440], { start: 0, end: 46 }).boxes[0]!
+    expect([far.keys['42'], far.keys['46']]).toEqual([expect.not.objectContaining(before.keys['42']!), before.keys['46']])
+  })
   it('leaves places that were set by hand where they are', () => {
     const before = many(MANY_KEYS)
     const after = placeBox(project({ boxes: [before] }), info(), 'b1', 21, [400, 440]).boxes[0]!
@@ -76,7 +83,7 @@ describe('a box with many places', () => {
 })
 
 describe('a box that was laid on a face', () => {
-  const answer = { keys: { '10': [400, 300], '40': [1279, 300] } as Record<string, [number, number]>, size: 0.25, from: 10, to: 40, ends: [null, null] as [null, null] }
+  const answer = { keys: { '10': [400, 300], '40': [1279, 300] } as Record<string, [number, number]>, size: 0.25, from: 10, to: 40, tooLarge: false, ends: [null, null] as [null, null] }
   it('keeps the places outside of what was followed', () => {
     const b = followed(project({ boxes: [moving] }), info(), 'b1', answer).boxes[0]!
     expect(b).toMatchObject({ moves: true, size: 0.25 })
@@ -86,8 +93,9 @@ describe('a box that was laid on a face', () => {
     expect(Object.keys(followed(project({ boxes: [box()] }), info(), 'b1', answer).boxes[0]!.keys)).toEqual(['10', '40'])
   })
   it('says where and why it ended', () => {
-    expect(followText(answer, 0.25)).toBeNull()
-    expect(followText(answer, 0.2)).toBe('The box was made larger so that the whole face fits.')
+    expect(followText(answer, 0.25)).toBe('The face is followed through the whole shot.')
+    expect(followText(answer, 0.2)).toBe('The face is followed through the whole shot. The box was made larger so that the whole face fits.')
+    expect(followText({ ...answer, tooLarge: true }, 0.2)).toMatch(/shot\. The box is as large as it can be, and the face is still larger\.$/)
     expect(followText({ ...answer, ends: [null, 'gone'] }, 0.25)).toBe('The face is followed up to frame 41. After that it is out of sight. Where you see it well again, put the box on it and press Follow the face once more.')
     expect(followText({ ...answer, ends: ['near', null] }, 0.25)).toMatch(/^The face is followed from frame 11 on\. Before that somebody else comes too close\./)
     expect(followText({ ...answer, ends: ['near', 'gone'] }, 0.2)).toMatch(/^The face is followed from frame 11 to 41\. Outside of that it is out of sight or somebody else comes too close\. .* larger/)

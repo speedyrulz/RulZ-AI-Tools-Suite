@@ -41,6 +41,7 @@ class Work:
         # What a render needs only while it runs, also the photos it was given. One that was ended hard had no time to clear it
         # (Job._tidy), and nothing goes on from there: finished parts were moved to "parts".
         shutil.rmtree(self.folder / "wangp", ignore_errors=True)
+        shutil.rmtree(self.folder / "follow", ignore_errors=True)
         self._cuts_file = self.folder / "cuts.json"
         self._lock = threading.RLock()  # the cuts file
         self._looking = {}  # stamp -> the lock of the one who is reading that video
@@ -162,11 +163,11 @@ class Work:
         path = os.path.abspath(path)
         if media.is_image(path):
             raise UserError("A picture does not move.")
-        clip = self.clip(path)[0]
+        clip = self.clip(path)[0]  # the file for it has a folder of its own, which `clear` leaves alone
         shot = (shot[0], min(shot[1], clip.frames))
         if frame >= shot[1]:
             raise UserError("This frame is not in the shot.")
-        return box.follow_box(clip, shot, frame, centre, size, str(self.path("stills", "following.part.mp4")), say, check)
+        return box.follow_box(clip, shot, frame, centre, size, str(self.folder / "follow" / "shot.part.mp4"), say, check)
 
     # ---- size and clearing ----
 

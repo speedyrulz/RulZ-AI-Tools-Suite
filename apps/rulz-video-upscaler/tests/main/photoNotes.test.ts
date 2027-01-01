@@ -57,6 +57,44 @@ describe('the notes of a photo', () => {
     expect([side.includes('SECRET'), side.includes('EXIF'), side[20], side.readUInt32LE(4)]).toEqual([false, true, 8, side.length - 8])
   })
 
+  /** 3 x 2 points with 24 bits: rows of 12 bytes. `more` stands between the head and the picture. */
+  const bmp = (head: number, more = bytes(), behind = bytes(), change: (b: Buffer) => unknown = () => 0): Buffer => {
+    const at = 14 + head + more.length
+    const b = bytes('BM', le32(at + 24 + behind.length), le32(0), le32(at), le32(head), Buffer.alloc(head - 4), more, Buffer.alloc(24, 7), behind)
+    if (head === 12) [3, 2, 1, 24].forEach((n, i) => b.writeUInt16LE(n, 18 + 2 * i))
+    else {
+      b.writeInt32LE(3, 18)
+      b.writeInt32LE(-2, 22)
+      b.writeUInt16LE(24, 28)
+    }
+    change(b)
+    return b
+  }
+  const long = (at: number, n: number) => (b: Buffer) => b.writeUInt32LE(n, at)
+
+  it('go out of a BMP with all that stands around the picture', () => {
+    for (const head of [12, 40, 56, 108, 124]) {
+      expect(withoutNotes(bmp(head)), `${head}`).toEqual(bmp(head))
+      expect(withoutNotes(bmp(head, bytes(), bytes('SECRET'))), `${head}`).toEqual(bmp(head))
+      expect(withoutNotes(bmp(head, bytes('SECRET'))), `${head}`).toEqual(bmp(head, Buffer.alloc(6)))
+    }
+    // Colours before the picture stay, and so does the length that only the file knows of a packed one.
+    const colours = (b: Buffer): void => void (b.writeUInt16LE(1, 28), b.writeUInt32LE(24, 34), b.writeUInt32LE(2, 30), b.writeUInt16LE(4, 28), b.writeUInt32LE(2, 46))
+    expect(withoutNotes(bmp(40, bytes('12345678SECRET'), bytes('SECRET'), colours))).toEqual(bmp(40, bytes('12345678', Buffer.alloc(6)), bytes(), colours))
+    // A colour profile in the file stays, behind the picture.
+    const profile = (b: Buffer): void => void (long(70, 0x4d424544)(b), long(126, 124 + 24 + 6)(b), long(130, 7)(b))
+    const clean = withoutNotes(bmp(124, bytes(), bytes('SECRETprofileSECRET'), profile))
+    expect(clean).toEqual(bmp(124, bytes(), bytes(Buffer.alloc(6), 'profile'), profile))
+    expect(withoutNotes(clean!)).toEqual(clean)
+  })
+
+  it('may be in a BMP that names a file or is not understood', () => {
+    const odd = { link: bmp(124, bytes(), bytes(), long(70, 0x4c494e4b)), png: bmp(40, bytes(), bytes(), long(30, 5)), head: bmp(64), cut: bmp(40).subarray(0, -1), far: bmp(40, bytes(), bytes(), long(10, 0xffffffff)) }
+    for (const [name, one] of Object.entries(odd)) expect(withoutNotes(one), name).toBeNull()
+    const whole = bmp(124)
+    for (let n = 2; n < whole.length; n++) expect(withoutNotes(whole.subarray(0, n)), `${n}`).toBeNull()
+  })
+
   it('cannot be found in a file that is cut off or wrong, and nothing breaks', () => {
     const files = [jpeg(seg(0xe1, bytes('Exif\0\0', tiff(6)))), png(chunk('eXIf', tiff(6))), webp(part('VP8X', Buffer.alloc(10)), part('VP8 ', bytes('odd')), part('EXIF', tiff(6)))]
     for (const whole of files) for (let n = 0; n < whole.length; n++) expect(() => withoutNotes(whole.subarray(0, n)), `${n}`).not.toThrow()

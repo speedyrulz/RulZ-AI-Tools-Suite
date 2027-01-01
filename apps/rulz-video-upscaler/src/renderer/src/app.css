@@ -333,10 +333,16 @@ ul { padding: 0; list-style: none; }
 body:has(.vu-work) .vu-toasts { left: var(--rail-width-collapsed); right: var(--panel-width); top: 88px; bottom: auto; align-items: center; pointer-events: none; }
 body:has(.vu-compare) .vu-toasts { left: var(--rail-width-collapsed); right: 0; top: 144px; bottom: auto; align-items: center; pointer-events: none; }
 .vu-toasts > * { pointer-events: auto; }
+/* Beside a dialog, so that none of its buttons is covered. */
+body:has(.vu-dialog:not(.vu-dialog--wide)) .vu-toasts { left: var(--space-3); right: auto; top: auto; bottom: var(--space-3); width: min(210px, calc(50vw - 312px)); align-items: stretch; pointer-events: none; }
+body:has(.vu-dialog:not(.vu-dialog--wide)) .vu-toasts .rz-toast { min-width: 0; max-width: none; }
 
 @media (max-width: 1180px) {
   :root { --panel-width: 360px; }
   .vu-time--frame { display: none; }
+  /* The places of a box go by frames, so these are more use than the time. */
+  .vu-transport.is-counting .vu-time { display: none; }
+  .vu-transport.is-counting .vu-time--frame { display: inline; }
   .vu-page { padding-inline: var(--space-6); }
 }
 @media (min-width: 1700px) {

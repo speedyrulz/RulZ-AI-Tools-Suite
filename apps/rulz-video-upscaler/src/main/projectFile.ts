@@ -57,19 +57,29 @@ export interface Composed {
   photos: number
   /** Photos whose notes could not be taken out. */
   noted: string[]
+  /** Photos that are not there any more, so the file is without them. */
+  missing: string[]
 }
 
-/** `read`: the bytes of a kept photo, null when it is gone. */
+/** `read`: the bytes of a kept photo, null when it is gone. When it is there and cannot be read, nothing is saved: whoever gets the
+ *  file would miss the photo and nobody would know. */
 export async function composeProject(version: string, info: SourceInfo, project: Project, read: (id: string) => Promise<Buffer | null>): Promise<Composed> {
   const photos: Record<string, { name: string; type: string; data: string }> = {}
   const noted: string[] = []
+  const missing: string[] = []
   const numbers = new Map<string, string | null>()
   let bytes = 0
   const take = async (photo: Photo): Promise<string | null> => {
     const before = numbers.get(photo.id)
     if (before !== undefined) return before
-    const data = await read(photo.id)
-    if (!data) return numbers.set(photo.id, null), null
+    const data = await read(photo.id).catch((e) => {
+      throw new UserError(`${fileProblem(e, `The photo ${photo.name} could not be read`)} The file was not saved.`)
+    })
+    if (!data) {
+      missing.push(photo.name)
+      numbers.set(photo.id, null)
+      return null
+    }
     const clean = withoutNotes(data)
     if (!clean) noted.push(photo.name)
     const kept = clean ?? data
@@ -90,7 +100,7 @@ export async function composeProject(version: string, info: SourceInfo, project:
   // What is too large to be opened again is not written.
   const data = Buffer.from(text)
   if (data.length > MAX_FILE || !isSane(data) || keysIn(given) > MAX_KEYS) throw new UserError('This project is too large for a file. Remove some boxes or photos first.')
-  return { text, photos: Object.keys(photos).length, noted }
+  return { text, photos: Object.keys(photos).length, noted, missing }
 }
 
 // ---------- reading ----------
@@ -134,7 +144,7 @@ export function parseProject(data: Buffer): ProjectFile {
   if ((v.format as number) > FORMAT) throw new UserError('This project was made with a newer version of the app. Update the app first.')
   const { source: s, project: p } = v
   if (!isRecord(s) || !isRecord(p) || !isRecord(p.clock) || (s.kind !== 'video' && s.kind !== 'image')) return damaged()
-  const clock = { frames: within(p.clock.frames, 1, 1e8), fps: within(p.clock.fps, s.kind === 'image' ? 0 : 0.01, 1000), start: within(p.clock.start, 0, 1e7) }
+  const clock = { frames: within(p.clock.frames, 1, 1e8), fps: within(p.clock.fps, s.kind === 'image' ? 0 : 1e-6, 1000), start: within(p.clock.start, 0, 1e7) }
   for (const many of [list(p.cuts), list(p.skipped)]) if (many.length > 100_000) return damaged()
   if (keysIn(list(p.boxes)) > MAX_KEYS) return damaged()
   return {
@@ -184,14 +194,21 @@ export const isPlainName = (name: string): boolean => name.length <= 255 && !/[\
 const lengthOf = (seconds: number): string => (seconds < 59.95 ? `${Number(seconds.toFixed(1))} seconds` : `${Math.floor(Math.round(seconds) / 60)} min ${Math.round(seconds) % 60} s`)
 const shapeOf = (s: Pick<SourceInfo, 'kind' | 'width' | 'height' | 'seconds'>): string => `${s.width} x ${s.height}${s.kind === 'image' ? '' : ` and ${lengthOf(s.seconds)}`}`
 
+const near = (a: number, b: number, share: number): boolean => Math.abs(a - b) <= share * Math.max(a, b)
+
 /** same: the very file. alike: another one that the boxes fit on. Anything else is a sentence that says what does not fit. */
 export function fits(source: FileSource, info: SourceInfo): 'same' | 'alike' | { no: string } {
   const what = (kind: SourceInfo['kind']): string => (kind === 'image' ? 'picture' : 'video')
   if (source.kind !== info.kind) return { no: `This project was made for a ${what(source.kind)}, and ${info.name} is a ${what(info.kind)}.` }
   if (source.bytes === info.bytes && source.width === info.width && source.height === info.height) return 'same'
-  const near = (a: number, b: number, share: number): boolean => Math.abs(a - b) <= share * Math.max(a, b)
   if (near(source.width / source.height, info.width / info.height, 0.01) && (info.kind === 'image' || near(source.seconds, info.seconds, 0.02))) return 'alike'
   return { no: `This project was made for a ${what(source.kind)} of ${shapeOf(source)}. ${info.name} has ${shapeOf(info)}, so the boxes would not fit.` }
+}
+
+/** Thousands of shots in a video that is not that long are a trap: they would freeze the window. Then the cuts are looked for again. The
+ *  length alone says nothing, as the first look at a file is often wrong about it. */
+export function cutsFit({ source, project }: ProjectFile, info: SourceInfo): boolean {
+  return list(project.cuts).length <= 1000 || near(source.seconds, info.seconds, 0.05)
 }
 
 /** The project of the file for a source: boxes at its size, with photos the app keeps itself and ids it made itself. `keep`

@@ -50,11 +50,14 @@ def test_the_box_keeps_its_distance_and_has_room_for_the_face():
         faces[index] = [400 + 10 * index, 500, 100]
     faces[12:15] = np.nan
     made = box_places(faces, 100, 110, (540, 480), 0.4, 1920, 1080)  # 40 to the right of the face, and 20 higher
-    assert (made["from"], made["to"], made["size"]) == (105, 134, 0.4) and made["keys"] == {"105": [490, 480], "134": [780, 480]}
+    assert (made["from"], made["to"], made["size"], made["fits"]) == (105, 134, 0.4, True) and made["keys"] == {"105": [490, 480], "134": [780, 480]}
     small = box_places(faces, 100, 110, (540, 480), 0.05, 1920, 1080)
     assert small["size"] == 0.15 and abs(small["keys"]["105"][0] - 450) < 60  # 1.6 faces high, and the face stays inside
     wide = box_places(np.array([[400.0, 300, 500]]), 0, 0, (400, 300), 0.05, 1920, 800)
     assert wide["size"] == 0.75 and wide["keys"] == {"0": [711, 400]}  # as large as it can be, and within the picture
+    assert not box_places(np.array([[360.0, 560, 600]]), 0, 0, (360, 500), 0.5, 720, 1280)["fits"]
+    eyes = box_places(np.array([[360.0, 560, 600]] * 2), 0, 0, (360, 480), 0.5, 720, 1280)
+    assert eyes["keys"]["0"] == [360, 480]  # the face is larger than the box, which stays where it was put
 
 
 class Film:

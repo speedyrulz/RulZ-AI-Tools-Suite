@@ -145,6 +145,19 @@ def a_box_goes_with_a_face(folder):
         assert (places["from"], places["to"], places["ends"]) == (0, 69, [None, None]), places
         assert 4 < len(places["keys"]) < 60 and furthest(places, there) < 0.2, (len(places["keys"]), furthest(places, there))
         assert not list(folder.glob("temp*")) and 0.9 < max(told) < 1.001
+    # Larger than the pictures that are looked at, so the places have to come back in the video's own dots.
+    large = walking(folder / "large.mp4", (lambda index: (900 + 12 * index, 620), always), count=30, width=1920, height=1080)
+    places = box.follow_box(media.probe(large), (0, 30), 10, (1020, 620), 0.2, temp)
+    assert (places["from"], places["to"]) == (0, 29) and furthest(places, lambda index: (900 + 12 * index, 620), 1920) < 0.2, places
+    # A box that is much smaller than the face, or much larger, as it is when it was just added.
+    close = str(folder / "close.mp4")
+    with media.Writer(close, 720, 1280, 24, crf=8) as writer:
+        for index in range(3):
+            writer.write(face(720, 1280, (360, 560), 2.2))
+    for centre, size in (((360, 560), 0.2), ((360, 560), 0.5)):
+        places = box.follow_box(media.probe(close), (0, 3), 1, centre, size, temp)
+        assert places["size"] == 1 and not places["fits"], places
+    assert box.follow_box(media.probe(source), (0, 70), 30, (480, 270), 1, temp)["fits"]
     shot = box.follow_box(media.probe(source), (20, 40), 30, there(30), 0.3, temp)
     assert (shot["from"], shot["to"]) == (20, 39) and {"20", "39"} <= set(shot["keys"]), "it left its shot"
     right, left = (lambda index: (150 + 8 * index, 280)), (lambda index: (810 - 8 * index, 270))

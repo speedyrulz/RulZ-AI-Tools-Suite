@@ -7,7 +7,7 @@ import pytest
 
 from pictures import frames, number_of, scene
 from upscaler import media
-from upscaler.errors import UserError
+from upscaler.errors import Stopped, UserError
 
 
 def test_a_video_is_described(video):
@@ -157,3 +157,14 @@ def test_every_real_kind_still_opens(video, tmp_path, work, suffix):
     worked, said = media.run(["-i", source, *(["-c:v", "libvpx-vp9", "-cpu-used", "8"] if suffix == ".webm" else []), *(["-r", "25"] if suffix == ".mpg" else []), target])
     assert worked, said
     assert work.describe(target)["width"] == 320
+
+
+def test_reading_far_into_a_file_ends_when_nobody_waits(video, tmp_path):
+    source, target = video((3000,), sound=False), str(tmp_path / "long.avi")
+    assert media.run(["-i", source, "-c:v", "mpeg4", target])[0]
+
+    def check():
+        raise Stopped()
+    with pytest.raises(Stopped):  # all frames before it are counted
+        next(media.small_frames(media.probe(target), 320, 180, 2990, 5, check=check))
+    assert not media._running and len(list(media.small_frames(media.probe(target), 320, 180, 2990, 5, check=lambda: None))) == 5

@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { NO_TAOMATE, type AppState, type Project } from '@shared/types'
 import type { Store as StoreType } from '@renderer/store'
 import { app, box, fakeApi, info, job, project, result, source, type FakeApi } from './make'
-import { miniDom, type MiniNode } from './miniDom'
+import { focused, miniDom, type MiniNode } from './miniDom'
 
 let root: MiniNode
 let fake: FakeApi
@@ -337,5 +337,34 @@ describe('the comparison', () => {
     await act(async () => store.compare('r1'))
     await act(async () => store.backToResults())
     expect(made).toContain(1 / 25)
+  })
+})
+
+describe('Follow the face', () => {
+  const button = (name: string): MiniNode | undefined => root.querySelectorAll('.vu-followface button').find((b) => b.textContent === name)
+  const two = project({ boxes: [box(), box({ id: 'b2', name: 'Sign' })] })
+  const shown = async (more: object): Promise<void> => {
+    await open(app({ source: source({ project: two, ...more }) }))
+    await act(async () => store.listen())
+    await act(async () => store.chooseBox('b1'))
+  }
+  it('can be cancelled, and the keyboard stays there', async () => {
+    await shown({})
+    button('Follow the face')!.focus()
+    await act(async () => button('Follow the face')!.click())
+    expect(fake.names()).toContain('followFace')
+    await act(async () => fake.push(app({ seq: 2, source: source({ project: two, following: { box: 'b1', share: 0.42 } }) })))
+    expect(text('.vu-followface')).toContain('42 %')
+    expect(focused()!.textContent).toBe('Cancel')
+    expect(focused()!.key('Enter', { repeat: true }).defaultPrevented).toBe(true)
+    await act(async () => focused()!.click())
+    expect(fake.names()).toContain('stopFollowing')
+  })
+  it('waits for the cuts and for another box, and says so', async () => {
+    await shown({ looking: true })
+    expect([button('Follow the face')!.hasAttribute('disabled'), button('Follow the face')!.getAttribute('title')]).toEqual([true, 'Wait until the cuts are found'])
+    done()
+    await shown({ following: { box: 'b2', share: 0.1 } })
+    expect([button('Cancel'), button('Follow the face')!.hasAttribute('disabled'), button('Follow the face')!.getAttribute('title')]).toEqual([undefined, true, 'Another box is being followed'])
   })
 })

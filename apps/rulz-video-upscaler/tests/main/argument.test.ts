@@ -10,6 +10,7 @@ const given = (...argv: string[]): string | null => projectArgument(['C:\\App\\a
 describe('a double click in Explorer', () => {
   it('gives the one project in the command line', () => {
     expect(given('C:\\My films\\Anna.rulzupscale')).toBe('C:\\My films\\Anna.rulzupscale')
+    for (const server of ['\\\\192.168.1.5\\films\\a.rulzupscale', '\\\\nas.local\\films\\a.rulzupscale']) expect(given(server)).toBe(server)
     expect(given('--allow-file-access', 'C:\\a.RULZUPSCALE', '--original-process-start-time=1')).toBe('C:\\a.RULZUPSCALE')
     expect(projectArgument(['electron.exe', '--inspect', '.', 'C:\\a.rulzupscale'], 2, 'win32')).toBe('C:\\a.rulzupscale')
   })

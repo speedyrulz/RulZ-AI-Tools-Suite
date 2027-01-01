@@ -86,8 +86,8 @@ describe('files', () => {
   })
 
   it('knows full paths and what is inside a folder', () => {
-    expect(['C:\\a', 'd:/b', '\\\\nas\\share'].every((p) => isFullPath(p, 'win32'))).toBe(true)
-    expect(['a.mp4', 'C:a', '\\a', '\\\\?\\C:\\a', '/a', '', null, 'C:\\a\0b'].some((p) => isFullPath(p, 'win32'))).toBe(false)
+    expect(['C:\\a', 'd:/b', '\\\\nas\\share', '\\\\192.168.1.5\\films\\a.mp4', '\\\\nas.local\\films'].every((p) => isFullPath(p, 'win32'))).toBe(true)
+    expect(['a.mp4', 'C:a', '\\a', '\\\\?\\C:\\a', '\\\\.\\pipe\\a', '\\\\./pipe/a', '\\\\..\\x\\a', '/a', '', null, 'C:\\a\0b'].some((p) => isFullPath(p, 'win32'))).toBe(false)
     const root = tempFolder()
     expect(isAtOrInside(join(root, 'a', 'b'), root)).toBe(true)
     expect(isAtOrInside(root, join(root, 'a'))).toBe(false)

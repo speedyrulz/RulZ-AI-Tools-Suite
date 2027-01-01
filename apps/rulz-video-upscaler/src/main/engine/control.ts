@@ -433,10 +433,15 @@ export class EngineControl {
   }
 
   /** Empties the folder for what a render needs only while it runs, such as the photos it works with: one that was ended hard
-   *  leaves them there. The engine does the same when it starts. */
+   *  leaves them there. The engine does the same when it starts. Never while a render runs. */
   async clearLeftovers(): Promise<void> {
-    const folder = join(this.d.settings.get().engineDir, 'work', 'wangp')
-    for (const name of await fs.readdir(folder).catch(() => [] as string[])) await removeAll(join(folder, name))
+    const empty = async (name: string): Promise<void> => {
+      const folder = join(this.d.settings.get().engineDir, 'work', name)
+      for (const one of await fs.readdir(folder).catch(() => [] as string[])) await removeAll(join(folder, one))
+    }
+    // The copy of a shot in which a face is followed. It holds no photo, so one that is still in use is no problem.
+    const following = this.d.host.running && this.d.store.get().source?.following
+    await Promise.all([empty('wangp'), following ? null : empty('follow').catch(() => undefined)])
   }
 
   // ---------- The end ----------

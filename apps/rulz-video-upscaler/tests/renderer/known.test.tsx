@@ -133,14 +133,25 @@ describe('remembering', () => {
   })
 })
 
+describe('the keyboard', () => {
+  it('keeps its place when the button that was pressed goes away', async () => {
+    const photos = Array.from({ length: 5 }, (_, i) => ({ id: `t${i + 1}`, photo, text: `photo ${i}`, shot: null }))
+    await open(withBox({ mode: 'taomate', taomate: { ...NO_TAOMATE, photos } }, { known: [known()] }))
+    button('Add').focus()
+    await press('Add')
+    expect(button('Add')).toBeUndefined()
+    expect(focused()!.getAttribute('aria-label')).toBe('Who or what is on photo 6')
+  })
+})
+
 describe('forgetting', () => {
   const two: Known[] = [known(), known({ id: 'k2', name: 'Sign', kind: 'thing', photo: null })]
   /** As main does it: the entry goes, and everywhere its photo too. */
   const main = (state: AppState, everywhere: boolean): void => {
     fake.answers['forget'] = () => {
       const s = state.source!
-      fake.push({ ...state, seq: 9, known: state.known.slice(1), source: everywhere ? { ...s, revision: 2, project: withoutPhoto(store.getState().project!, 'p1') } : s })
-      return Promise.resolve({ ok: true, value: null })
+      fake.push({ ...state, seq: 9, known: state.known.slice(1), source: everywhere ? { ...s, revision: 2, project: withoutPhoto(store.getState().project!, ['p1']) } : s })
+      return Promise.resolve({ ok: true, value: everywhere ? ['p1'] : [] })
     }
   }
   it('lies over the settings and gives the focus back to them', async () => {

@@ -97,8 +97,8 @@ stores what the person set up.
   second one of new iPhones, is left out, and the result says so. Sound with more channels than AAC takes becomes stereo.
 - **Kept parts**: a finished shot or box is kept. Starting again only renders what changed, also after a stop or a crash.
 - **Project files** (`.rulzupscale`): a copy of the setup with its photos, to keep or pass on, see [project-file.md](project-file.md). No path is
-  in it, only the video's name. It is treated as coming from a stranger: nothing in it is trusted, and opening one starts nothing. It asks
-  before it takes the place of boxes, photos or left-out shots, and the old setup stays one Undo away.
+  in it, only the name, size and date of the video. It is treated as coming from a stranger: nothing in it is trusted, and opening one starts nothing. It asks
+  before it takes the place of work, and the old setup stays one Undo away.
 
 ### What real renders showed
 
@@ -148,7 +148,9 @@ person says who is who.
 - The box gets a place only where the straight line between two others would be more than 2% of the box off. Calm shots need two to five,
   lively ones several per second. Above 20 they are not listed one by one, and a drag takes those within half a second along.
 - The box is at least 1.6 times as high as the face: its edge is soft, and with 1.3 only half of the new picture would be left at the chin.
-  It has one size for the whole shot, because the models need one.
+  It has one size for the whole shot, because the models need one. In an upright video a near face can be larger than any box; the app says so.
+- **Another skin for each face is not there yet.** Real skin keeps two skins in memory at most, and its faces have no boxes that a choice could
+  belong to. It has to be settled first how a face is named without recognizing it.
 - Tried with films made of two real faces: crossing, hidden, swapped behind something, quick, and down to 28 pixels high in 720p. Not tried:
   faces turned fully away, more than two people close together.
 
@@ -186,12 +188,16 @@ A name, a few words and a photo that can be used again in another video (`src/ma
 - **Using one is a copy** into the box or the TaoMate photos, as one undo step. Nothing that happens to the entry later changes a project or makes a
   finished part old. TaoMate takes 300 letters for a photo, so longer words are cut there, and a name stands in for missing words.
 - **Which photos are kept:** those that a project or an entry uses (`App.usedPhotos`). When one of the two files was damaged or could not be
-  written, nobody knows, and no photo is deleted. The rest goes when the app closes and at the next start, not before: an undo step can still show it.
+  written, nobody knows, and no photo is deleted. At later starts the photos that the kept `.bak` names count as used for as long as it is
+  there, so it can still be repaired; others are tidied as always. The rest goes when the app closes and at the next start, not before: an undo step can still show it.
 - **Forget** takes only the entry away. With "Also take the photo out of my videos" the photo leaves every saved project, the open one and the undo
-  steps, and is deleted at once. Not while a render runs, because the engine reads the photo more than once.
+  steps, and is deleted at once. Not while a render runs, because the engine reads the photo more than once. Every kept copy of the same
+  picture goes: the bytes without their notes are compared, because a photo from a project file has lost them and so has another checksum.
+  `people.json` is written first; when that fails, nothing is touched. A `people.json.bak` of an earlier damage stays as it is.
 - **Remove everything** empties both files with their older copies (`.bak`, half-written ones), deletes the folder `photos`, and takes the names of boxes
   out of `results.json`, also out of the notes. Results, project files and finished parts stay, and the dialog says so.
-- **After a render that was ended hard**, copies of photos can be left in the work folder `wangp`. The engine empties it at every start.
+- **After a render that was ended hard**, copies of photos can be left in the work folder `wangp`. The engine empties it at every start, and the
+  app when it closes and when a photo is taken out of the videos, together with `follow` unless a face is being followed. Half-written files of a crash go at the next start.
 - Everything is in the app's data folder, not encrypted: whoever uses the same Windows account can open it, and the window says so.
 
 ### TaoMate

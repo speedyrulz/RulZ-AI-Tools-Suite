@@ -172,6 +172,37 @@ describe('a project file', () => {
     expect(names()).toEqual(['Just typed'])
   })
 
+  it('with its own copy of the open video keeps what was not sent yet as an undo step, and out of main', async () => {
+    begin(app({ source: source({ project: mine }) }))
+    store.patchBox('b1', { name: 'Just typed' })
+    fake.push(app({ seq: 2, source: source({ info: info({ path: 'D:\\given\\clip.mp4' }), project: theirs, opened: { revision: 1, before: mine } }) }))
+    await vi.advanceTimersByTimeAsync(400)
+    expect(saved().every((p) => p.boxes[0]!.name === 'Theirs')).toBe(true)
+    store.undo()
+    expect(names()).toEqual(['Just typed'])
+  })
+
+  it('brings older undo steps to its frame numbers', () => {
+    begin(app({ source: source({ project: project({ boxes: [box({ moves: true, keys: { '70': [5, 5] } })] }) }) }))
+    store.patchBox('b1', { name: 'One' })
+    store.patchBox('b1', { text: 'two' })
+    const clock = { frames: 72, fps: 12, start: 0, counted: false }
+    fake.push(app({ seq: 2, source: source({ info: info(clock), revision: 2, project: { ...theirs, clock }, opened: { revision: 2, before: null } }) }))
+    for (let i = 0; i < 3; i++) store.undo()
+    expect(store.getState().project!.boxes[0]).toMatchObject({ name: 'Boat', keys: { '35': [5, 5] } })
+  })
+
+  it('does not get a photo that was chosen for the one before', async () => {
+    begin(app({ source: source({ project: mine }) }))
+    let answer: (v: unknown) => void = () => undefined
+    fake.answers.pickPhoto = () => new Promise((r) => (answer = (value) => r({ ok: true, value })))
+    const asked = store.pickPhoto('b1')
+    fake.push(app({ seq: 2, source: source({ revision: 2, project: theirs, opened: { revision: 2, before: mine } }) }))
+    answer({ id: 'p1', name: 'ana.jpg', url: 'photo://p1' })
+    await asked
+    expect(store.getState().project!.boxes[0]!.photo).toBeNull()
+  })
+
   it('of another video can be taken back to what that video had, at its pictures', () => {
     const clock = { frames: 72, fps: 12, start: 0, counted: false }
     const before = project({ stamp: 'other', clock, cuts: [0, 30], boxes: [box({ name: 'Before', keys: { '35': [5, 5] } })] })
@@ -190,7 +221,7 @@ describe('a project file', () => {
     void store.saveFile()
     await saving
     expect(fake.names().filter((n) => n.startsWith('save'))).toEqual(['saveProject', 'saveProjectFile'])
-    expect(texts()).toEqual(['Saved as Anna.rulzupscale. It holds your setup with all names, words and photos, not the video. Share it only with people who may see the photos.'])
+    expect(texts()).toEqual(['Saved as Anna.rulzupscale. It holds your setup with all names, words and photos, and the name and date of the video, not the video itself. Share it only with people who may see the photos.'])
     fake.answers['saveProjectFile'] = () => Promise.resolve({ ok: true, value: { name: 'b.rulzupscale', photos: 1, noted: ['ana.jpg'] } })
     await store.saveFile()
     expect(store.getState().toasts.at(-1)).toMatchObject({ tone: 'error', text: expect.stringContaining('The notes in ana.jpg could not be taken out.') })
@@ -361,7 +392,7 @@ describe('boxes', () => {
 })
 
 describe('following a face', () => {
-  const answer = { keys: { '0': [400, 300], '59': [700, 300] }, size: 0.3, from: 0, to: 59, ends: [null, null] }
+  const answer = { keys: { '0': [400, 300], '59': [700, 300] }, size: 0.3, from: 0, to: 59, tooLarge: false, ends: [null, null] }
   const wait = (): ((value: unknown) => void) => {
     let done: (value: unknown) => void = () => undefined
     fake.answers.followFace = () => new Promise((r) => (done = (value) => r({ ok: true, value })))
@@ -376,8 +407,10 @@ describe('following a face', () => {
     await store.followFace('b1')
     expect(fake.calls.find((c) => c[0] === 'followFace')![1]).toEqual({ box: 'b1', frame: 20, shot: [0, 60], centre: [640, 360], size: 0.25 })
     expect(now()).toMatchObject({ moves: true, size: 0.3, keys: answer.keys })
-    expect(texts()).toEqual(['The box was made larger so that the whole face fits.'])
+    const text = 'The face is followed through the whole shot. The box was made larger so that the whole face fits.'
+    expect([store.getState().followNote, texts()]).toEqual([{ box: 'b1', text }, [text]])
     store.undo()
+    expect(store.getState().followNote).toBeNull()
     expect(now()).toEqual(box())
     expect(store.getState().canUndo).toBe(false)
   })
@@ -402,6 +435,22 @@ describe('following a face', () => {
       done(value)
       await asked
       expect(texts().filter((t) => !t.includes('changed'))).toEqual([])
+    }
+  })
+  it('says it only in the box when that is open', async () => {
+    fake.answers.followFace = () => Promise.resolve({ ok: true, value: answer })
+    store.chooseBox('b1')
+    await store.followFace('b1')
+    expect([store.getState().followNote?.box, texts()]).toEqual(['b1', []])
+  })
+  it('ends with its box, and when boxes do not count any more', () => {
+    const ended = (): number => fake.names().filter((n) => n === 'stopFollowing').length
+    for (const change of [() => store.removeBox('b1'), () => store.choose({ mode: 'skin' })]) {
+      begin(app({ source: source({ following: { box: 'b1', share: 0.4 }, project: project({ boxes: [box()] }) }) }))
+      store.patchBox('b1', { name: 'Sail' })
+      expect(ended()).toBe(0)
+      change()
+      expect(ended()).toBe(1)
     }
   })
   it('can go back to one place', async () => {

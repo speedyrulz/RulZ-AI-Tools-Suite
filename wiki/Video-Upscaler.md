@@ -159,9 +159,9 @@ A box is cut out of the picture, enlarged, refined on its own and laid back with
 <summary>Project files: keep a copy of your setup, or pass it on</summary>
 
 - The app keeps what you set up for each video by itself. **Ctrl+S**, or the button beside Undo, saves a copy as a `.rulzupscale` file.
-- It holds your boxes with all names, words and photos, the shots and the choices, but not the video and no folder names.
+- It holds your boxes with all names, words and photos, the shots and the choices, and the name, size and date of the video, but not the video itself and no folder names.
 - Open it like a video, drop it on the window or double-click it. The video has to lie beside it or where it was, or you are asked for it.
-- The place, the camera and other notes are taken out of JPG, PNG and WebP photos in the file. Share it only with people who may see the photos.
+- The place, the camera and other notes are taken out of the photos in the file. Share it only with people who may see the photos.
 - A file from somebody else never starts a render or a download, and accepts no license for you.
 
 </details>

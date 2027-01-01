@@ -144,6 +144,8 @@ export interface Followed {
   /** The first and the last frame the face was seen on. */
   from: number
   to: number
+  /** No box is large enough for this face. */
+  tooLarge: boolean
   ends: [before: FollowEnd, after: FollowEnd]
 }
 
@@ -441,8 +443,8 @@ export interface Api {
 
   /** agreed: the person on the photo said yes. replace: the entry that it takes the place of. */
   remember(given: Pick<Known, 'kind' | 'name' | 'text' | 'photo'>, agreed: boolean, replace: string | null): Promise<Answer>
-  /** everywhere: also take its photo out of every project and delete it at once. */
-  forget(id: string, everywhere: boolean): Promise<Answer>
+  /** everywhere: also take its photo out of every project and delete it at once. value: the ids of all kept copies of it. */
+  forget(id: string, everywhere: boolean): Promise<Answer<string[]>>
   /** Remembered entries, kept photos, every project and the names in the list of results. */
   forgetEverything(): Promise<Answer>
 

@@ -41,11 +41,17 @@ describe('a project file', () => {
     for (const secret of ['/home', 'films', id, 'upscaler-media', 'mine', '"path"', '"url"']) expect(text, secret).not.toContain(secret)
   })
 
+  it('can be opened again however slow the video is', async () => {
+    const slow = info({ frames: 20, fps: 1 / 120, seconds: 2400 })
+    const { text } = await composeProject('0.4.0', slow, await cleanProject({ cuts: [0], boxes: [{ ...box, keys: { '3': [5, 5] } }] }, slow, find), async () => PNG)
+    expect((await open(text, slow)).project).toMatchObject({ clock: { fps: 1 / 120 }, boxes: [{ keys: { '3': [5, 5] } }] })
+  })
+
   it('says of which photo the notes could not be taken out', async () => {
     const project = await full()
     expect((await compose(project, async () => Buffer.from('ffd8ffe1', 'hex'))).noted).toEqual(['ana.png'])
     const gone = await compose(project, async () => null)
-    expect([gone.photos, (await open(gone.text)).project.boxes[0].photo]).toEqual([0, null])
+    expect([gone.photos, gone.missing, (await open(gone.text)).project.boxes[0].photo]).toEqual([0, ['ana.png'], null])
   })
 
   it('is not written with more than 60 MB of photos', async () => {

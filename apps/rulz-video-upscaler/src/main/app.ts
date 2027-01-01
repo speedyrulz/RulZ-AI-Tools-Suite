@@ -120,6 +120,8 @@ export class App {
   private readonly installer: Installer
   /** What the window sent to be saved and what is not taken over yet. */
   private saving: Promise<unknown> = Promise.resolve()
+  /** Photos are being taken out for good. A render that is started meanwhile waits, or it would look for one that is gone. */
+  private removing: Promise<unknown> | null = null
 
   constructor(private readonly d: AppDeps) {
     const data = (name: string): string => join(d.dataDir, name)
@@ -213,8 +215,8 @@ export class App {
     await this.engine.dispose()
     await Promise.all([this.settings.idle(), this.saving])
     await Promise.all([this.projects.idle(), this.people.idle(), this.results.idle()])
-    // No undo step can bring one back any more.
-    await this.photos.tidy(this.usedPhotos())
+    // No undo step can bring a photo back any more, and no engine works with the copies of a render that was ended hard.
+    await Promise.all([this.photos.tidy(this.usedPhotos()), this.engine.clearLeftovers().catch(() => undefined)])
     this.store.stop()
   }
 
@@ -248,22 +250,44 @@ export class App {
 
   /** Without `everywhere` only the entry goes: its photo can still be in a project or in an undo step, so it is looked at when the
    *  app closes. */
-  private async forget(id: string, everywhere: boolean): Promise<void> {
+  private async forget(id: string, everywhere: boolean): Promise<string[]> {
     const { photo } = this.people.get(id)
     try {
-      if (!everywhere || !photo) return await this.people.forget(id)
-      this.notWhileRendering()
-      await this.saving
-      this.notWhileRendering()
-      // Everything is taken out before anything is waited for, so a render that starts now does not look for the photo.
-      const work = [this.people.forget(id), this.projects.withoutPhoto(photo.id)]
-      this.sources.dropPhoto(photo.id)
-      if (!this.people.uses(photo.id)) work.push(this.photos.remove(photo.id))
-      const failed = (await Promise.allSettled(work)).find((w) => w.status === 'rejected')
-      if (failed) throw failed.reason instanceof UserError ? failed.reason : new UserError(fileProblem(failed.reason, 'The photo could not be taken out of every video'))
+      if (everywhere && photo) return await this.forgetPhoto(id, photo.id)
+      await this.people.forget(id)
+      return []
     } finally {
       await this.showKnown()
     }
+  }
+
+  /** Gives the ids of all copies of the photo. They are out of the videos whatever the disk says, so a problem with it becomes a
+   *  message: the window has to take them out of its undo steps all the same. */
+  private async forgetPhoto(entry: string, photo: string): Promise<string[]> {
+    this.notWhileRendering()
+    const copies = await this.photos.copiesOf(photo)
+    this.notWhileRendering()
+    // When the list cannot be written, the entry stays, and then its photo has to stay too.
+    await this.people.forget(entry)
+    // First nobody gets them any more, then whoever still got them is waited for.
+    const removed = Promise.allSettled(copies.filter((c) => !this.people.uses(c)).map((c) => this.photos.remove(c)))
+    this.sources.dropPhoto(copies)
+    await this.saving
+    this.sources.dropPhoto(copies)
+    const done = [...(await Promise.allSettled([this.projects.withoutPhoto(copies), this.engine.clearLeftovers()])), ...(await removed)]
+    const failed = done.find((d) => d.status === 'rejected')
+    if (failed) this.sources.tell(failed.reason instanceof UserError ? failed.reason.message : fileProblem(failed.reason, 'The photo is not used any more, but not every trace of it could be deleted yet'), 'error')
+    return copies
+  }
+
+  /** Runs what takes photos out for good. */
+  private remove<T>(run: () => Promise<T>): Promise<T> {
+    const mine = run()
+    const all = Promise.allSettled([this.removing, mine]).then(() => {
+      if (this.removing === all) this.removing = null
+    })
+    this.removing = all
+    return mine
   }
 
   private async forgetEverything(): Promise<void> {
@@ -395,10 +419,13 @@ export class App {
       dropPhoto: call((path) => this.photos.add(droppedPath(path))),
 
       remember: call((given, agreed, replace) => this.remember(given, flag(agreed), replace === null ? null : resultId(replace))),
-      forget: call((id, everywhere) => this.forget(resultId(id), flag(everywhere))),
-      forgetEverything: call(() => this.forgetEverything()),
+      forget: call((id, everywhere) => this.remove(() => this.forget(resultId(id), flag(everywhere)))),
+      forgetEverything: call(() => this.remove(() => this.forgetEverything())),
 
-      start: call(() => this.jobs.start()),
+      start: call(async () => {
+        if (this.removing) await this.removing
+        await this.jobs.start()
+      }),
       stop: call((force) => this.jobs.stop(flag(force))),
 
       showResult: call(async (id, file) => {

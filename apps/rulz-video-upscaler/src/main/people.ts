@@ -4,6 +4,7 @@ import { randomBytes } from 'node:crypto'
 import { MAX_KNOWN, type Known, type Photo } from '@shared/types'
 import { fileProblem, UserError } from './errors'
 import { isRecord, JsonFile } from './files'
+import { PHOTO_IDS } from './photos'
 import type { FindPhoto } from './projects'
 
 /** An entry as it is kept: without the address of its photo, which only counts until the app is closed. */
@@ -23,6 +24,7 @@ export class People {
 
   constructor(path: string, private readonly findPhoto: FindPhoto) {
     this.file = new JsonFile(path)
+    this.file.dropHalves()
     const read = this.file.read()
     // Something else in the file is damage too: its photos must not be tidied away.
     if (read !== null && (!isRecord(read) || !Array.isArray(read.known))) this.file.keepDamaged()
@@ -69,7 +71,8 @@ export class People {
 
   /** null when that is not known, as in Projects. */
   usedPhotos(): Set<string> | null {
-    return this.file.sure ? new Set(this.list.flatMap((k) => (k.photo ? [k.photo.id] : []))) : null
+    const old = this.file.inBackup(PHOTO_IDS)
+    return this.file.sure && old ? new Set([...old, ...this.list.flatMap((k) => (k.photo ? [k.photo.id] : []))]) : null
   }
 
   uses(photo: string): boolean {

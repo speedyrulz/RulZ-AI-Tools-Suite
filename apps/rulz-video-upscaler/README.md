@@ -189,7 +189,7 @@ it, forwards and backwards to the ends of the shot. You can drag the box where i
 
 - **It ends rather than guesses.** When the face is out of sight for more than 8 frames, or somebody else comes so close that the two could be
   mixed up, it stops there and says so. Put the box on the face again where it is clear, and press the button once more: that fills in the rest.
-- The box gets larger when the face would not fit. Small faces work too: in the tests down to 28 pixels high in a 720p video.
+- The box gets larger when the face would not fit, as far as it can. Small faces work too: in the tests down to 28 pixels high in a 720p video.
 - Only for faces. Signs and objects have to be placed by hand.
 - It works on the processor, next to a render too. On four processor cores it took about 20 to 70 thousandths of a second per frame.
 - It was tried with films put together from two real faces. Faces turned fully away and groups of people were not tried, and no render with such a
@@ -212,10 +212,10 @@ it, forwards and backwards to the ends of the shot. You can drag the box where i
 The app keeps what you set up for each video by itself. To pass it on, or to keep a copy, press **Ctrl+S** or the button beside Undo.
 
 - The file ends in `.rulzupscale` and holds your boxes with all names, words and photos, the shots and the choices. It does not hold the video,
-  and no folder names.
+  only its name, size and date, and no folder names.
 - Open it like a video, drop it on the window or double-click it. The video has to lie beside it or where it was, or you are asked for it. A
   copy of the video in another size works too.
-- **Photos are inside the file,** up to 60 MB together. The place, the camera and other notes are taken out of JPG, PNG and WebP photos first. Share the file
+- **Photos are inside the file,** up to 60 MB together. The place, the camera and other notes are taken out of them first, and the app says when that did not work. Share the file
   only with people who may see them.
 - When your video has a setup already, the app asks before it replaces it.
 - A file from somebody else never starts a render or a download, and accepts no license for you.

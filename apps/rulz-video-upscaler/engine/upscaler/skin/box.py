@@ -15,6 +15,7 @@ LONG = 1280         # the longest side of the pictures that are looked at
 BLOCK = 48          # pictures in memory at once (each takes up to 3 MB)
 GAP = 8             # pictures a face may be hidden, by a hand for example
 ROOM = 1.6          # the height of the box in faces: 90% of the new picture is still there at the chin (refine/areas.py, soft_mask)
+FACE = 1.15  # a whole head, hair and chin, against the height that is measured
 EDGE = .15          # of the height of the box: where that soft edge is
 APART = .35         # of a face: two places further apart than this are two faces
 CALM = 1.5          # pictures over which small jumps are smoothed
@@ -41,11 +42,25 @@ def faces_near(reader, picture, at, side):
 
 
 def face_in(reader, picture, at, width):
-    """The face in a box: the one next to its middle. None: there is none."""
+    """The face in a box: the one next to its middle. None: there is none. The network only finds a face that fills a good part of a
+    square, so a box that is much smaller or larger than the face takes more looks."""
     half = np.array([width / 2, width * 9 / 32])
-    found = [points for side in (width, 1.6 * width, .6 * width) for points in faces_near(reader, picture, at, side)]
-    inside = [points for points in found if (np.abs(middle(points) - at) <= half).all()]
-    return min(inside, key=lambda points: np.linalg.norm(middle(points) - at), default=None)
+
+    def nearest(places):
+        found = [points for place, side in places for points in faces_near(reader, picture, place, side)]
+        # its middle in the box, or the middle of the box on a face that is larger
+        inside = [points for points in found if (np.abs(middle(points) - at) <= np.maximum(half, height(points) * np.array([.35, .45]))).all()]
+        return min(inside, key=lambda points: np.linalg.norm(middle(points) - at), default=None)
+
+    def tiles(side):
+        across, down = (max(int(np.ceil(2 * length / side * 1.5)), 1) for length in half)
+        return [(at + [x, y], side) for y in np.linspace(-half[1], half[1], down) for x in np.linspace(-half[0], half[0], across)]
+    larger = [width * times for times in (2.5, 4, 6.3, 10, 16) if width * times < 1.6 * max(picture.shape[:2])]
+    for places in ([(at, width * times) for times in (1, 1.6, .6)], [(at, side) for side in larger], tiles(width / 3), tiles(width / 8)):
+        found = nearest(places)
+        if found is not None:
+            return found
+    return None
 
 
 def next_face(reader, picture, last, speed, lost):
@@ -152,22 +167,23 @@ def box_places(faces, start, frame, centre, size, width, tall):
     needed = np.ceil(big * ROOM * 16 / 9 / width * 100) / 100
     size = min(max(size, needed), np.ceil(most * 100) / 100)
     box = min(size, most) * width * np.array([1, 9 / 16])
-    # The box keeps its distance from the face, by the face's size, as long as the face stays within the soft edge.
+    # The box keeps its distance from the face, by the face's size, as long as the face stays within the soft edge, or the box within a
+    # face that is larger than it.
     here = faces[frame - start]
-    room = np.maximum(box / 2 - EDGE * box[1] - big * np.array([.45, .5]), 0) / big
+    room = np.abs(box / 2 - EDGE * box[1] - big * np.array([.45, .5])) / big
     path = calm(full)
     path = path[:, :2] + np.clip((np.asarray(centre) - here[:2]) / here[2], -room, room) * path[:, 2:]
     path = np.clip(path, box / 2, np.maximum(np.array([width, tall]) - box / 2, box / 2))
     keys = choose_keys(path, box)
     return {"keys": {str(start + first + key): [int(number) for number in np.rint(path[key])] for key in keys}, "size": round(float(size), 4),
-            "from": start + first, "to": start + last}
+            "from": start + first, "to": start + last, "fits": bool(big * FACE <= box[1])}
 
 
 # ---- all of it ----
 
 def follow_box(clip, shot, frame, centre, size, temp, say=lambda share: None, check=lambda: None):
     """Where a box has to be so that it goes with the face that is in it on this frame. centre: in dots of the video; size: share
-    of its width; temp: a file that may be made for it. -> {"keys", "size", "from", "to", "ends": [why before, why after]}"""
+    of its width; temp: a file that may be made for it. -> {"keys", "size", "from", "to", "fits", "ends": [why before, why after]}"""
     from . import follow
     start, end = shot
     share = min(1, LONG / max(clip.width, clip.height))
@@ -179,14 +195,13 @@ def follow_box(clip, shot, frame, centre, size, temp, say=lambda share: None, ch
     reader = follow.Reader.get()
     with follow.few_threads():
         try:
-            first = face_in(reader, media.resize(media.few_frames(clip, frame, 1)[0], width, tall), np.asarray(centre) / scale, size * width)
+            first = face_in(reader, media.resize(media.few_frames(clip, frame, 1, check)[0], width, tall), np.asarray(centre) / scale, size * width)
             if first is None:
                 raise UserError("No face was found in this box. Choose a frame where the face is seen well, and put the box over it.")
             if copied:
                 # Here each block would count all frames before it, so the shot becomes a small video of its own.
                 with media.Writer(temp, width, tall, clip.fps, crf=10, preset="veryfast") as writer:
-                    for index, picture in enumerate(media.small_frames(clip, width, tall, start, end - start)):
-                        check()
+                    for index, picture in enumerate(media.small_frames(clip, width, tall, start, end - start, check=check)):
                         writer.write(picture[..., ::-1])
                         say(.3 * index / (end - start))
                 small = media.probe(temp)

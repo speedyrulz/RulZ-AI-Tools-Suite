@@ -27,14 +27,19 @@ One JSON file in UTF-8, with or without a byte order mark:
 There is no path in it, not even the video's folder: that would show the name of the Windows user. The app remembers where it saw a
 video last (`path` in `projects.json`) and tells that to nobody. Remembered people are not in it either, only what the boxes say.
 
-**In the file are:** all names and words, the photos, and the name, size and date of the video. The app says so after saving.
+**In the file are:** all names and words, the photos with their file names, and the name, size and date of the video. The app says so after
+saving, but leaves out the size and the file names of the photos.
 
 ## Photos
 
 They are inside the file, or it would not work on another PC. Their notes are taken out first: place, time, camera, words, previews,
 further pictures behind the first one. Only the picture, its colour profile and which way is up stay, and the picture is not encoded
-again. When a photo cannot be taken apart, it goes in as it is and the app says which one. The app's own copies are not changed,
+again. Of a BMP, everything behind the picture is cut off and the gaps before it are emptied. When a photo cannot be taken apart (a
+damaged one, or a BMP that names a file with its colors), it goes in as it is and the app says which one. The app's own copies are not changed,
 because finished parts belong to the exact bytes of a photo. So a photo that comes back out of a project file can lead to new parts.
+
+A photo that another program holds is tried again for two seconds. When it still cannot be read, nothing is saved and the app names it. Only
+a photo that is not there any more is left out, and the app says so.
 
 ## Limits
 
@@ -53,14 +58,18 @@ A project over these limits is not written, so what the app saved can always be 
 The open button, a file dropped on the window and a double click in Explorer all go the same way:
 
 1. Read and check the file. One that is damaged is refused as a whole: "This is not a project of RulZ Video Upscaler, or it is damaged."
-2. Find the video: beside the project, then where this app saw it last. Of two, the one with the right number of bytes. Otherwise ask.
+2. Find the video: beside the project, then where this app saw it last. Of two, first the one with the right number of bytes. When the
+   engine cannot read a file or it does not fit, the next one is tried, then the app asks.
 3. The engine describes it. The same bytes and sides: fine. Another file of the same shape (1%) and length (2%; pictures have none): ask,
    then move the boxes to its size and its clock. Anything else, or a picture for a video: say what does not fit and ask for another one.
-4. When this video already has boxes, TaoMate photos or shots left out, ask once. "Keep mine" shows the video with the own setup.
+4. When this video already has boxes, photos or words for TaoMate, changed cuts, shots left out or Real skin, ask once. "Keep mine" shows
+   the video with the own setup. Cuts count as changed when they are neither those the app found (`found` in `projects.json`) nor those of
+   the project.
 5. For the same file, the clock in the project counts like one the app kept itself, so no place moves when the first look at the video
-   tells another speed.
-6. Keep the photos, clean the project with `cleanProject`, show it, save it. What the video had before is one Undo away until another file
-   is opened. Undo does not bring back the mode, size and speed.
+   tells another speed. With more than 1000 cuts and a length more than 5% away from what the engine says, the cuts are
+   looked for again: a stranger could otherwise freeze the window with 100,000 shots.
+6. Keep the photos, clean the project with `cleanProject`, show it, save it. When something else was there before, the app says
+   that Undo brings it back, until another file is opened. Undo does not bring back the mode, size and speed.
 
 Pieces that cannot be used are left out and counted in a message. `OpenSource.opened` tells the window about it with the revision it
 happened at, so it counts once, also when the cuts are found right after.

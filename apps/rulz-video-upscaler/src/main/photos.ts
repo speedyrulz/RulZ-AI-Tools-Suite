@@ -4,13 +4,16 @@ import { createHash } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import { basename, extname, join } from 'node:path'
 import type { Photo } from '@shared/types'
-import { fileProblem, UserError } from './errors'
-import { isFile, removeAll, retryOnLock, writeAtomic } from './files'
+import { codeOf, fileProblem, UserError } from './errors'
+import { isFile, isHalfOf, removeAll, retryOnLock, writeAtomic } from './files'
 import type { MediaFiles } from './media'
+import { withoutNotes } from './photoNotes'
 
 export const PHOTO_TYPES = ['png', 'jpg', 'jpeg', 'webp', 'bmp']
 const MAX_BYTES = 40 * 1024 * 1024
 const ID = /^[0-9a-f]{64}\.(png|jpg|jpeg|webp|bmp)$/
+/** Every id of a photo in a text. */
+export const PHOTO_IDS = /[0-9a-f]{64}\.(?:png|jpg|jpeg|webp|bmp)/g
 
 /** Whether the first bytes are those of a picture, whatever its name says. */
 export function isPicture(data: Buffer): boolean {
@@ -65,9 +68,35 @@ export class Photos {
     return this.photo(id, typeof name === 'string' ? name.slice(0, 200) : '')
   }
 
-  /** The bytes of a kept photo, or null when it is gone. */
-  read(id: string): Promise<Buffer | null> {
-    return ID.test(id) ? fs.readFile(join(this.folder, id)).catch(() => null) : Promise.resolve(null)
+  /** The bytes of a kept photo, or null when it is gone. Rejects when it is there and cannot be read: that is no reason to go on
+   *  without it. */
+  async read(id: string): Promise<Buffer | null> {
+    if (!ID.test(id)) return null
+    return retryOnLock(() => fs.readFile(join(this.folder, id))).catch((e) => {
+      if (codeOf(e) === 'ENOENT') return null
+      throw e
+    })
+  }
+
+  /** The ids of every kept copy of this photo, its own first. A copy has another checksum when it came back through a project file,
+   *  which holds no notes, and another id when its file had another ending. */
+  async copiesOf(id: string): Promise<string[]> {
+    const look = async (one: string): Promise<string | null> => {
+      const data = await this.read(one)
+      return data && createHash('sha256').update(withoutNotes(data) ?? data).digest('hex')
+    }
+    try {
+      const picture = await look(id)
+      const same = [id]
+      for (const other of picture ? await this.names() : []) if (ID.test(other) && other !== id && (await look(other)) === picture) same.push(other)
+      return same
+    } catch (e) {
+      throw new UserError(`${fileProblem(e, 'The photos could not be compared')} Nothing was removed. Try again.`)
+    }
+  }
+
+  private names(): Promise<string[]> {
+    return fs.readdir(this.folder).catch(() => [])
   }
 
   /** The full path, for the engine. */
@@ -75,11 +104,12 @@ export class Photos {
     return join(this.folder, id)
   }
 
-  /** Deletes one at once. */
+  /** Deletes one at once, with what a crash left of it half written. From this call on nobody gets it any more. */
   async remove(id: string): Promise<void> {
     if (!ID.test(id)) return
     this.gone.add(id)
-    await retryOnLock(() => fs.rm(join(this.folder, id), { force: true })).catch((e) => {
+    const halves = (await this.names()).filter((name) => isHalfOf(name, id))
+    await Promise.all([id, ...halves].map((name) => retryOnLock(() => fs.rm(join(this.folder, name), { force: true })))).catch((e) => {
       throw new UserError(`${fileProblem(e, 'The photo is not used any more, but it could not be deleted yet')} The app tries again when you close it.`)
     })
   }
@@ -90,16 +120,17 @@ export class Photos {
     await removeAll(this.folder)
   }
 
-  /** Deletes the photos nothing uses. */
+  /** Deletes the photos nothing uses, and half-written ones. null: nobody knows what is used, so no whole one goes. */
   tidy(used: ReadonlySet<string> | null): Promise<void> {
-    const work = used ? this.deleteAllBut(used) : Promise.resolve()
+    const work = this.deleteAllBut(used)
     this.tidying = work
     return work
   }
 
-  private async deleteAllBut(used: ReadonlySet<string>): Promise<void> {
-    for (const name of await fs.readdir(this.folder).catch(() => [] as string[])) {
-      if (ID.test(name) && !used.has(name)) await fs.rm(join(this.folder, name), { force: true }).catch(() => undefined)
+  private async deleteAllBut(used: ReadonlySet<string> | null): Promise<void> {
+    for (const name of await this.names()) {
+      const unused = ID.test(name) ? used && !used.has(name) : isHalfOf(name, name.slice(1).split('.', 2).join('.'))
+      if (unused) await fs.rm(join(this.folder, name), { force: true }).catch(() => undefined)
     }
   }
 

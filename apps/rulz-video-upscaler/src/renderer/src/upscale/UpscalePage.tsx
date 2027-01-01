@@ -43,7 +43,7 @@ export function UpscalePage(props: { store: Store; s: State }): React.JSX.Elemen
           </div>
           <button type="button" className="rz-iconbtn rz-iconbtn--sm" aria-label="Undo" title="Undo (Ctrl+Z)" disabled={!s.canUndo} onClick={() => store.undo()}><Undo2 className="rz-icon" aria-hidden /></button>
           <button type="button" className="rz-iconbtn rz-iconbtn--sm" aria-label="Redo" title="Redo (Ctrl+Y)" disabled={!s.canRedo} onClick={() => store.redo()}><Redo2 className="rz-icon" aria-hidden /></button>
-          <button type="button" className="rz-iconbtn rz-iconbtn--sm" aria-label="Save a copy as a file" title={source.looking ? 'Wait until the cuts are found' : 'Save a copy as a file (Ctrl+S)'} disabled={source.looking || s.savingFile} onClick={() => void store.saveFile()}><Save className="rz-icon" aria-hidden /></button>
+          <button type="button" className="rz-iconbtn rz-iconbtn--sm" aria-label="Save a copy as a file" title={source.looking ? 'Wait until the cuts are found' : 'Save a copy as a file (Ctrl+S)'} aria-disabled={s.savingFile || undefined} disabled={source.looking} onClick={() => void store.saveFile()}><Save className="rz-icon" aria-hidden /></button>
           <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" title="Open another file (O)" disabled={app.opening !== null} onClick={() => void store.open()}><FolderOpen className="rz-icon" aria-hidden />{app.opening !== null ? 'Opening' : 'Open file'}</button>
           <button type="button" className="rz-iconbtn rz-iconbtn--sm" aria-label="Close this file" title="Close this file" onClick={() => void store.close()}><X className="rz-icon" aria-hidden /></button>
         </header>

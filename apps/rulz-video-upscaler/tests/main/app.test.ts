@@ -220,7 +220,7 @@ describe('a box that goes with a face', () => {
     const a = await startApp()
     await opened(a)
     const answer = await a.call('followFace', asked)
-    expect(answer).toEqual({ ok: true, value: { keys: { '0': [640, 360], '119': [1280, 50] }, size: 0.3, from: 0, to: 119, ends: [null, 'near'] } })
+    expect(answer).toEqual({ ok: true, value: { keys: { '0': [640, 360], '119': [1280, 50] }, size: 0.3, from: 0, to: 119, tooLarge: false, ends: [null, 'near'] } })
     expect(source(a).following).toBeNull()
     expect((await a.call('followFace', { ...asked, frame: 13 })).message).toBe('No face was found in this box.')
     expect(source(a).following).toBeNull()
@@ -242,6 +242,12 @@ describe('a box that goes with a face', () => {
     await opened(a, 'two.mp4')
     expect(await second).toEqual({ ok: true, value: null })
     expect(source(a).following).toBeNull()
+  })
+
+  it('says when no box is large enough for the face', async () => {
+    const a = await startApp({ how: { fits: false } })
+    await opened(a)
+    expect(await a.call('followFace', asked)).toMatchObject({ ok: true, value: { tooLarge: true } })
   })
 
   it('asks once more when the engine ended meanwhile', async () => {
