@@ -47,7 +47,7 @@ export const Tile = memo(function Tile({ item, isSelected, click }: { item: Wind
   return (
     <li>
       <button
-        aria-label={`Picture: ${itemTitle(item)}`}
+        aria-label={`Picture: ${itemTitle(item)}${item.upscaled ? ', upscaled' : ''}`}
         aria-pressed={isSelected}
         title={itemTitle(item)}
         onClick={(e) => click(item.id, { ctrl: e.ctrlKey || e.metaKey, shift: e.shiftKey })}
@@ -64,6 +64,11 @@ export const Tile = memo(function Tile({ item, isSelected, click }: { item: Wind
         {item.kind === 'grid' && (
           <span className="absolute top-2 right-2">
             <Badge tone="accent">Grid</Badge>
+          </span>
+        )}
+        {item.upscaled && (
+          <span className="absolute top-2 right-2">
+            <Badge tone="accent">Upscaled</Badge>
           </span>
         )}
         {isSelected && (

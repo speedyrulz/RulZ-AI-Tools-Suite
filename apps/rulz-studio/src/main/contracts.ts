@@ -8,6 +8,7 @@ import type {
   CheckpointGroup,
   ClipInfo,
   ClipRef,
+  ClipUpscaleHow,
   HandoffTargets,
   Job,
   JobListRequest,
@@ -127,7 +128,8 @@ export interface ComfyClient {
   /** Interrupts the running prompt only if it is the given one (checked against /queue first). */
   interruptIfRunning(promptId: string): Promise<boolean>
   /** POST /free: the server lets go of the models it keeps, once nothing runs. Studio sends it by itself only to a
-   *  rental, which runs nothing but its jobs; to the user's own server only when they ask (Scheduler.freeMemory).
+   *  rental, which runs nothing but its jobs; to the user's own server only when they ask (Scheduler.freeMemory), or
+   *  before a clip is upscaled on this PC (Scheduler.freeLocal).
    *  Optional like modelFolders. */
   freeMemory?(): Promise<void>
   /** GET /view; resolves null on 404. */
@@ -220,6 +222,9 @@ export interface Library {
   thumbnailPath(id: string): Promise<string | null> // cached small JPEG/PNG under <appDataDir>/thumbs
   /** Indexes the outputs of these jobs that are on disk but not in the index (the app ended between the two). */
   indexFiled(jobs: Pick<Job, 'id' | 'finishedAt'>[]): void
+  /** Files a copy of a clip that RulZ Video Upscaler made from `source`, with the source's settings. Its size and length
+   *  come from the file itself. Throws when `file` is not a whole .mp4. */
+  addUpscaled(r: { source: LibraryItem; file: string; how: ClipUpscaleHow; now: number }): Promise<LibraryItem>
   /** Reads every settings file again. The app stays usable meanwhile: reads give the old index, changes wait. */
   rebuild(): Promise<{ items: number; skipped: { file: string; reason: string }[] }>
   close(): void
@@ -326,6 +331,17 @@ export interface Scheduler {
   /** The user asks ComfyUI to unload the models it keeps, for a waiting job whose canFreeMemory is set. Asks only
    *  servers whose queue is empty at that moment; throws in plain words when none was asked. */
   freeMemory(jobId: string): Promise<void>
+  /** Another program is about to use the cards of this PC (src/main/clipUpscale): no job is sent to its servers until
+   *  releaseLocal(), and those that wait say `reason`. Rentals and servers on other computers go on. Never saved. */
+  holdLocal(reason: string): void
+  releaseLocal(): void
+  /** How long (ms) the servers of this PC have had nothing to do, from any program, as far as the polls say. Offline ones
+   *  count as idle. 0 while Render sends a job there, one runs, or memory is being freed. */
+  localIdleFor(): number
+  /** Whether a job waits only because of the hold. */
+  localWaiting(): boolean
+  /** Asks every idle server of this PC to unload its models. One that fails is only logged. */
+  freeLocal(): Promise<void>
   clearFinished(): void
 }
 

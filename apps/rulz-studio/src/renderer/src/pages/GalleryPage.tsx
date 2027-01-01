@@ -6,6 +6,7 @@ import { DetailDialog, RatingStars } from '../components/gallery/Detail'
 import { ExportDatasetDialog } from '../components/gallery/ExportDataset'
 import { Grid } from '../components/gallery/Grid'
 import { Toolbar } from '../components/gallery/Toolbar'
+import { ClipUpscaleDialog } from '../components/upscale/ClipUpscale'
 import { Button, ConfirmDialog, EmptyState, Input, Select, Tooltip } from '../components/ui'
 import { api } from '../lib/api'
 import { guard } from '../lib/notify'
@@ -118,6 +119,7 @@ function SelectionBar() {
   const [confirm, setConfirm] = useState(false)
   // The dialog and the ids it was opened with: it outlives the bar, and a later selection does not change its work.
   const [opened, setOpened] = useState<{ dialog: 'upscale' | 'export'; ids: string[] } | null>(null)
+  const [clips, setClips] = useState<WindowItem[] | null>(null)
   // Every hook is called above: the bar comes and goes with the selection, the hook count must not.
   const n = selected.length
   const noun = n === 1 ? 'picture' : 'pictures'
@@ -125,6 +127,15 @@ function SelectionBar() {
   const hasVideo = items.some((i) => i.kind === 'video' && picked.has(i.id))
   const disabledTip = (label: string): string => (hasVideo ? `${label} takes pictures only: deselect the videos` : `${label} is not installed`)
   const open = (dialog: 'upscale' | 'export'): void => setOpened({ dialog, ids: inListOrder(selected, items) })
+  // Clips go to another window than pictures. Mixed, they are left out of the pictures' one, which says so.
+  const upscale = async (): Promise<void> => {
+    const byId = new Map(items.map((i) => [i.id, i]))
+    // A filter or a reload can leave a selected one out of the loaded list.
+    const found = await guard(() => Promise.all(inListOrder(selected, items).map((id) => byId.get(id) ?? api().library.get(id))))
+    const chosen = found?.flatMap((i) => i ?? []) ?? []
+    if (chosen.length > 0 && chosen.every((i) => i.kind === 'video')) setClips(chosen)
+    else open('upscale')
+  }
   const close = (next: boolean): void => {
     if (!next) setOpened(null)
   }
@@ -137,7 +148,7 @@ function SelectionBar() {
           {/* Grouped so that related buttons stay together when the bar wraps. */}
           <div className="flex flex-wrap items-center gap-2">
             {/* Clips do not disable these two: both dialogs leave them out and say so. */}
-            <Button size="sm" onClick={() => open('upscale')}>
+            <Button size="sm" onClick={() => void upscale()}>
               <Maximize2 size={14} />
               Upscale
             </Button>
@@ -187,6 +198,7 @@ function SelectionBar() {
         </div>
       )}
       <BulkUpscaleDialog ids={opened?.ids ?? []} open={opened?.dialog === 'upscale'} onOpenChange={close} />
+      {clips && <ClipUpscaleDialog items={clips} onClose={() => setClips(null)} />}
       <ExportDatasetDialog ids={opened?.ids ?? []} open={opened?.dialog === 'export'} onOpenChange={close} />
     </>
   )

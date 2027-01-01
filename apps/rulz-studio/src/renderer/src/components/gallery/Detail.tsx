@@ -40,12 +40,13 @@ import { useGallery } from '../../stores/gallery'
 import { useTests } from '../../stores/tests'
 import { useVideo } from '../../stores/video'
 import { useWorkflows } from '../../stores/workflows'
+import { ClipUpscaleControl } from '../upscale/ClipUpscale'
 import { Badge, Button, Checkbox, ConfirmDialog, Dialog, Input, Spinner, Tooltip } from '../ui'
 import { WorkflowSettingsRows } from '../workflows/ChangedValues'
 import { useMaskQuestion } from '../edit/MaskQuestion'
 import { Compare } from './Compare'
 import { DETAIL_KEYS_HINT, handleDetailKey } from './keys'
-import { NO_ORIGINAL, useOriginal, type Original } from './original'
+import { NO_ORIGINAL, NO_ORIGINAL_CLIP, useOriginal, type Original } from './original'
 import type { WindowItem } from '@shared/ipc'
 
 export function RatingStars({ value, onChange, label = 'Rating' }: { value: number; onChange: (n: number) => void; label?: string }) {
@@ -173,14 +174,21 @@ function Settings({ item }: { item: WindowItem }) {
           </Row>
         </>
       )}
-      <Row label="Queued">{formatDateTime(t.queuedAt)}</Row>
-      <Row label="Started">{formatDateTime(t.startedAt)}</Row>
-      <Row label="Finished">{formatDateTime(t.finishedAt)}</Row>
-      <Row label="Seconds">
-        <span className="tabular-nums">
-          {formatSeconds(t.execS ?? secondsBetween(t.startedAt, t.finishedAt))} to render, {formatSeconds(secondsBetween(t.queuedAt, t.finishedAt))} in all
-        </span>
-      </Row>
+      {item.upscaled ? (
+        // no server rendered it, so there are no times of a job
+        <Row label="Finished">{formatDateTime(item.createdAt)}</Row>
+      ) : (
+        <>
+          <Row label="Queued">{formatDateTime(t.queuedAt)}</Row>
+          <Row label="Started">{formatDateTime(t.startedAt)}</Row>
+          <Row label="Finished">{formatDateTime(t.finishedAt)}</Row>
+          <Row label="Seconds">
+            <span className="tabular-nums">
+              {formatSeconds(t.execS ?? secondsBetween(t.startedAt, t.finishedAt))} to render, {formatSeconds(secondsBetween(t.queuedAt, t.finishedAt))} in all
+            </span>
+          </Row>
+        </>
+      )}
     </dl>
   )
 }
@@ -255,14 +263,15 @@ export function Actions({ item, onClose }: { item: WindowItem; onClose: () => vo
   const byWorkflow = isWorkflowItem(item)
   const openWorkflow = useWorkflows((s) => s.openFromItem)
   const reseed = !byWorkflow && canReseed(recipes.find((r) => r.id === item.settings.recipeId))
-  // Only a clip a video recipe made can be extended (not a workflow's video, whatever model it used).
-  const extendable = isVideo && !byWorkflow && canExtend && isVideoTask(recipes.find((r) => r.id === item.settings.recipeId)?.task)
+  // Only a clip a video recipe made can be extended (not a workflow's video, whatever model it used, and not an upscaled one).
+  const extendable = isVideo && !item.upscaled && !byWorkflow && canExtend && isVideoTask(recipes.find((r) => r.id === item.settings.recipeId)?.task)
   const extendBlocked = extendable && item.video ? extendProblem(item.video.frames) : null
   const [editOpen, setEditOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const inFlight = useRef(false)
   const requestDelete = useGallery((s) => s.requestDelete)
   const showBatch = useGallery((s) => s.showBatch)
+  const openDetail = useGallery((s) => s.openDetail)
   // One batch per click: both buttons are off while a request runs, so a double-click cannot queue two.
   // A clip's "same with a new seed" moves to the Video page: the picture closes, or it would open again on the next visit.
   const run = (fn: () => Promise<boolean>, closeAfter: boolean): Promise<void> => runOnce(inFlight, setBusy, fn, closeAfter ? onClose : undefined)
@@ -363,6 +372,7 @@ export function Actions({ item, onClose }: { item: WindowItem; onClose: () => vo
           ) : (
             extendButton
           ))}
+        <ClipUpscaleControl item={item} onShow={(id) => void openDetail(id)} />
         {!isGrid && !isVideo && (
           <Button aria-expanded={editOpen} onClick={() => setEditOpen((o) => !o)}>
             <Brush size={16} />
@@ -465,8 +475,8 @@ function DeleteConfirm({ item }: { item: WindowItem | null }) {
   )
 }
 
-/** Show original and Compare, for a picture made from another one. */
-export function OriginalButtons({ original, comparing, onCompare }: { original: Original; comparing: boolean; onCompare: () => void }) {
+/** Show original and Compare, for a picture made from another one. Without `onCompare` (a clip) there is no Compare. */
+export function OriginalButtons({ original, comparing = false, onCompare }: { original: Original; comparing?: boolean; onCompare?: () => void }) {
   const openOriginal = useGallery((s) => s.openOriginal)
   const gone = original.before === null
   const sourceId = original.sourceId
@@ -479,12 +489,14 @@ export function OriginalButtons({ original, comparing, onCompare }: { original: 
             Show original
           </Button>
         )}
-        <Button size="sm" disabled={gone} aria-pressed={comparing} onClick={onCompare}>
-          <Columns2 size={14} />
-          {comparing ? 'Close compare' : 'Compare'}
-        </Button>
+        {onCompare && (
+          <Button size="sm" disabled={gone} aria-pressed={comparing} onClick={onCompare}>
+            <Columns2 size={14} />
+            {comparing ? 'Close compare' : 'Compare'}
+          </Button>
+        )}
       </div>
-      {gone && <p className="text-xs text-faint">{NO_ORIGINAL}</p>}
+      {gone && <p className="text-xs text-faint">{onCompare ? NO_ORIGINAL : NO_ORIGINAL_CLIP}</p>}
     </div>
   )
 }
@@ -507,7 +519,7 @@ function Media({ item }: { item: WindowItem }) {
           )}
         </div>
       )}
-      {original && <OriginalButtons original={original} comparing={comparing} onCompare={() => setComparing((c) => !c)} />}
+      {original && <OriginalButtons original={original} comparing={comparing} onCompare={item.kind === 'video' ? undefined : () => setComparing((c) => !c)} />}
     </div>
   )
 }

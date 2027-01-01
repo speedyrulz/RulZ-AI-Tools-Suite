@@ -81,9 +81,9 @@ describe('RulZ Render (the app that was called RulZ Studio up to 0.14.0)', () =>
     expect(spec).toContain("rel: 'RulZ Studio/settings.json'")
   })
 
-  it('works with ComfyUI Launcher and LLM Suite, and they link back', () => {
-    expect((app.worksWith ?? []).map((l) => l.id).sort()).toEqual(['comfyui-launcher', 'llm-suite'])
-    for (const id of ['comfyui-launcher', 'llm-suite']) {
+  it('works with ComfyUI Launcher, LLM Suite and Video Upscaler, and they link back', () => {
+    expect((app.worksWith ?? []).map((l) => l.id).sort()).toEqual(['comfyui-launcher', 'llm-suite', 'rulz-video-upscaler'])
+    for (const id of ['comfyui-launcher', 'llm-suite', 'rulz-video-upscaler']) {
       expect((findApp(id)!.worksWith ?? []).some((l) => l.id === 'rulz-studio'), id).toBe(true)
     }
   })

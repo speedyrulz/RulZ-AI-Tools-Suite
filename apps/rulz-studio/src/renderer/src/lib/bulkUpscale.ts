@@ -87,7 +87,7 @@ function outputSize(source: { width: number; height: number }, recipe: RecipeSum
 function planOne({ id, item, instruction }: BulkPicture, opts: BulkOptions): BulkPlan {
   const skip = (reason: string): BulkPlan => ({ id, ok: false, item, reason })
   if (!item) return skip('The picture is no longer there')
-  if (item.kind === 'video') return skip('It is a clip, and only pictures can be upscaled')
+  if (item.kind === 'video') return skip('It is a clip. To upscale clips, select only clips')
   if (item.kind === 'grid') return skip('It is a test grid, and only pictures can be upscaled')
   if (/\.webp$/i.test(item.file)) return skip('It is a WebP file, and only PNG and JPEG can be upscaled')
   if (!(item.width > 0 && item.height > 0)) return skip('Its size is not known')

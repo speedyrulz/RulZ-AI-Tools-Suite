@@ -89,7 +89,7 @@ const WITHOUT_FILE: readonly CommandName[] = ['status', 'results', 'stop']
 /** These change nothing, and their sentences do not say so. */
 const LOOKS: readonly CommandName[] = ['show', 'status', 'faces', 'results']
 /** What a model wanted and may not do. */
-const NOT_FOR_IT: Partial<Record<CommandName, string>> = { open: 'open a file', close: 'close the file', 'box-photo': 'give a box a photo', 'save-project': 'save a project file', quit: 'close the app' }
+const NOT_FOR_IT: Partial<Record<CommandName, string>> = { open: 'open a file', close: 'close the file', 'box-photo': 'give a box a photo', 'save-project': 'save a project file', release: 'take the models out of the memory', quit: 'close the app' }
 const MODES: Record<Mode, string> = { upscale: 'Upscale', objects: 'Refine objects', hdr: 'HDR', taomate: 'TaoMate', skin: 'Real skin' }
 
 export const NO_HELPER: HelperState = { setup: NOT_SET, place: null, hasKey: false, models: null, looking: false, busy: null, talk: [], card: null, problem: null }

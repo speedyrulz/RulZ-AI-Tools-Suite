@@ -1,6 +1,7 @@
 // The facts of an .mp4 file, read from its own index ('moov'): picture size, length, frames. VHS Video Combine and older
 // save nodes tell the server nothing about their videos. Only box headers and the few numbers needed are read, every
 // read stays inside the file, and a damaged file gives fewer facts, never wrong ones.
+import { open } from 'node:fs/promises'
 
 export interface VideoFacts {
   width?: number
@@ -83,4 +84,37 @@ export function readMp4Facts(bytes: Uint8Array): VideoFacts {
   out.durationS ??= seconds(v, child(v, moov, 'mvhd'))
   if (out.durationS === undefined) delete out.durationS
   return out
+}
+
+/** More than the index of any clip: a damaged file cannot fill the memory. */
+const MAX_INDEX = 64 * 1024 * 1024
+
+/** The same for a file on disk, of which only the index is read. No facts when its parts do not fill the file exactly: it was
+ *  cut off, or is no .mp4. */
+export async function readMp4FileFacts(path: string): Promise<VideoFacts> {
+  const file = await open(path, 'r')
+  try {
+    const { size: end } = await file.stat()
+    const head = Buffer.alloc(16)
+    let moov: Buffer | undefined
+    let at = 0
+    for (let n = 0; at < end; n++) {
+      const { bytesRead } = await file.read(head, 0, 16, at)
+      if (bytesRead < 8 || n >= MAX_BOXES) return {}
+      let size = head.readUInt32BE(0)
+      if (size === 1 && bytesRead === 16) size = Number(head.readBigUInt64BE(8))
+      else if (size === 0) size = end - at // up to the end
+      const type = head.toString('latin1', 4, 8)
+      if (size < 8 || at + size > end || (n === 0 && type !== 'ftyp')) return {}
+      if (type === 'moov' && !moov) {
+        if (size > MAX_INDEX) return {}
+        moov = Buffer.alloc(size)
+        if ((await file.read(moov, 0, size, at)).bytesRead !== size) return {}
+      }
+      at += size
+    }
+    return moov ? readMp4Facts(moov) : {}
+  } finally {
+    await file.close()
+  }
 }

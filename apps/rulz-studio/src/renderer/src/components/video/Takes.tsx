@@ -2,16 +2,18 @@ import type { WindowItem } from '@shared/ipc'
 import { AlertTriangle } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { api } from '../../lib/api'
+import { guard } from '../../lib/notify'
 import type { Take } from '../../lib/takes'
 import { openPicture } from '../../stores/events'
 import { useVideo } from '../../stores/video'
+import { ClipUpscaleControl } from '../upscale/ClipUpscale'
 import { Badge, Button, ConfirmDialog } from '../ui'
 
 /** The clips of a batch side by side. `ended`: no clip of it can still arrive, so one may be chosen over the others. */
 export function TakeStrip({ takes, ended }: { takes: Take[]; ended: boolean }) {
   const keepOnly = useVideo((s) => s.keepOnly)
   const keeping = useVideo((s) => s.keeping)
-  const [asked, setAsked] = useState<{ keep: string; others: string[] } | null>(null)
+  const [asked, setAsked] = useState<{ keep: string; others: string[]; upscaled: string[] } | null>(null)
   const strip = useRef<HTMLUListElement>(null)
   const clips = takes.flatMap((t) => (t.kind === 'clip' ? [t.item] : []))
   const single = takes.length === 1
@@ -22,8 +24,16 @@ export function TakeStrip({ takes, ended }: { takes: Take[]; ended: boolean }) {
       if (v !== playing) v.pause()
     })
   }
-  const ask = (keep: WindowItem): void => setAsked({ keep: keep.id, others: clips.filter((c) => c.id !== keep.id).map((c) => c.id) })
+  const ask = async (keep: WindowItem): Promise<void> => {
+    const others = clips.filter((c) => c.id !== keep.id).map((c) => c.id)
+    // Their upscaled versions go too: nothing in this strip would lead to them any more.
+    const page = await guard(() => api().library.query({ batchId: keep.batchId, kind: 'video' }))
+    if (!page) return
+    const upscaled = page.items.filter((i) => i.upscaled && i.sourceItemId && others.includes(i.sourceItemId)).map((i) => i.id)
+    setAsked({ keep: keep.id, others, upscaled })
+  }
   const n = asked?.others.length ?? 0
+  const made = asked?.upscaled.length ?? 0
   return (
     <>
       <ul ref={strip} aria-label="Clips of this batch" className={single ? 'space-y-3' : 'grid grid-cols-[repeat(auto-fill,minmax(260px,1fr))] gap-4'}>
@@ -59,8 +69,9 @@ export function TakeStrip({ takes, ended }: { takes: Take[]; ended: boolean }) {
                 <Button size="sm" onClick={() => openPicture(t.item.id)}>
                   Open in the Gallery
                 </Button>
+                <ClipUpscaleControl item={t.item} size="sm" onShow={openPicture} />
                 {choose && (
-                  <Button size="sm" disabled={keeping} onClick={() => ask(t.item)}>
+                  <Button size="sm" disabled={keeping} onClick={() => void ask(t.item)}>
                     Keep only this one
                   </Button>
                 )}
@@ -77,9 +88,9 @@ export function TakeStrip({ takes, ended }: { takes: Take[]; ended: boolean }) {
         title="Keep only this clip?"
         confirmLabel="Move to the Recycle Bin"
         danger
-        onConfirm={() => (asked ? keepOnly(asked.keep, asked.others) : undefined)}
+        onConfirm={() => (asked ? keepOnly(asked.keep, [...asked.others, ...asked.upscaled]) : undefined)}
       >
-        {n === 1 ? 'The other clip of this batch goes' : `The other ${n} clips of this batch go`} to the Recycle Bin.
+        {n === 1 ? 'The other clip of this batch goes' : `The other ${n} clips of this batch go`} to the Recycle Bin{made === 0 ? '' : made === 1 ? ', with the upscaled version' : `, with ${made} upscaled versions`}.
       </ConfirmDialog>
     </>
   )

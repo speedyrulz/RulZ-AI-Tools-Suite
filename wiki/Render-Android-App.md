@@ -52,6 +52,7 @@ While phone access is on, closing RulZ Render's window hides it in the tray, so 
 
 | Version | Highlights |
 | --- | --- |
+| **0.1.13** (2027-01-01) | A clip that was upscaled on the computer shows its new size. |
 | **0.1.12** (2026-12-30) | Headings and labels are in normal letters instead of capitals. |
 | **0.1.11** (2026-12-30) | When you cancel a job or a batch with a keyboard, the focus goes on to the next job or to the heading of the batch instead of being lost. Not tried on a real phone. |
 | **0.1.10** (2026-12-30) | Fixes from an audit of the screens. The notice that the app is reconnecting no longer covers the Start button. **Use these settings** offers **Undo**, so a prompt you typed is not lost. Cancelling a job that has started asks first. Details show model names instead of internal ids, and a waiting job says why only once. Easier to read in the light theme, and clearer for screen readers and keyboards. Not tried on a real phone. |

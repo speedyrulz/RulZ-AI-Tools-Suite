@@ -18,6 +18,8 @@ press Start, then compare before and after. Your videos, pictures and photos are
 
 ## Recent versions
 
+- **0.6.1**: works with [RulZ Render](RulZ-Render#upscale-a-clip) 0.24.0, which sends its clips here with one click. The new command `release` gives the
+  graphics memory back without closing the app (`RulZ-Video-Upscaler-Setup-0.6.1.exe`).
 - **0.6.0**: adds a helper: say in words what you want, and a language model you choose sets it up. It can run on your PC or online, asks before a render, and
   each change can be undone. Pictures and file names are never sent (`RulZ-Video-Upscaler-Setup-0.6.0.exe`).
 - **0.5.0**: adds a command line, `rulz-upscale`, which renders a whole folder of videos in a row, sets everything up that the window can, and lets an AI

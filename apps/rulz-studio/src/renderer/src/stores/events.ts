@@ -1,6 +1,7 @@
 import type { RentalState } from '@shared/rental'
 import { api } from '../lib/api'
 import { useApp } from './app'
+import { useClipUpscale } from './clipUpscale'
 import { useCatalog } from './catalog'
 import { flushPendingSave, useCreate } from './create'
 import { useEdit } from './edit'
@@ -25,7 +26,7 @@ export async function bootStores(): Promise<void> {
   // A saved choice that points at a rental that is gone goes back to the default (nothing was seen, so nothing is said).
   reconcileRentalChoices({ silent: true })
   // After the recipes: a finished test without a grid picture is drawn as soon as its list arrives.
-  await Promise.all([useLikeness.getState().load(), useTests.getState().load(), usePresets.getState().load()])
+  await Promise.all([useLikeness.getState().load(), useClipUpscale.getState().load(), useTests.getState().load(), usePresets.getState().load()])
 }
 
 const RECHECK_MS = 30_000
@@ -81,6 +82,7 @@ export function startEvents(): () => void {
     // A Windows notification was clicked.
     on.openPage((page) => useApp.getState().setPage(page)),
     on.likeness((records) => useLikeness.getState().setRecords(records)),
+    on.clipUpscales((list) => useClipUpscale.getState().setList(list)),
     on.tests((tests) => useTests.getState().setTests(tests)),
     // A LoRA another RulZ app handed over (Send to): taken only after the stores are loaded (see SendTo.start)
     on.sendTo(() => void useSendTo.getState().pull()),

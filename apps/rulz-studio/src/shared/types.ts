@@ -349,6 +349,9 @@ export interface LibraryItem {
   /** An extended clip: the frame each added part starts at, oldest first ([124, 226] = a 124-frame clip extended
    *  twice). `sourceItemId` is the clip it went on from. */
   clip?: { joins: number[] }
+  /** A clip RulZ Video Upscaler made bigger (src/shared/clipUpscale.ts): `sourceItemId` is the clip it was made from. It
+   *  cannot be extended. */
+  upscaled?: ClipUpscaleHow
   /** The LoRA test this picture belongs to (a cell or the grid itself). */
   testId?: string
   /** Grids only: the test as it was when the grid was saved (labels stay readable after the test is removed). */
@@ -375,6 +378,13 @@ export interface LibraryItem {
    *  the same picture for the same seed). */
   /** The job ComfyUI ran (also embedded in the PNG by ComfyUI). */
   apiPrompt: ApiGraph
+}
+
+export interface ClipUpscaleHow {
+  /** As many pixels as 1920 x 1080 or 2048 x 1152, in the clip's own shape: a square clip gets about 1472 x 1472 or 1536 x 1536. */
+  size: 'fullhd' | '2k'
+  /** full: more steps, slower. */
+  speed: 'fast' | 'full'
 }
 
 /** What the library keeps about a video next to its settings: from the server's history metadata, or (when the
