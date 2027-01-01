@@ -543,3 +543,30 @@ def test_dop_pass_pulls_the_lora_toward_nothing():
     tr.dop_values.clear()
     tr._dop_pass(model, inj, "cpu", lat, 2, dop, 1, cfg)
     assert tr.dop_values[0] < first
+
+
+def test_the_article_belongs_to_the_class_word_not_to_its_adjective():
+    caps = ["zwxem, an old man in a park", "zwxem, an older man walking", "zwxem, a man smiling"]
+    s = ISO.resolve_subject("ds", "zwxem", caps)
+    assert (s.phrase, s.fused) == ("a man", "zwxemman")
+    assert ISO.fuse("zwxem, a man smiling", s.rules) == "zwxemman smiling"
+    for caption in ("zwxem, a woman", "zwxem, an East Asian woman", "zwxem, a elderly woman"):
+        assert ISO.resolve_subject("ds", "zwxem", [caption]).phrase == "a woman"
+    assert ISO.resolve_subject("ds", "zwxem", [], "elderly man").phrase == "an elderly man"  # a class typed in
+
+
+def test_a_class_word_is_counted_once_whatever_article_stands_before_it():
+    caps = ["zwxem, a man", "zwxem, a man", "zwxem, an old man", "zwxem, an old man",
+            "zwxem, a guy", "zwxem, a guy", "zwxem, a guy"]
+    assert ISO.resolve_subject("ds", "zwxem", caps).fused == "zwxemman"
+    # a run from before (no saved subjects) keeps the word it trained as: those versions counted by article
+    was = ISO.resolve_subject("ds", "zwxem", caps, by_article=True)
+    assert (was.phrase, was.fused) == ("a guy", "zwxemguy")
+    # resumed_subject itself, on a state that has the run's settings only
+    from types import SimpleNamespace
+
+    from rulztrainer.config import TrainConfig
+
+    cfg = TrainConfig(isolation=True, datasets=[{"path": "ds", "trigger": "zwxem"}])
+    state = {"config": cfg.to_dict()}
+    assert ISO.resumed_subject(state, SimpleNamespace(path="ds"), "zwxem", caps).fused == "zwxemguy"

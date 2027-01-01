@@ -2646,7 +2646,8 @@ def quant_weight_from_comfy(meta: dict, weight: torch.Tensor, scale: torch.Tenso
             shape = (weight.shape[0], weight.shape[1] * 2)
         return QuantWeight("nvfp4", weight, scale, scale2.float(), tuple(shape))
     if fmt in GROUPED_INT_FORMATS:
-        raise ValueError(f"ComfyUI quantization format '{fmt}' is only read for MiniMax H3 family diffusion models")
+        raise ValueError(f"ComfyUI quantization format '{fmt}' has grouped scales: read it with its side tensors "
+                         "(read_grouped_weight)")
     raise ValueError(f"Unsupported ComfyUI quantization format '{fmt}'. Supported: int8_tensorwise (convrot), nvfp4.")
 
 
@@ -2660,6 +2661,8 @@ def quant_weight_from_comfy(meta: dict, weight: torch.Tensor, scale: torch.Tenso
 # scale and the usual ConvRot rotation. Decoding to that int8 weight on read loses nothing against what ComfyUI
 # computes; it holds 8 bits a weight in memory where the file holds 4 or 6.
 GROUPED_INT_FORMATS = {"asym_w4a8_int8": 4, "w6a8_int8": 6}
+# the side tensors of such a weight: a file reader takes them with their layer, never as parameters of their own
+GROUPED_PARTS = (".weight_s_rel", ".weight_s_channel", ".weight_codebook", ".weight_correction")
 
 
 def unpack_grouped_codes(qdata: torch.Tensor, k: int, bits: int) -> torch.Tensor:
@@ -2679,7 +2682,9 @@ def unpack_grouped_codes(qdata: torch.Tensor, k: int, bits: int) -> torch.Tensor
 def decode_grouped_int8(qdata: torch.Tensor, s_rel: torch.Tensor, codebook: torch.Tensor | None = None,
                         group_size: int = 16, rows: int = 2048) -> torch.Tensor:
     """A W4A8 / W6A8 weight -> the int8 [N, K] grid it stands for (comfy-kitchen's _dequant_int4_grouped_to_int8),
-    `rows` output rows at a time."""
+    `rows` output rows at a time. A uint8 s_rel holds float8_e4m3fn bits."""
+    if s_rel.dtype == torch.uint8:  # (some repacks store the fp8 scales as raw bytes)
+        s_rel = s_rel.view(torch.float8_e4m3fn)
     if qdata.ndim != 2 or qdata.dtype != torch.int8 or s_rel.ndim != 2 or s_rel.shape[0] != qdata.shape[0]:
         raise ValueError("a grouped-scale weight is int8 [N, K * bits / 8] with scales [N, K / group]")
     n, cols = qdata.shape
@@ -2717,3 +2722,13 @@ def quant_weight_from_grouped(meta: dict, weight: torch.Tensor, s_rel: torch.Ten
         raise ValueError(f"{fmt}: {s_channel.numel()} row scales for {q.shape[0]} rows, or K={q.shape[1]} is not a "
                          f"multiple of the rotation group {convrot}")
     return QuantWeight("int8_convrot", q, s_channel.float().reshape(-1, 1), None, tuple(q.shape), convrot)
+
+
+def read_grouped_weight(get_tensor, keys, base: str, weight: torch.Tensor, meta: dict, filename: str) -> QuantWeight:
+    """quant_weight_from_grouped for layer `base` of an open file: its side tensors read with get_tensor (keys: the
+    file's)."""
+    if f"{base}.weight_correction" in keys:
+        raise ValueError(f"{filename}: {base} carries a w4a8 correction term, which this trainer does not read")
+    codebook = get_tensor(f"{base}.weight_codebook") if f"{base}.weight_codebook" in keys else None
+    return quant_weight_from_grouped(meta, weight, get_tensor(f"{base}.weight_s_rel"),
+                                     get_tensor(f"{base}.weight_s_channel"), codebook)

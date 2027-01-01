@@ -428,7 +428,8 @@ class PartsParser:
         model = Path(models_dir) / PARTS_MODEL_NAME
         if not model.exists():
             download_url(PARTS_MODEL_URL, model, "MediaPipe multiclass segmenter", progress)
-        opts = vision.ImageSegmenterOptions(base_options=BaseOptions(model_asset_path=str(model)),
+        # the file's bytes, not its path (see bodysim.BodyScorer)
+        opts = vision.ImageSegmenterOptions(base_options=BaseOptions(model_asset_buffer=model.read_bytes()),
                                             running_mode=vision.RunningMode.IMAGE, output_category_mask=True,
                                             output_confidence_masks=False)
         self._mp = mp

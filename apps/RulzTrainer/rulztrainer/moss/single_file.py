@@ -1,7 +1,7 @@
 """Load MOSS-Image components from single ComfyUI-style safetensors files, with optional quantization.
 
 Weight formats accepted: bf16 / fp16 / fp32, fp8 (upcast), ComfyUI int8_tensorwise (with or without
-ConvRot) and ComfyUI nvfp4. A requested quant format ("auto" keeps what the file has, "none" dequantizes,
+ConvRot), ComfyUI nvfp4, and ComfyUI's asym_w4a8_int8 / w6a8_int8 (decoded to int8 ConvRot on read). A requested quant format ("auto" keeps what the file has, "none" dequantizes,
 or int8 / int8_convrot / nvfp4) is applied when the model is built.
 """
 from __future__ import annotations
@@ -68,11 +68,14 @@ def read_state(path: str | Path, dtype=torch.bfloat16, lazy=None) -> dict[str, t
             if k.endswith(".comfy_quant"):
                 quant_meta[k[: -len(".comfy_quant")]] = Q.parse_comfy_quant(f.get_tensor(k))
         for k in sorted(keys):
-            if k.endswith((".comfy_quant", ".weight_scale", ".weight_scale_2")):
+            if k.endswith((".comfy_quant", ".weight_scale", ".weight_scale_2", *Q.GROUPED_PARTS)):
                 continue
             t = f.get_tensor(k)
             base = k[: -len(".weight")] if k.endswith(".weight") else None
             fmt = quant_meta[base].get("format", "") if base is not None and base in quant_meta else None
+            if fmt in Q.GROUPED_INT_FORMATS:  # w4a8 / w6a8: decoded to the int8 ConvRot weight they stand for
+                state[k] = Q.read_grouped_weight(f.get_tensor, keys, base, t, quant_meta[base], Path(path).name)
+                continue
             if fmt is not None and not str(fmt).startswith("float8"):
                 s2 = f.get_tensor(f"{base}.weight_scale_2") if f"{base}.weight_scale_2" in keys else None
                 state[k] = Q.quant_weight_from_comfy(quant_meta[base], t, f.get_tensor(f"{base}.weight_scale"), s2)

@@ -6,7 +6,8 @@ levels s(t) = b / (a + b), ending in 0. Euler in flow space over these levels is
 on (1-s') x0 + s' eps for the model's x0 / eps prediction. LCM (what DMD2's LoRA is distilled for) jumps to the
 predicted x0 each step and re-noises it to the next level with fresh noise, (1-s') x0 + s' noise (the last step keeps
 x0). `sampler` picks one: None = "lcm" while a turbo LoRA is attached to the model (model.turbo_lora_attached, set by
-the trainer), "euler" otherwise. The start is the VP pure noise in flow units, noise * init_noise_scale(s_max).
+the trainer), "euler" otherwise (under the Fizgig preview recipe DPM++ 2M SDE Karras takes euler's place, except on a
+zero-terminal-SNR model: default_sampler). The start is the VP pure noise in flow units, noise * init_noise_scale(s_max).
 Guidance follows the trainer's convention, uncond + cfg * (cond - uncond), applied to the velocity (equal to guiding
 epsilon: the two weights sum to 1); cfg 1 or no negative = off."""
 from __future__ import annotations
@@ -37,6 +38,17 @@ def sdxl_sigmas(steps: int, prediction_type: str = "epsilon", zero_terminal_snr:
 def _no_skip(skip_layer) -> bool:
     return skip_layer is None or skip_layer == "" or (isinstance(skip_layer, (int, float)) and skip_layer < 0) \
         or (isinstance(skip_layer, (list, tuple, set)) and not skip_layer)
+
+
+def default_sampler(model) -> str:
+    """The sampler of sampler=None: "lcm" with a turbo LoRA attached, else DPM++ 2M SDE Karras under the preview recipe
+    (model.preview_recipe), else "euler". A zero-terminal-SNR model takes "euler" under the recipe too: _dpmpp's
+    scheduler does not build that schedule, while the model is told the noise levels of it."""
+    if getattr(model, "turbo_lora_attached", False):
+        return "lcm"
+    if getattr(model, "preview_recipe", "") == "fizgig" and not getattr(model, "zero_terminal_snr", False):
+        return DPMPP
+    return "euler"
 
 
 def _dpmpp(model, pos_embeds, pos_mask, neg_embeds, neg_mask, *, width, height, steps, cfg, seed, device, progress):
@@ -81,13 +93,12 @@ def sample(model, pos_embeds, pos_mask, neg_embeds, neg_mask, *, width, height, 
            seed=0, skip_layer=-1, device="cuda", progress=None, sampler=None) -> torch.Tensor:
     """Returns normalized, patchified latents [1, 16, H/16, W/16] (fp32), the trainer's layout. `shift` is accepted
     for the shared sampler signature and ignored; a skip_layer request raises (SDXL has no skip-layer guidance).
-    sampler: "euler", "lcm", "dpmpp_2m_sde_karras", or None (lcm with a turbo LoRA attached; without one, euler, or
-    DPM++ 2M SDE Karras under the preview recipe: model.preview_recipe)."""
+    sampler: "euler", "lcm", "dpmpp_2m_sde_karras", or None (default_sampler: lcm with a turbo LoRA attached; without
+    one, euler, or DPM++ 2M SDE Karras under the preview recipe on a model without zero terminal SNR)."""
     if not _no_skip(skip_layer):
         raise ValueError("SDXL does not support skip-layer guidance: set the skip layer to -1")
     if sampler is None or sampler == "":
-        sampler = ("lcm" if getattr(model, "turbo_lora_attached", False)
-                   else DPMPP if getattr(model, "preview_recipe", "") == "fizgig" else "euler")
+        sampler = default_sampler(model)
     if sampler not in ("euler", "lcm", DPMPP):
         raise ValueError(f"SDXL sampler must be euler or lcm (or {DPMPP}), got {sampler!r}")
     if sampler == DPMPP:

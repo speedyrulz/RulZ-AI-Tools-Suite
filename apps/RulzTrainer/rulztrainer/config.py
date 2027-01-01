@@ -1301,7 +1301,7 @@ FIZGIG_PREVIEWS: dict[str, dict] = {
     "minimax_h3": {"turbo": {"repo": "larryvrh/MiniMax-H3-Turbo-Lora", "file": "minimax_h3_turbo_v4_step600.safetensors",
                              "strength": 0.75, "steps": 6, "cfg": 1.0},
                    "full": (20, 1.0), "probe_size": 768},
-    # DPM++ 2M SDE Karras; the negative is encoded in 77-token chunks
+    # DPM++ 2M SDE Karras (Euler on a zero-terminal-SNR model); the negative is encoded in 77-token chunks
     "sdxl": {"turbo_off": True, "full": (30, 3.0),
              "negative": ("deformed iris, deformed pupils, semi-realistic, cgi, 3d, render, sketch, cartoon, drawing, "
                           "anime, text, cropped, out of frame, worst quality, low quality, jpeg artifacts, ugly, "

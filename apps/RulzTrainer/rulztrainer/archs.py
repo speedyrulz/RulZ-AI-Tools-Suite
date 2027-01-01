@@ -2454,6 +2454,14 @@ class SdxlArch(OwnVaeArch):
         # kohya's keys: the architecture as modelspec names a LoRA, and the base model the A1111 / kohya tools read
         return {"modelspec.architecture": f"{self.modelspec}/lora", "ss_base_model_version": "sdxl_base_v1-0"}
 
+    def prediction_metadata(self, cfg) -> dict:
+        """What a LoRA of a v-prediction model also says (modelspec's and kohya's keys), so that it is not used as an
+        epsilon one; nothing for an epsilon model. cfg: the run's (prediction: the loaded model's, bind_model)."""
+        pred, ztsnr = self.prediction(cfg)
+        if pred != "v_prediction":
+            return {}
+        return {"modelspec.prediction_type": "v", **({"ss_zero_terminal_snr": "True"} if ztsnr else {})}
+
     def init_noise_scale(self, sigma0):
         from .sdxl.model import init_noise_scale
 

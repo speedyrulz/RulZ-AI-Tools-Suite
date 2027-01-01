@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from pathlib import Path
 
 import torch
@@ -157,11 +158,25 @@ def resolve_tokenizers_dir(cfg: TrainConfig, model_dir: Path | None = None) -> P
 
 # ---------------------------------------------------------------- prediction type
 
+# "vpred", "v-pred", "v_pred", "v-prediction" as a word of a file name (also camel case, "XLVpred", and glued after
+# "xl", "illustriousxlvpred")
+_VPRED_NAME = re.compile(r"(?:(?<![A-Za-z])[vV]|(?<=[a-z0-9A-Z])V|(?<=[xX][lL])v)[-_]?(?i:pred(?:iction)?)(?![a-z])")
+_warned_names: set[str] = set()  # the models already warned about
+
+
+def _warn_vpred_name(path: Path) -> None:
+    """Once per model: a name that says v-pred on a model that names no prediction type (the name changes nothing)."""
+    if str(path) in _warned_names or not _VPRED_NAME.search(path.name):
+        return
+    _warned_names.add(str(path))
+    log.warning("%s is named as a v-prediction model but does not say its prediction type, so it trains as epsilon. "
+                "If it is a v-prediction model, set sdxl_prediction to v_prediction.", path.name)
+
 
 def resolve_prediction(cfg, path) -> tuple[str, bool]:
     """(prediction_type, zero_terminal_snr). cfg.sdxl_prediction "auto" reads scheduler/scheduler_config.json of a
-    diffusers folder (prediction_type, rescale_betas_zero_snr), or the `v_pred` / `ztsnr` marker tensors of a single
-    file, and falls back to epsilon; "epsilon" / "v_prediction" are taken as given. cfg.sdxl_zero_terminal_snr True
+    diffusers folder (prediction_type, rescale_betas_zero_snr), or the `v_pred` / `ztsnr` marker tensors (and the metadata) of a
+    single file, and falls back to epsilon; "epsilon" / "v_prediction" are taken as given. cfg.sdxl_zero_terminal_snr True
     turns zero terminal SNR on; detection (when the file or scheduler says so) turns it on too."""
     want = str(getattr(cfg, "sdxl_prediction", "auto") or "auto")
     if want not in ("auto", "epsilon", "v_prediction"):
@@ -186,6 +201,8 @@ def resolve_prediction(cfg, path) -> tuple[str, bool]:
             raise ValueError(f"The model's scheduler uses prediction_type {pred!r}; SDXL training supports epsilon "
                              f"and v_prediction (set sdxl_prediction to pick one)")
         pred = None
+    elif pred is None and want == "auto" and getattr(cfg, "warn_name", True) and p is not None and p.exists():
+        _warn_vpred_name(p)
     result = (pred or "epsilon") if want == "auto" else want
     return result, bool(getattr(cfg, "sdxl_zero_terminal_snr", False)) or bool(ztsnr)
 
@@ -522,6 +539,7 @@ def load_any_transformer(path: str, device, quant: str = "auto", models_dir: str
     _validate_quant(quant)
     class _Auto:
         sdxl_prediction, sdxl_zero_terminal_snr = "auto", False
+        warn_name = False  # a sampling model: nothing trains on it, and the run's settings do not reach it
 
     p = Path(path).expanduser()
     if p.is_file():

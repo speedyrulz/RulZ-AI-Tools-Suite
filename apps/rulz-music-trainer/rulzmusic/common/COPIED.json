@@ -79,9 +79,9 @@
   {
     "file": "rulzmusic/common/quant.py",
     "source": "apps/RulzTrainer/rulztrainer/quant.py",
-    "source_version": "5.32.3",
+    "source_version": "5.39.0",
     "status": "adapted",
-    "source_sha256": "4a86eeb9d9e0728bc6302c4327c7fbd34cdcd0dfe28f42e763530a8a57b83ed2"
+    "source_sha256": "35d2edb42ff8183f936867fa75784ae1039e30fa49d11eac4867c2e9ca15f546"
   },
   {
     "file": "rulzmusic/common/finetune.py",

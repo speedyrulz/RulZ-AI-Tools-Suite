@@ -287,27 +287,24 @@ def test_a_login_error_inside_another_error_counts(monkeypatch):
     assert D.with_login_retry("org/model", loads, "org/model") == "model" and tries == [None, False]
 
 
-def test_the_sam3_loaders_go_through_the_retry(tmp_path, monkeypatch):
+def test_the_sam3_loaders_read_the_folder_a_refused_login_cannot_stop(tmp_path, monkeypatch):
     from rulztrainer import bodysim
 
-    Hub(monkeypatch, tmp_path)
-    tries = []
+    hub = Hub(monkeypatch, tmp_path)
+    loads = []
 
-    def load(kind):
-        def from_pretrained(model_id, token=None, **kw):
-            tries.append((kind, token))
-            if token is not False:
-                raise OSError("not a valid model") from RepositoryNotFoundError("401", response=_answer(401))
-            import torch
+    def from_pretrained(what, **kw):  # (by repo id they would ask the Hub, with the expired login)
+        assert Path(what).is_dir()
+        loads.append(Path(what))
+        import torch
 
-            return torch.nn.Linear(1, 1)
-        return SimpleNamespace(from_pretrained=from_pretrained)
+        return torch.nn.Linear(1, 1)
 
     fake = ModuleType("transformers")
-    fake.Sam3Processor, fake.Sam3Model = load("processor"), load("model")
+    fake.Sam3Processor = fake.Sam3Model = SimpleNamespace(from_pretrained=from_pretrained)
     monkeypatch.setitem(sys.modules, "transformers", fake)
     bodysim.SilhouetteScorer("someone/sam3-mirror", device="cpu")
-    assert tries == [("processor", None), ("processor", False), ("model", None), ("model", False)]
+    assert loads == [hub.cache / "someone--sam3-mirror"] * 2
 
 
 def test_no_download_goes_round_the_helper():

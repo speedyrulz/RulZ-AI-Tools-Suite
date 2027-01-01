@@ -2163,7 +2163,7 @@ it showed 0% and then nothing until the file was there).
 | FLUX 3 Klein Base / distilled | [black-forest-labs/flux-3-image-klein-comfy](https://huggingface.co/black-forest-labs/flux-3-image-klein-comfy) (BFL's own, gated) | int8_convrot 5.8 GB, nvfp4 5.3 GB, bf16 11.1 GB (files; 5.1 / 4.8 / 9.7 GB loaded) | Qwen3-VL-4B int8_convrot 4.9 GB, bf16 8.9 GB | `flux2-vae` |
 | Ideogram 4 | [Comfy-Org/Ideogram-4](https://huggingface.co/Comfy-Org/Ideogram-4) | int8_convrot 9.6 GB, fp8_scaled 9.3 GB, nvfp4_mixed 5.5 GB (no bf16 release) | Qwen3-VL-8B: int8_convrot 9.4 GB and bf16 17.5 GB from Comfy-Org/Qwen-Image-2.1 (the same model), fp8_scaled 10.6 GB and nvfp4 6.3 GB from Comfy-Org/Ideogram-4 | `flux2-vae` |
 | Ideogram 4.6 | [ideogram-ai/Ideogram-4.6-dev-Comfy](https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-Comfy) (gated: accept the licence, token needed) | int8_convrot 9.59 GB, bf16 18.56 GB (no fp8 or nvfp4 file) | the same Qwen3-VL-8B as Ideogram 4 (int8_convrot 9.4 GB, bf16 17.5 GB, Comfy-Org/Qwen-Image-2.1) | `flux2-vae` from Comfy-Org/Ideogram-4 (ungated) |
-| MiniMax H3 FL2VA / Ref2VA | [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3) | pruned_int8_convrot 21.0 GB, pruned_bf16 40.2 GB, int8_convrot 34.0 GB, bf16 66.3 GB | Qwen3-VL-32B (50 layers) int8_convrot 27.1 GB, nvfp4_awq 15.7 GB, bf16 51.5 GB | `minimax_h3_video_vae_fp16` (5.2 GB) + `minimax_h3_audio_vae_fp32` (0.6 GB) |
+| MiniMax H3 FL2VA / Ref2VA | [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3) | pruned_int8_convrot 21.0 GB, pruned_bf16 40.2 GB, int8_convrot 34.0 GB, bf16 66.3 GB | Qwen3-VL-32B (50 layers) int8_convrot 27.1 GB, nvfp4_awq 15.7 GB, bf16 51.5 GB (the 15.7 GB w4a8 file reads when you set it yourself) | `minimax_h3_video_vae_fp16` (5.2 GB) + `minimax_h3_audio_vae_fp32` (0.6 GB) |
 | P-H3-Image | [PrunaAI/P-H3-Image-Comfy](https://huggingface.co/PrunaAI/P-H3-Image-Comfy) | int8_convrot 21.2 GB, bf16 40.5 GB (both pruned; the w4a8 file reads when you set it yourself) | Qwen3-VL-4B + text connector int8_convrot 5.1 GB, bf16 9.1 GB | `p-h3-image_vae_bf16` (5.6 GB) |
 | MiniMax-H3-Image | [Comfy-Org/MiniMax-H3-Image](https://huggingface.co/Comfy-Org/MiniMax-H3-Image) | int8_convrot 21.0 GB, bf16 40.2 GB, w4a8 12.5 GB (all pruned; w4a8 holds int8 weights once read) | MiniMax H3's Qwen3-VL-32B files, from Comfy-Org/MiniMax-H3 (the same bytes) | `minimax_h3_image_vae_fp16` (1.2 GB) |
 | PAN 2 | none published: make them once from [IFM/PAN2](https://huggingface.co/IFM/PAN2) with `scripts/pan2/convert_pan2.py` and set all three file fields | see [PAN 2](#pan-2) | Qwen3.5-9B (30 of its 32 layers), from the same converter | Wan 2.2 VAE, from the same converter |
@@ -2288,7 +2288,7 @@ Accepted weight formats:
 - bf16 / fp16 / fp32, fp8 (upcast) and ComfyUI's scaled fp8 (`weight_scale` applied on load)
 - ComfyUI `int8_tensorwise` with or without ConvRot (Hadamard rotation)
 - ComfyUI's grouped `w4a8` / `w6a8` int files (read as the int8 ConvRot weights they decode to, so they save download
-  size, not memory)
+  size, not memory; text encoder files too since 5.39.0)
 - ComfyUI `nvfp4`.
 
 The int8 and nvfp4 formats are decoded exactly as comfy_kitchen does (verified against the HF weights: re-quantizing
@@ -7861,7 +7861,7 @@ preview size. Sample sizes stay this trainer's own.
 | Krea 2 | Raw with its turbo LoRA at 0.7 | 10 | 1 | 1024 |
 | Qwen-Image 2.1 | its turbo LoRA, as before | 8 | 1 | 1024 |
 | MiniMax H3 | larryvrh's turbo LoRA v4 at 0.75 (a new download) | 6 | 1 | 768 |
-| SDXL | the model itself, no turbo LoRA, DPM++ 2M SDE Karras: slower than before | 30 | 3 | 1024 |
+| SDXL | the model itself, no turbo LoRA, DPM++ 2M SDE Karras (Euler on a zero-terminal-SNR model): slower than before | 30 | 3 | 1024 |
 | Anima | Anima Turbo as the sampling model (a second model to download) | 10 | 1 | 1024 |
 | Z-Image Base | Z-Image Turbo as the sampling model (a second model to download) | 8 | 1 | 1024 |
 | FLUX 3 Klein Base | the distilled Klein as the sampling model (a second model to download; gated: accept its license on Hugging Face first) | 16 | 1 | 1024 |
@@ -10992,7 +10992,8 @@ the standard node (model and CLIP) after *Load Checkpoint* with the SDXL checkpo
   `proj_in` and `proj_out`). All seven are on by default. The block list takes block numbers 0 to 69.
 - **Loss.** The model's own DDPM loss: epsilon prediction by default. `sdxl_prediction` (auto, epsilon or
   v_prediction) and `sdxl_zero_terminal_snr` set the other kind; `auto` reads the model's `scheduler_config.json`, or
-  a single file's `v_pred` and `ztsnr` keys, and falls back to epsilon.
+  a single file's `v_pred` and `ztsnr` keys or its metadata (modelspec's and kohya's), and falls back to epsilon. A
+  model named v-pred that does not say so gets a warning in the log. The saved LoRA of a v-prediction model says so.
 - **Timesteps.** `timestep_sampling: reference` draws the model's own uniform DDPM timesteps and is the one to use
   (the wizard recommends it); `logit_normal` is accepted but warns, because it draws noise levels SDXL was not trained
   on. `loss_weighting: min_snr` works; `sigma_sqrt` does not.

@@ -54,20 +54,33 @@ class SilhouetteScorer:
         import torch
         from transformers import Sam3Model, Sam3Processor
 
-        from .downloads import ensure_hf_snapshot, with_login_retry
+        from . import downloads
 
         self.torch = torch
         self.mask_source = f"sam3:{model_id}"  # what a region map remembers of its person mask (regions.mask_source)
-        if not Path(model_id).expanduser().is_dir():  # repo id: make sure it is cached, with progress
-            ensure_hf_snapshot(model_id, "SAM 3", progress, allow_patterns=["*.json", "*.txt", "model.safetensors"])
-        if progress:
-            progress("Loading SAM 3 weights (3.4 GB)...", None)
-        # (cached by now, but transformers still asks the Hub about a repo id's files, with the login)
-        self.processor = with_login_retry(model_id, Sam3Processor.from_pretrained, model_id)
         self.device = device if (device == "cpu" or torch.cuda.is_available()) else "cpu"
         # bf16 on a GPU (1.7 GB instead of 3.4 GB); fp32 on the CPU, where bf16 convolutions are slow
         self.dtype = torch.float32 if self.device == "cpu" else torch.bfloat16
-        self.model = with_login_retry(model_id, Sam3Model.from_pretrained, model_id, dtype=self.dtype).eval()
+
+        def load(folder):
+            if progress:
+                progress("Loading SAM 3 weights (3.4 GB)...", None)
+            return (Sam3Processor.from_pretrained(str(folder)),
+                    Sam3Model.from_pretrained(str(folder), dtype=self.dtype).eval())
+
+        # both are loaded from a folder: by repo id transformers asks the Hub, with the login, even when all is
+        # cached, and an expired or missing login fails on the optional files of this gated repo
+        own = Path(model_id).expanduser()
+        if own.is_dir():
+            self.processor, self.model = load(own)
+        else:  # repo id: make sure it is cached, with progress
+            patterns = ["*.json", "*.txt", "model.safetensors"]
+            folder = downloads.ensure_hf_snapshot(model_id, "SAM 3", progress, allow_patterns=patterns)
+            try:
+                self.processor, self.model = load(folder)
+            except (OSError, ValueError) as e:  # the cache-only look accepts an interrupted download: complete it
+                log.warning("SAM 3 did not load from %s (%s): fetching what is missing", folder, e)
+                self.processor, self.model = load(downloads._snapshot_download(model_id, "SAM 3", progress, patterns))
         self.threshold = threshold
         self.held = False  # True inside hold(): the model stays on the GPU between images
         log.info("SAM 3 loaded from %s (%.1fM params), scoring on %s",
@@ -329,7 +342,8 @@ class BodyScorer:
         model = ensure_model(models_dir, progress)
         if progress:
             progress("Loading pose model...", None)
-        opts = vision.PoseLandmarkerOptions(base_options=BaseOptions(model_asset_path=str(model)),
+        # the file's bytes: mediapipe cannot open a path with an accented or Chinese letter on Windows
+        opts = vision.PoseLandmarkerOptions(base_options=BaseOptions(model_asset_buffer=model.read_bytes()),
                                             running_mode=vision.RunningMode.IMAGE, num_poses=1,
                                             min_pose_detection_confidence=0.5, output_segmentation_masks=segment)
         self._mp = mp

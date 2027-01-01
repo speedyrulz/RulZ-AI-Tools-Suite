@@ -171,6 +171,23 @@ def test_sampler_default_follows_the_turbo_lora_and_others_are_refused():
         _run(plain, sampler="heun")
 
 
+@pytest.mark.parametrize("marks,want", [
+    ({}, "euler"),
+    ({"preview_recipe": "fizgig"}, "dpmpp_2m_sde_karras"),
+    ({"preview_recipe": "fizgig", "zero_terminal_snr": True}, "euler"),  # DPM++'s schedule is not that model's
+    ({"preview_recipe": "fizgig", "zero_terminal_snr": True, "turbo_lora_attached": True}, "lcm"),
+])
+def test_default_sampler_keeps_zero_terminal_snr_models_off_dpmpp(marks, want):
+    x0 = torch.full((1, 4, 2, 2), 0.7)
+    model = Exact(x0)
+    for name, value in marks.items():
+        setattr(model, name, value)
+    assert S.default_sampler(model) == want
+    assert torch.equal(_run(model), _run(model, sampler=want))  # what sample() picks when none is named
+    if marks.get("zero_terminal_snr"):  # DPM++ still runs when it is named
+        assert torch.isfinite(_run(model, sampler=S.DPMPP)).all()
+
+
 def test_sdxl_arch_passes_the_sampler_through():
     from rulztrainer.archs import arch_by_name
 

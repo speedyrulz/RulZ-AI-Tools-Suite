@@ -208,6 +208,7 @@ def detectors(monkeypatch, tmp_path):
     monkeypatch.setattr("rulztrainer.downloads.ensure_insightface_pack", lambda *a, **k: None)
     monkeypatch.setattr(bodysim, "available", lambda: (True, ""))
     monkeypatch.setattr(bodysim, "ensure_model", lambda *a, **k: tmp_path / "pose.task")
+    (tmp_path / "pose.task").write_bytes(b"stand-in")  # BodyScorer reads the file itself
     CALLS.clear()
     return lambda: (facesim.FaceScorer("cpu"), bodysim.BodyScorer(tmp_path, silhouette=_Sam3()))
 

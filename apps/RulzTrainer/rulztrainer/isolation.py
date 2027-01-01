@@ -133,9 +133,16 @@ def dop_caption(caption: str, pairs) -> str | None:
     return re.sub(r"\s{2,}", " ", out).strip()
 
 
-def resolve_subject(dataset: str, trigger: str, captions: list[str], cls: str = "", kind: str = "auto") -> Subject:
+def _article(noun: str) -> str:
+    """The noun behind its own article: "a man"."""
+    return ("an " if noun[:1].lower() in "aeiou" else "a ") + noun
+
+
+def resolve_subject(dataset: str, trigger: str, captions: list[str], cls: str = "", kind: str = "auto",
+                    by_article: bool = False) -> Subject:
     """A subject's fused trigger from its trigger, its class (cls: "man" or "a man"; empty: read from the captions'
-    "<trigger>, a [young] man" openings, else the class word its trigger's captions use most) and what it is."""
+    "<trigger>, a [young] man" openings, else the class word its trigger's captions use most) and what it is.
+    by_article: count the openings as older versions did (resumed_subject)."""
     trigger = str(trigger or "").strip()
     if not trigger:
         raise ValueError(f"{dataset}: LoRA Isolation needs a trigger word for every subject dataset")
@@ -147,13 +154,15 @@ def resolve_subject(dataset: str, trigger: str, captions: list[str], cls: str = 
     if trigger.lower().endswith(CLASS_WORDS) and not cls:  # already joined ("gweltman"): used as written
         noun = next(w for w in sorted(CLASS_WORDS, key=len, reverse=True) if trigger.lower().endswith(w))
         if len(trigger) > len(noun):
-            phrase = ("an " if noun[0] in "aeiou" else "a ") + noun
+            phrase = _article(noun)
             return Subject(dataset, trigger, phrase, trigger, _kind(kind, noun), [])
     phrase = str(cls or "").strip()
     if not phrase:
         pat = re.compile(r"^\s*" + re.escape(trigger) + r"\s*,?\s*(an?)\s+(?:[A-Za-z'-]+\s+){0,3}?(" +
                          "|".join(CLASS_WORDS) + r")\b", re.I)
-        found = collections.Counter(f"{m.group(1).lower()} {m.group(2).lower()}" for c in captions
+        # the class word alone is counted: the article may be its adjective's ("an old man"). by_article: told apart by
+        # that article too, as before, so another class word can come out on top
+        found = collections.Counter((m.group(1).lower() if by_article else "", m.group(2).lower()) for c in captions
                                     if (m := pat.match(c)))
         if not found:
             anywhere = re.compile(r"(?<!\w)(" + "|".join(CLASS_WORDS) + r")(?!\w)", re.I)
@@ -161,13 +170,13 @@ def resolve_subject(dataset: str, trigger: str, captions: list[str], cls: str = 
             words = collections.Counter(w.lower() for c in captions if trig.search(c) for w in anywhere.findall(c))
             if not words:  # the trigger is prepended later (trigger_word): any caption's class words
                 words = collections.Counter(w.lower() for c in captions for w in anywhere.findall(c))
-            found = collections.Counter({("an " if w[0] in "aeiou" else "a ") + w: n for w, n in words.items()})
+            found = collections.Counter({("", w): n for w, n in words.items()})
         if not found:
             raise ValueError(f"{dataset}: its captions never say what {trigger} is (woman, man, dog...): set the "
                              "subject's class, or make it a style")
-        phrase = found.most_common(1)[0][0]
+        phrase = _article(found.most_common(1)[0][0][1])
     if not re.match(r"^an?\s", phrase, re.I):
-        phrase = ("an " if phrase[:1].lower() in "aeiou" else "a ") + phrase
+        phrase = _article(phrase)
     noun = phrase.split()[-1]
     fused = re.sub(r"\s+", "", trigger) + noun.lower()
     return Subject(dataset, trigger, phrase, fused, _kind(kind, noun), _rules(trigger, phrase, fused))
@@ -243,7 +252,8 @@ def resumed_subject(state, spec, trigger: str, captions: list[str]) -> Subject |
     if was is None:
         return None
     try:
-        return resolve_subject(spec.path, trigger, captions, *_class_and_kind_before(saved, was))
+        # by_article: those versions counted that way, and the joined word must be the one they made
+        return resolve_subject(spec.path, trigger, captions, *_class_and_kind_before(saved, was), by_article=True)
     except ValueError:  # (the captions have changed since: they no longer say it)
         return None
 

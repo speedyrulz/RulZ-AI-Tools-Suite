@@ -82,6 +82,7 @@ The newest versions in short. The boxes under the table hold the details and eve
 
 | Version | What changed |
 | --- | --- |
+| 5.39.0 | LoRA Isolation no longer writes "an man" when captions say "an old man". SAM 3 loads once it is downloaded, also with an expired or missing Hugging Face login; before, person masks and body scores quietly fell back to MediaPipe. ComfyUI's 4-bit (`w4a8`) text encoder files load for MiniMax H3 and MOSS-Image: a smaller download, the same memory as int8 (a few layers of the real H3 file were checked; no training run yet). Body scoring works when the trainer's folder has accented or Chinese letters. SDXL v-prediction models with zero terminal SNR preview with Euler. Saved LoRAs name their base model where LoRA managers look. |
 | 5.38.1 | Nothing new to see: a script for testing SaladCloud on real machines. |
 | 5.38.0 | Nothing new to see: a run on SaladCloud can now go on when its machine is taken away. SaladCloud still cannot be chosen. |
 | 5.37.4 | Long run names fit on a phone and in dialogs. Otherwise more groundwork for SaladCloud. |
