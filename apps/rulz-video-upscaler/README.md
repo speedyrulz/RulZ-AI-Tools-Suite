@@ -175,9 +175,50 @@ with a soft edge.
 - **Name, words and photo:** say in a few words what is in the box, and add a photo of it if you have one. They only touch
   what is inside the box.
 - **Size:** from 5% of the picture's width to all of it. A box always has the shape 16:9. Keep it snug around the subject.
-- **Follows it:** place the box on a few frames and it glides between them, so it stays on a subject that moves.
+- **Follow the face:** the box goes with the face in it through the whole shot, by itself. See
+  [A box that follows a face](#a-box-that-follows-a-face).
+- **Follows it:** for everything else that moves, place the box on a few frames and it glides between them.
+- **Use a remembered one:** name, words and photo of somebody you [remembered](#remembered-people-and-things).
 - **How closely it keeps to the video:** lower follows your words and photo more, and can also change a face more. To see
   such changes, switch off [Stay true to the clip](#stay-true-to-the-clip).
+
+### A box that follows a face
+
+Go to a frame where the face is seen well, put the box on it and press **Follow the face**. The app finds the face and moves the box with
+it, forwards and backwards to the ends of the shot. You can drag the box where it is off, and Undo takes the whole thing back.
+
+- **It ends rather than guesses.** When the face is out of sight for more than 8 frames, or somebody else comes so close that the two could be
+  mixed up, it stops there and says so. Put the box on the face again where it is clear, and press the button once more: that fills in the rest.
+- The box gets larger when the face would not fit. Small faces work too: in the tests down to 28 pixels high in a 720p video.
+- Only for faces. Signs and objects have to be placed by hand.
+- It works on the processor, next to a render too. On four processor cores it took about 20 to 70 thousandths of a second per frame.
+- It was tried with films put together from two real faces. Faces turned fully away and groups of people were not tried, and no render with such a
+  box was made yet. Look through the shot before you start.
+
+### Remembered people and things
+
+- **Remembering** (the button "Remember it for other videos") keeps a name, the words and the photo of a person or a thing, so that you can
+  choose them again in any video. What you choose is a copy: later changes do not touch your videos.
+- The app recognizes nobody. It never compares faces, and it does not know who is in a video: you say so. For a person with a photo
+  it asks whether they agreed.
+- **Where it is:** only on your PC, in the app's data folder (`%APPDATA%\RulZ Video Upscaler`), not locked with a password. Everyone who uses
+  your Windows account can open it there.
+- **Getting rid of it:** in **Settings**, **Forget** takes one entry away and, if you want, its photo out of all your videos. **Remove
+  everything** deletes all entries, all photos the app keeps and what you set up for every video. Results, your own files and saved project
+  files stay. Finished parts stay too and can show faces: remove them on the Engine page.
+
+### Saving a project as a file
+
+The app keeps what you set up for each video by itself. To pass it on, or to keep a copy, press **Ctrl+S** or the button beside Undo.
+
+- The file ends in `.rulzupscale` and holds your boxes with all names, words and photos, the shots and the choices. It does not hold the video,
+  and no folder names.
+- Open it like a video, drop it on the window or double-click it. The video has to lie beside it or where it was, or you are asked for it. A
+  copy of the video in another size works too.
+- **Photos are inside the file,** up to 60 MB together. The place, the camera and other notes are taken out of JPG, PNG and WebP photos first. Share the file
+  only with people who may see them.
+- When your video has a setup already, the app asks before it replaces it.
+- A file from somebody else never starts a render or a download, and accepts no license for you.
 
 ### Shots
 
@@ -224,6 +265,7 @@ In the **Settings** window:
 
 - The dark or the light theme, or the one Windows uses.
 - The folder for results, and one more folder with models.
+- The people and things you remembered, to forget one or remove everything.
 
 On the **Engine** page:
 
@@ -238,8 +280,9 @@ With the RulZ AI Tools Suite launcher running, a Windows notification tells you 
 
 | Key | What it does |
 | --- | --- |
-| O or Ctrl+O | Open a video or a picture |
+| O or Ctrl+O | Open a video, a picture or a saved project |
 | Ctrl+Enter | Start |
+| Ctrl+S | Save the project as a file |
 | Space | Play and pause |
 | Left, Right | One frame back or forward, with Shift 10 frames |
 | B | Add a box: click on the thing, or press Enter for one in the middle |
@@ -269,6 +312,7 @@ In the comparison:
 - A very long shot can be too much for the graphics memory. Cut it in two.
 - Small faces that move fast do not get better, see [Stay true to the clip](#stay-true-to-the-clip).
 
+- Only faces are followed by themselves. The app does not know who somebody is, so after a cut you choose again.
 - TaoMate is experimental and for videos only.
 - Real skin gives every face the same skin, and does not find a face that is small or turned fully to the side.
 

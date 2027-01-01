@@ -13,6 +13,8 @@ people stayed themselves, but some skin marks were made up. Real skin was tried 
 
 ## Recent versions
 
+- **0.4.0**: a box can follow a face by itself. People and things can be remembered with their words and photo and used again in other videos.
+  Projects can be saved as a file and opened again (`RulZ-Video-Upscaler-Setup-0.4.0.exe`).
 - **0.3.0**: adds Real skin, which lays the pores and fine skin of real, scanned people on the faces of a video or a picture. It works by
   itself or after a render, with a preview on a face, and does not use the graphics card (`RulZ-Video-Upscaler-Setup-0.3.0.exe`).
 - **0.2.0**: adds TaoMate, which redraws a video with real detail from up to 6 photos of the people and things in it. It draws with
@@ -129,9 +131,38 @@ A box is cut out of the picture, enlarged, refined on its own and laid back with
 - **Name, words and photo:** say in a few words what is in the box, and add a photo of it if you have one. They only touch
   what is inside the box.
 - **Size:** keep the box snug around its subject. It always has the shape 16:9.
-- **Follows it:** place the box on a few frames and it glides between them.
+- **Follow the face:** go to a frame where the face is seen well, put the box on it and press the button. The box goes with the face through the
+  whole shot. When the face is out of sight for more than 8 frames, or somebody else comes so close that the two could be mixed up, it stops there and says so: put the
+  box on the face again and press it once more. Look through the shot before you start: no render with such a box was made yet.
+- **Follows it:** for everything else that moves, place the box on a few frames and it glides between them.
 - **How closely it keeps to the video:** lower follows your words and photo more, and can also change a face more.
   Switch off **Stay true to the clip** to see such changes.
+
+</details>
+
+<details>
+<summary>Remembered people and things: use them again, and remove them</summary>
+
+- **Remembering** (the button "Remember it for other videos") keeps a name, the words and the photo of a person or a thing, so that you can
+  choose them again in any video. What you choose is a copy: later changes do not touch your videos.
+- The app recognizes nobody. It never compares faces, and it does not know who is in a video: you say so. For a person with a photo
+  it asks whether they agreed.
+- **Where it is:** only on your PC, in the app's data folder (`%APPDATA%\RulZ Video Upscaler`), not locked with a password. Everyone who uses
+  your Windows account can open it there.
+- **Getting rid of it:** in **Settings**, **Forget** takes one entry away and, if you want, its photo out of all your videos. **Remove
+  everything** deletes all entries, all photos the app keeps and what you set up for every video. Results, your own files and saved project
+  files stay. Finished parts stay too and can show faces: remove them on the Engine page.
+
+</details>
+
+<details>
+<summary>Project files: keep a copy of your setup, or pass it on</summary>
+
+- The app keeps what you set up for each video by itself. **Ctrl+S**, or the button beside Undo, saves a copy as a `.rulzupscale` file.
+- It holds your boxes with all names, words and photos, the shots and the choices, but not the video and no folder names.
+- Open it like a video, drop it on the window or double-click it. The video has to lie beside it or where it was, or you are asked for it.
+- The place, the camera and other notes are taken out of JPG, PNG and WebP photos in the file. Share it only with people who may see the photos.
+- A file from somebody else never starts a render or a download, and accepts no license for you.
 
 </details>
 
@@ -165,8 +196,9 @@ A box is cut out of the picture, enlarged, refined on its own and laid back with
 
 | Key | What it does |
 | --- | --- |
-| O or Ctrl+O | Open a video or a picture |
+| O or Ctrl+O | Open a video, a picture or a saved project |
 | Ctrl+Enter | Start |
+| Ctrl+S | Save the project as a file |
 | Space | Play and pause |
 | Left, Right | One frame back or forward, with Shift 10 frames |
 | B | Add a box: click on the thing, or press Enter for one in the middle |
@@ -206,6 +238,7 @@ In the comparison:
 - It uses one graphics card at a time.
 - Small faces that move fast do not get better, they are only enlarged.
 - HDR is experimental and for videos only.
+- Only faces are followed by themselves. The app does not know who somebody is, so after a cut you choose again.
 - TaoMate is experimental and for videos only.
 - Real skin gives every face the same skin, and does not find a face that is small or turned fully to the side.
 - DLSS and Fast HDR were left out. The
