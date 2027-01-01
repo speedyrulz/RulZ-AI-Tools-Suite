@@ -11,12 +11,14 @@ import { isFullPath } from './files'
 import { checkEngineFolder, engineFolderIn, mustBeWritable, type EngineFolderRules } from './folders'
 import { Jobs } from './jobs'
 import { MediaFiles } from './media'
+import { People } from './people'
 import { PHOTO_TYPES, Photos } from './photos'
 import { Projects } from './projects'
 import { Results } from './results'
 import { checkPatch, SettingsStore } from './settings'
 import { PICTURE_TYPES, Sources, VIDEO_TYPES } from './sources'
 import { AppStore } from './store'
+import { isProject, PROJECT_TYPE } from './projectFile'
 import { LINKS } from './trust'
 import { detectOwn } from './wangp/detect'
 import { Installer, type InstallerDeps } from './wangp/install'
@@ -28,11 +30,23 @@ export interface FileFilter {
   extensions: string[]
 }
 
+export interface Question {
+  message: string
+  detail?: string
+  yes: string
+  no: string
+  careful?: boolean
+}
+
 /** The parts of Electron and Windows the app uses. */
 export interface System {
   /** null: cancelled. */
   pickFile(title: string, filters: FileFilter[]): Promise<string | null>
   pickFolder(title: string, start: string | null): Promise<string | null>
+  /** Asks where to save a file. null: cancelled. */
+  saveFile(title: string, start: string, filters: FileFilter[]): Promise<string | null>
+  /** A question with two answers. `careful`: Enter means no. Esc always does. */
+  confirm(question: Question): Promise<boolean>
   /** Opens a file or folder; a text when it did not work. */
   openPath(path: string): Promise<string>
   showInFolder(path: string): void
@@ -69,9 +83,10 @@ export type Calls = Record<string, (...args: unknown[]) => Promise<unknown>>
 
 const FOLDER_KINDS: readonly FolderKind[] = ['output', 'engine', 'wangp', 'models']
 const FILTERS: FileFilter[] = [
-  { name: 'Videos and pictures', extensions: [...VIDEO_TYPES, ...PICTURE_TYPES] },
+  { name: 'Videos, pictures and projects', extensions: [...VIDEO_TYPES, ...PICTURE_TYPES, PROJECT_TYPE] },
   { name: 'Videos', extensions: VIDEO_TYPES },
-  { name: 'Pictures', extensions: PICTURE_TYPES }
+  { name: 'Pictures', extensions: PICTURE_TYPES },
+  { name: 'Projects', extensions: [PROJECT_TYPE] }
 ]
 
 const refuse = (): never => {
@@ -99,16 +114,22 @@ export class App {
   private readonly setup: Setup
   private readonly projects: Projects
   private readonly photos: Photos
+  private readonly people: People
   private readonly results: Results
   private readonly sources: Sources
   private readonly installer: Installer
+  /** What the window sent to be saved and what is not taken over yet. */
+  private saving: Promise<unknown> = Promise.resolve()
+  /** Photos are being taken out for good. A render that is started meanwhile waits, or it would look for one that is gone. */
+  private removing: Promise<unknown> | null = null
 
   constructor(private readonly d: AppDeps) {
     const data = (name: string): string => join(d.dataDir, name)
     this.settings = new SettingsStore(data('settings.json'), d.folders)
-    this.store = new AppStore({ version: d.version, settings: this.settings.get(), engine: EMPTY_ENGINE, source: null, opening: null, job: null, results: [] }, d.send)
+    this.store = new AppStore({ version: d.version, settings: this.settings.get(), engine: EMPTY_ENGINE, source: null, opening: null, job: null, results: [], known: [], notice: null }, d.send)
     this.projects = new Projects(data('projects.json'))
     this.photos = new Photos(data('photos'), this.media)
+    this.people = new People(data('people.json'), (id, name) => this.photos.find(id, name))
     this.results = new Results({ file: data('results.json'), thumbs: data('thumbs'), media: this.media, trashItem: (path) => d.system.trashItem(path) })
     this.setup = new Setup(join(d.engineCode, 'setup'))
     this.host = new EngineHost(d.host)
@@ -128,7 +149,8 @@ export class App {
       platform: d.platform,
       libraries: d.libraries
     })
-    this.sources = new Sources({ store: this.store, engine: this.engine, media: this.media, projects: this.projects, photos: this.photos })
+    this.sources = new Sources({ store: this.store, engine: this.engine, media: this.media, projects: this.projects, photos: this.photos, system: d.system, version: d.version })
+    this.host.on('follow', (share) => this.sources.followed(share))
     this.jobs = new Jobs({
       store: this.store,
       settings: this.settings,
@@ -147,11 +169,21 @@ export class App {
   /** The first look at the PC and at the results. The window can open meanwhile. */
   async begin(): Promise<void> {
     const engine = this.engine.look()
-    await Promise.all([this.lookAtResults(), this.photos.tidy(this.projects.usedPhotos()), engine.then(() => this.tidy())])
+    await Promise.all([this.lookAtResults(), this.showKnown(), this.photos.tidy(this.usedPhotos()), engine.then(() => this.tidy())])
   }
 
   private async tidy(): Promise<void> {
     if (!this.engine.installing && this.settings.get().engineSource === 'app') await this.installer.tidy(this.settings.get().engineDir)
+  }
+
+  /** null when nobody knows, because a file was damaged or could not be written: then no photo is deleted. */
+  private usedPhotos(): Set<string> | null {
+    const [projects, people] = [this.projects.usedPhotos(), this.people.usedPhotos()]
+    return projects && people && new Set([...projects, ...people])
+  }
+
+  private async showKnown(): Promise<void> {
+    this.store.update({ known: await this.people.view() })
   }
 
   /** The person can delete or move results outside the app. */
@@ -159,6 +191,17 @@ export class App {
     await this.results.look()
     const results = this.results.view()
     if (JSON.stringify(results) !== JSON.stringify(this.store.get().results)) this.store.update({ results })
+  }
+
+  /** A project that was double-clicked. Nobody waits for the answer, so a problem becomes a message. */
+  async openGiven(path: string): Promise<void> {
+    const a = await answer(() => this.open(path))
+    if (!a.ok) this.sources.tell(a.message, 'error')
+    this.store.flush()
+  }
+
+  private open(path: string): Promise<void> {
+    return isProject(path) ? this.sources.openProject(path) : this.sources.open(path)
   }
 
   /** What would be lost if the app closed now. */
@@ -170,7 +213,10 @@ export class App {
   async shutdown(): Promise<void> {
     await this.jobs.stopAndWait()
     await this.engine.dispose()
-    await Promise.all([this.settings.idle(), this.projects.idle(), this.results.idle()])
+    await Promise.all([this.settings.idle(), this.saving])
+    await Promise.all([this.projects.idle(), this.people.idle(), this.results.idle()])
+    // No undo step can bring a photo back any more, and no engine works with the copies of a render that was ended hard.
+    await Promise.all([this.photos.tidy(this.usedPhotos()), this.engine.clearLeftovers().catch(() => undefined)])
     this.store.stop()
   }
 
@@ -189,6 +235,72 @@ export class App {
   private notNow(): void {
     if (this.jobs.running) throw new UserError('A render is running. Change this when it is finished.')
     if (this.engine.installing) throw new UserError('The engine is being installed. Change this when it is done.')
+  }
+
+  private notWhileRendering(): void {
+    if (this.jobs.running) throw new UserError('A render is running. Remove this when it is finished.')
+  }
+
+  // ---------- Remembered people and things ----------
+
+  private async remember(given: unknown, agreed: boolean, replace: string | null): Promise<void> {
+    await this.people.remember(given, agreed, replace)
+    await this.showKnown()
+  }
+
+  /** Without `everywhere` only the entry goes: its photo can still be in a project or in an undo step, so it is looked at when the
+   *  app closes. */
+  private async forget(id: string, everywhere: boolean): Promise<string[]> {
+    const { photo } = this.people.get(id)
+    try {
+      if (everywhere && photo) return await this.forgetPhoto(id, photo.id)
+      await this.people.forget(id)
+      return []
+    } finally {
+      await this.showKnown()
+    }
+  }
+
+  /** Gives the ids of all copies of the photo. They are out of the videos whatever the disk says, so a problem with it becomes a
+   *  message: the window has to take them out of its undo steps all the same. */
+  private async forgetPhoto(entry: string, photo: string): Promise<string[]> {
+    this.notWhileRendering()
+    const copies = await this.photos.copiesOf(photo)
+    this.notWhileRendering()
+    // When the list cannot be written, the entry stays, and then its photo has to stay too.
+    await this.people.forget(entry)
+    // First nobody gets them any more, then whoever still got them is waited for.
+    const removed = Promise.allSettled(copies.filter((c) => !this.people.uses(c)).map((c) => this.photos.remove(c)))
+    this.sources.dropPhoto(copies)
+    await this.saving
+    this.sources.dropPhoto(copies)
+    const done = [...(await Promise.allSettled([this.projects.withoutPhoto(copies), this.engine.clearLeftovers()])), ...(await removed)]
+    const failed = done.find((d) => d.status === 'rejected')
+    if (failed) this.sources.tell(failed.reason instanceof UserError ? failed.reason.message : fileProblem(failed.reason, 'The photo is not used any more, but not every trace of it could be deleted yet'), 'error')
+    return copies
+  }
+
+  /** Runs what takes photos out for good. */
+  private remove<T>(run: () => Promise<T>): Promise<T> {
+    const mine = run()
+    const all = Promise.allSettled([this.removing, mine]).then(() => {
+      if (this.removing === all) this.removing = null
+    })
+    this.removing = all
+    return mine
+  }
+
+  private async forgetEverything(): Promise<void> {
+    this.notWhileRendering()
+    await this.saving
+    this.notWhileRendering()
+    this.sources.forgetAll()
+    const done = await Promise.allSettled([this.people.clear(), this.projects.clear(), this.photos.clear(), this.results.forgetNames(), this.engine.clearLeftovers()])
+    // The message of the last render can name boxes too.
+    this.store.update({ results: this.results.view(), job: null })
+    await this.showKnown()
+    const failed = done.find((d) => d.status === 'rejected')
+    if (failed) throw new UserError(`${fileProblem(failed.reason, 'Not everything could be removed')} Then press Remove everything again.`)
   }
 
   private async pickFolder(kind: FolderKind): Promise<string | null> {
@@ -259,7 +371,7 @@ export class App {
         this.store.flush()
         return result
       }
-    const open = (path: string): Promise<void> => this.sources.open(path)
+    const open = (path: string): Promise<void> => this.open(path)
     return {
       state: async () => this.store.get(),
       setSettings: call(async (patch) => {
@@ -283,23 +395,37 @@ export class App {
       agreeH3: call((basis) => this.change({ h3Licence: { version: H3_LICENCE, basis: oneOf(H3_BASES, basis) } })),
 
       openDialog: call(async () => {
-        const path = await system.pickFile('Open a video or a picture', FILTERS)
+        const path = await system.pickFile('Open a video, a picture or a project', FILTERS)
         if (path) await open(path)
       }),
       openDropped: call((path) => open(droppedPath(path))),
-      openResultAsSource: call((id) => open(this.results.path(resultId(id), 0))),
+      openResultAsSource: call((id) => this.sources.open(this.results.path(resultId(id), 0))),
       closeSource: call(() => this.sources.close()),
-      saveProject: call((project) => this.sources.save(project)),
+      saveProject: call((project) => {
+        const mine = this.sources.save(project)
+        this.saving = Promise.allSettled([this.saving, mine])
+        return mine
+      }),
+      saveProjectFile: call(() => this.sources.saveFile()),
       findCuts: call(() => this.sources.findCuts()),
       thumbs: call((frames, width) => this.sources.thumbs(frames, width)),
       skinShot: call((request) => this.sources.skinShot(request)),
+      followFace: call((request) => this.sources.followFace(request)),
+      stopFollowing: call(() => this.sources.stopFollowing()),
       pickPhoto: call(async () => {
         const path = await system.pickFile('Choose a photo', [{ name: 'Pictures', extensions: PHOTO_TYPES }])
         return path ? this.photos.add(path) : null
       }),
       dropPhoto: call((path) => this.photos.add(droppedPath(path))),
 
-      start: call(() => this.jobs.start()),
+      remember: call((given, agreed, replace) => this.remember(given, flag(agreed), replace === null ? null : resultId(replace))),
+      forget: call((id, everywhere) => this.remove(() => this.forget(resultId(id), flag(everywhere)))),
+      forgetEverything: call(() => this.remove(() => this.forgetEverything())),
+
+      start: call(async () => {
+        if (this.removing) await this.removing
+        await this.jobs.start()
+      }),
       stop: call((force) => this.jobs.stop(flag(force))),
 
       showResult: call(async (id, file) => {

@@ -94,3 +94,12 @@ def test_a_clip_that_does_not_fit_is_no_start(no_torch):
     for items in ((), (guide(4, 0),), (guide(5, 0, (9, 16)),), (guide(4, -17),)):
         with pytest.raises(RuntimeError, match="does not fit"):
             start(49 if items and items[0].frame_idx < 0 else 33, *items)
+
+
+def test_the_compare_view_knows_every_turn_of_a_box():
+    keys = {frame: (300 + 200 * (frame // 10 % 2), 200) for frame in range(0, 100, 10)}
+    points = recipes.spots(1000, 600, 100, {"name": "A", "size": 0.2, "moves": True, "keys": keys})["points"]
+    assert {(round(key / 99, 4), x / 1000) for key, (x, _) in keys.items()} <= {(time, x) for time, x, _ in points}
+    many = recipes.spots(1000, 600, 5000, {"name": "A", "size": 0.2, "moves": True, "keys": {frame: (300, 200) for frame in range(5000)}})
+    assert len(many["points"]) < 230
+    assert len(recipes.spots(1000, 600, 100, {"name": "A", "size": 0.2, "moves": False, "keys": {50: (300, 200)}})["points"]) < 15

@@ -67,7 +67,10 @@ function useModal(box: RefObject<HTMLElement | null>, onClose: () => void): void
       if (!wasTop) return
       if (back?.isConnected) back.focus?.()
       // What had the focus can be gone with the dialog's work, such as the result that was removed.
-      if (stack.length === 0 && (!document.activeElement || document.activeElement === document.body)) document.getElementById('vu-page')?.focus()
+      if (!document.activeElement || document.activeElement === document.body) {
+        const under = stack[stack.length - 1]?.el
+        ;(under ? under.querySelector<HTMLElement>('[data-autofocus]') : document.getElementById('vu-page'))?.focus()
+      }
     }
   }, [box])
 }

@@ -32,6 +32,11 @@ win:
     - target: nsis
       arch: [x64]
   artifactName: RulZ-Video-Upscaler-Setup-${version}.${ext}
+  # A double click on a project opens it (src/main/argument.ts). name is the class in the registry; without an icon Windows shows the app's own.
+  fileAssociations:
+    - ext: rulzupscale
+      name: RulZVideoUpscaler.Project
+      description: RulZ Video Upscaler project
 nsis:
   oneClick: false
   perMachine: false

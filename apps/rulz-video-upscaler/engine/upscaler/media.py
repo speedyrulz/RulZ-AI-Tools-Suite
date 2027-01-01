@@ -145,6 +145,19 @@ def stamp_of(path):
     return f"{os.path.basename(path)}|{facts.st_size}|{int(facts.st_mtime)}"
 
 
+def refuse_lists(path):
+    """ffmpeg goes by what is in a file, and some files are only a list of others, which it would then open: a video from a stranger
+    could pull pictures out of other folders. Such lists are text, and every real video has a zero near its start."""
+    try:
+        with open(path, "rb") as file:
+            start = file.read(1 << 20)
+    except OSError:
+        return  # whoever reads it next says what is wrong
+    words = start.split(b"\0", 1)[0].lower()
+    if start and (len(words) >= min(len(start), 4096) or words.lstrip(b"\xef\xbb\xbf \t\r\n").startswith((b"ffconcat", b"#extm3u", b"<")) or b"<mpd" in words or b"c=in " in words):
+        raise UserError(f"Could not read {os.path.basename(str(path))}. It is a text or a list of other files, not a video. Open the video itself.")
+
+
 def is_image(path):
     return os.path.splitext(str(path))[1].lower() in IMAGE_EXTENSIONS
 
@@ -210,6 +223,7 @@ def probe(path):
     name = os.path.basename(str(path))
     if not os.path.isfile(path):
         raise UserError(f"{name} is not there any more.")
+    refuse_lists(path)
     seen = _describe(path)
     line = seen["video"]
     codec = re.match(r"\w+", line)
@@ -447,9 +461,9 @@ def save_image(image, path, comment=None):
 
 # ---- frames in and out ----
 
-def _read(clip, before=(), count=None, clock="", last=None, shape=None):
+def _read(clip, before=(), count=None, clock="", last=None, shape=None, check=None):
     """Its pictures as ffmpeg gives them, whole ones and with exact colours. last: another last step than the one to BGR, whose
-    pictures have this shape."""
+    pictures have this shape. check: asked while it runs, also during the long wait for a picture far back; when it raises, this ends."""
     shape = shape or (clip.height, clip.width, 3)
     size = int(np.prod(shape))
     chain = [WHOLE_PICTURES] if clip.interlaced else []
@@ -459,27 +473,42 @@ def _read(clip, before=(), count=None, clock="", last=None, shape=None):
     reader = start([*before, "-nostdin", "-i", clip.path, "-map", "0:v:0", "-fps_mode", "passthrough",
                     *(["-frames:v", str(count)] if count else []), "-vf", ",".join(chain), "-f", "rawvideo", "-"],
                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=size)
+    over, why = threading.Event(), []
+
+    def watch():
+        try:
+            check()
+            while not over.wait(0.25):
+                check()
+        except BaseException as error:
+            why.append(error)
+            reader.kill()
+    if check:
+        threading.Thread(target=watch, daemon=True).start()
     try:
         while True:
             data = reader.stdout.read(size)
+            if why:
+                raise why[0]
             if len(data) < size:
                 break
             yield np.frombuffer(data, np.uint8).reshape(shape)
     finally:
+        over.set()
         reader.stdout.close()
         reader.kill()
         reader.wait()
         ended(reader)
 
 
-def picture_at(clip, frame, last=None, shape=None):
+def picture_at(clip, frame, last=None, shape=None, check=None):
     """One picture of a video, by its number, without reading all that comes before: the last one shown before the middle of
     that frame's time."""
     end = clip.start + (frame + 0.502) / clip.fps  # a bit more than the middle: ffmpeg rounds it, and an AVI knows whole frames only
     for back in (max(2 / clip.fps, 0.25), 3.0, 10.0, end):  # a picture can stand still for long, and TS files are entered late
         begin = max(end - back, 0.0)
         picture = None
-        for picture in _read(clip, ["-copyts", *(["-ss", f"{begin:.6f}"] if begin else [])], clock=f"trim=end={end + clip.zero:.6f}", last=last, shape=shape):
+        for picture in _read(clip, ["-copyts", *(["-ss", f"{begin:.6f}"] if begin else [])], clock=f"trim=end={end + clip.zero:.6f}", last=last, shape=shape, check=check):
             pass
         if picture is not None or not begin or frame >= clip.frames:
             return picture
@@ -511,7 +540,7 @@ def finds_frames(clip):
     return clip.steady and os.path.splitext(clip.path)[1].lower() not in COUNTED
 
 
-def _some(clip, start, count, last, shape):
+def _some(clip, start, count, last, shape, check=None):
     """`count` pictures from frame `start` on, in another form. The last one stays when the file has fewer."""
     before, clock = [], [] if clip.steady else [f"setpts=PTS-STARTPTS,fps={rate(clip.fps)}"]
     if start and finds_frames(clip):
@@ -519,7 +548,7 @@ def _some(clip, start, count, last, shape):
     elif start:  # such a file is entered late, or its frames are not where they should be: count them
         clock.append(f"trim=start_frame={start},setpts=PTS-STARTPTS")
     seen, picture = 0, None
-    pictures = _read(clip, before, count, ",".join(clock), last, shape)
+    pictures = _read(clip, before, count, ",".join(clock), last, shape, check)
     try:
         for picture in pictures:
             seen += 1
@@ -535,22 +564,22 @@ def _some(clip, start, count, last, shape):
 MATRICES = {1: "bt709", 4: "fcc", 7: "smpte240m", 9: "bt2020", 10: "bt2020"}  # the others are BT.601
 
 
-def small_frames(clip, width, height, start, count, tags=None):
+def small_frames(clip, width, height, start, count, tags=None, check=None):
     """Some pictures as RGB at another size, softened properly when they get smaller. tags: what the file's numbers mean, when
     the file itself does not say it."""
-    return _some(clip, start, count, _small(width, height, tags or clip.tags), (height, width, 3))
+    return _some(clip, start, count, _small(width, height, tags or clip.tags), (height, width, 3), check)
 
 
 def _small(width, height, tags):
     return f"scale={width}:{height}:in_color_matrix={MATRICES.get(tags[0], 'bt601')}:out_range=pc:flags=area+accurate_rnd+full_chroma_int+full_chroma_inp,format=rgb24"
 
 
-def few_frames(clip, start, count):
+def few_frames(clip, start, count, check=None):
     """A handful of pictures as RGB, at once. Where frames have to be counted, each is looked up by its time instead."""
     if finds_frames(clip) or start < 100:
-        return list(small_frames(clip, clip.width, clip.height, start, count))
+        return list(small_frames(clip, clip.width, clip.height, start, count, check=check))
     with ThreadPoolExecutor(4) as pool:
-        found = list(pool.map(lambda frame: picture_at(clip, frame, _small(clip.width, clip.height, clip.tags), (clip.height, clip.width, 3)), range(start, start + count)))
+        found = list(pool.map(lambda frame: picture_at(clip, frame, _small(clip.width, clip.height, clip.tags), (clip.height, clip.width, 3), check), range(start, start + count)))
     there = [picture for picture in found if picture is not None]
     if not there:
         raise UserError(f"Could not read {os.path.basename(clip.path)}. It may be damaged, or shorter than it says.")

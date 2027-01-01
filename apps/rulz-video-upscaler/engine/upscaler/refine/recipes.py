@@ -128,7 +128,9 @@ def spots(width, height, frames, box, start=0, total=None):
     start, total: where the shot lies in the whole video."""
     total = frames if total is None else total
     points = []
-    for frame in sorted(set(range(0, frames, max(frames // 12, 1))) | {frames - 1}):
+    keys = sorted(key for key in box["keys"] if 0 <= key < frames) if box["moves"] else []
+    keys = keys[::len(keys) // 200 + 1]  # a box that goes with a face can have a place on nearly every frame
+    for frame in sorted({*range(0, frames, max(frames // 12, 1)), *keys, frames - 1}):
         x0, y0, w, h = area_box(width, height, *thing_centre(box, frame), box["size"])
         points.append([round((start + frame) / max(total - 1, 1), 4), round((x0 + w / 2) / width, 4), round((y0 + h / 2) / height, 4)])
     return {"name": box["name"], "width": round(area_box(width, height, *thing_centre(box, 0), box["size"])[2] / width, 4), "points": points}

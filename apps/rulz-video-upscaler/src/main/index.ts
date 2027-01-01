@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path'
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, net, Notification, powerSaveBlocker, protocol, screen, session, shell } from 'electron'
 import type { Settings } from '@shared/types'
 import { App, type System } from './app'
+import { projectArgument, startArguments } from './argument'
 import { backgroundLockData, isBackgroundMode, sentInBackground } from './backgroundMode'
 import { writeAtomic } from './files'
 import { FOLDER_NAME } from './folders'
@@ -37,6 +38,12 @@ let sessionEnding = false
 let leaving = false
 /** The person started the app again meanwhile. */
 let startAgain = false
+/** How many arguments start the app itself: in development its folder is one. */
+const OWN = app.isPackaged ? 1 : 2
+/** A project that was double-clicked and is not opened yet. */
+let given = projectArgument(process.argv, OWN)
+/** The first look at the PC is over, so that files can be opened. */
+let begun = false
 
 const runner = new Runner()
 const awake = keepAwake(
@@ -175,6 +182,17 @@ const system: System = {
     const r = await dialog.showOpenDialog(win, { title, defaultPath: start && existsSync(start) ? start : undefined, properties: ['openDirectory', 'createDirectory'] })
     return r.canceled ? null : (r.filePaths[0] ?? null)
   },
+  async saveFile(title, start, filters) {
+    if (!win) return null
+    const r = await dialog.showSaveDialog(win, { title, filters, defaultPath: start })
+    return r.canceled ? null : r.filePath || null
+  },
+  async confirm({ message, detail, yes, no, careful }) {
+    if (!win) return false
+    if (!isBackgroundMode()) bringForward() // the question may belong to a double click in Explorer
+    const { response } = await dialog.showMessageBox(win, { type: 'question', title: NAME, message, detail, buttons: [yes, no], defaultId: careful ? 1 : 0, cancelId: 1, noLink: true })
+    return response === 0
+  },
   openPath: (path) => shell.openPath(path),
   showInFolder: (path) => shell.showItemInFolder(path),
   trashItem: (path) => shell.trashItem(path),
@@ -193,6 +211,13 @@ function videosFolder(): string {
 function applyTheme({ theme }: Settings): void {
   nativeTheme.themeSource = theme
   if (win && !win.isDestroyed()) win.setBackgroundColor(BACKGROUND[themeNow()])
+}
+
+function openGiven(): void {
+  if (!given || !begun || leaving) return
+  const path = given
+  given = null
+  void upscaler?.openGiven(path)
 }
 
 async function main(): Promise<void> {
@@ -235,12 +260,18 @@ async function main(): Promise<void> {
   protocol.handle(MEDIA_SCHEME, (request) => me.media.answer(request))
   registerIpc(ipcMain, me.calls, (event) => !!win && !win.isDestroyed() && isTrustedSender(event as SenderEventLike, win.webContents.mainFrame, trustedPage()))
   openWindow(me)
-  void me.begin().catch((e) => console.error(`${NAME}: the first look at the engine failed:`, e))
+  await me.begin().catch((e) => console.error(`${NAME}: the first look at the engine failed:`, e))
+  begun = true
+  openGiven()
 }
 
-app.on('second-instance', (_e, _argv, _cwd, data) => {
+app.on('second-instance', (_e, argv, _cwd, data) => {
+  given = projectArgument(argv, OWN) ?? given
   if (leaving) startAgain = true
-  else if (!sentInBackground(data)) bringForward()
+  else {
+    if (!sentInBackground(data)) bringForward()
+    openGiven()
+  }
 })
 app.on('window-all-closed', () => app.quit())
 
@@ -258,7 +289,7 @@ app.on('before-quit', (e) => {
 app.on('will-quit', () => {
   runner.killAllSync()
   upscaler?.host.killSync()
-  if (startAgain) app.relaunch()
+  if (startAgain) app.relaunch({ args: startArguments(process.argv, OWN, given) })
 })
 
 if (primary) {

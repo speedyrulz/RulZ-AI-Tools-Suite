@@ -4,7 +4,7 @@ import { promises as fs } from 'node:fs'
 import { join, posix, win32 } from 'node:path'
 import type { Check, EngineState, MissingModel, Mode } from '@shared/types'
 import { fileProblem, sentence, UserError } from '../errors'
-import { freeBytes, isFile, isFolder, isRecord } from '../files'
+import { freeBytes, isFile, isFolder, isRecord, removeAll } from '../files'
 import type { SettingsStore } from '../settings'
 import type { AppStore } from '../store'
 import { MODELS_TEXT, preflight, PROGRAM_BYTES, type Facts } from '../wangp/checks'
@@ -430,6 +430,18 @@ export class EngineControl {
     await this.ask('clear', {}, 10 * 60_000)
     // A file that is being shown can stay.
     await this.measureParts()
+  }
+
+  /** Empties the folder for what a render needs only while it runs, such as the photos it works with: one that was ended hard
+   *  leaves them there. The engine does the same when it starts. Never while a render runs. */
+  async clearLeftovers(): Promise<void> {
+    const empty = async (name: string): Promise<void> => {
+      const folder = join(this.d.settings.get().engineDir, 'work', name)
+      for (const one of await fs.readdir(folder).catch(() => [] as string[])) await removeAll(join(folder, one))
+    }
+    // The copy of a shot in which a face is followed. It holds no photo, so one that is still in use is no problem.
+    const following = this.d.host.running && this.d.store.get().source?.following
+    await Promise.all([empty('wangp'), following ? null : empty('follow').catch(() => undefined)])
   }
 
   // ---------- The end ----------

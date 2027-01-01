@@ -90,7 +90,8 @@ export interface TestApp {
   seen: AppState[]
   /** Every use of Electron, in order: [what, argument]. */
   used: [string, unknown][]
-  answers: { file: string | null; folder: string | null; openPath: string; binWorks: boolean }
+  /** save: gets the suggested path. confirm: the answers to questions, in order; none is no. */
+  answers: { save: ((start: string) => string | null) | null; confirm: boolean[]; file: string | null; folder: string | null; openPath: string; binWorks: boolean }
   how: Record<string, unknown>
   ended: Job[]
   state: () => AppState
@@ -116,13 +117,15 @@ export async function startApp(o: TestAppOptions = {}): Promise<TestApp> {
   if (!o.root) put(join(root, 'data', 'settings.json'), JSON.stringify({ licences: { ltx: '2026-11-11', wangp: '2.0' }, ...o.settings }))
 
   const used: TestApp['used'] = []
-  const answers: TestApp['answers'] = { file: null, folder: null, openPath: '', binWorks: true }
+  const answers: TestApp['answers'] = { save: null, confirm: [], file: null, folder: null, openPath: '', binWorks: true }
   const how = { ...o.how }
   const sent: AppState[] = []
   const ended: Job[] = []
   const system: System = {
     pickFile: async (title) => (used.push(['pickFile', title]), answers.file),
     pickFolder: async (title) => (used.push(['pickFolder', title]), answers.folder),
+    saveFile: async (_title, start) => (used.push(['saveFile', start]), answers.save?.(start) ?? null),
+    confirm: async ({ message }) => (used.push(['confirm', message]), answers.confirm.shift() ?? false),
     openPath: async (path) => (used.push(['openPath', path]), answers.openPath),
     showInFolder: (path) => void used.push(['showInFolder', path]),
     trashItem: async (path) => {

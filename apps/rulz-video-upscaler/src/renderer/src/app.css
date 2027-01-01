@@ -15,6 +15,8 @@ ul { padding: 0; list-style: none; }
 .vu-cut { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .vu-wide { width: 100%; }
 .vu-start { align-self: flex-start; }
+.vu-followface { display: flex; flex-direction: column; gap: var(--space-2); }
+.vu-followface .vu-row { align-items: center; }
 .vu-row { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .vu-hint { font: var(--text-ui); color: var(--muted); }
 .vu-p { font: var(--text-body); color: var(--body); }
@@ -127,6 +129,7 @@ ul { padding: 0; list-style: none; }
 /* the marks line up with the middle of the handle, which stops half its width before each end */
 .vu-scrub__marks { position: absolute; inset: 0 9px; pointer-events: none; }
 .vu-scrub__cut { position: absolute; top: 2px; bottom: 2px; width: 3px; margin-left: -1.5px; border-radius: 1px; background: var(--text); box-shadow: 0 0 0 2px var(--bg); }
+.vu-scrub__path { position: absolute; top: -2px; height: 3px; border-radius: 2px; background: var(--muted); }
 .vu-scrub__marks .vu-key { position: absolute; top: -5px; margin-left: -4.5px; color: var(--muted); }
 .vu-scrub__marks .vu-key.is-here { color: var(--accent); }
 .vu-transport__row { display: flex; align-items: center; gap: var(--space-1); }
@@ -318,16 +321,28 @@ ul { padding: 0; list-style: none; }
 .vu-set { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); }
 .vu-set + .vu-set { padding-top: var(--space-4); border-top: 1px solid var(--border); }
 .vu-set .vu-folder { width: 100%; }
+.vu-knowns { display: flex; flex-direction: column; gap: var(--space-2); width: 100%; max-height: 300px; overflow: auto; scrollbar-width: thin; }
+.vu-known { display: flex; align-items: center; gap: var(--space-3); min-width: 0; }
+.vu-known img, .vu-known__none { flex: none; width: 48px; height: 48px; border-radius: var(--radius-sm); object-fit: cover; }
+.vu-known__none { border: 1px dashed var(--border-strong); }
+.vu-known__text { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; max-height: 96px; overflow: auto; overflow-wrap: anywhere; font: var(--text-body); color: var(--body); scrollbar-width: thin; }
+.vu-known__text b { color: var(--text); }
 .vu-log { margin: 0; padding: var(--space-3); border-radius: var(--radius-lg); background: var(--code-bg); color: var(--body); font: var(--text-code); white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto; height: min(56vh, 560px); }
 .vu-toasts { position: fixed; right: var(--space-6); bottom: var(--space-6); z-index: 120; display: flex; flex-direction: column; align-items: flex-end; gap: var(--space-2); }
 /* Over the picture where there is one, as everything around it has buttons. */
 body:has(.vu-work) .vu-toasts { left: var(--rail-width-collapsed); right: var(--panel-width); top: 88px; bottom: auto; align-items: center; pointer-events: none; }
 body:has(.vu-compare) .vu-toasts { left: var(--rail-width-collapsed); right: 0; top: 144px; bottom: auto; align-items: center; pointer-events: none; }
 .vu-toasts > * { pointer-events: auto; }
+/* Beside a dialog, so that none of its buttons is covered. */
+body:has(.vu-dialog:not(.vu-dialog--wide)) .vu-toasts { left: var(--space-3); right: auto; top: auto; bottom: var(--space-3); width: min(210px, calc(50vw - 312px)); align-items: stretch; pointer-events: none; }
+body:has(.vu-dialog:not(.vu-dialog--wide)) .vu-toasts .rz-toast { min-width: 0; max-width: none; }
 
 @media (max-width: 1180px) {
   :root { --panel-width: 360px; }
   .vu-time--frame { display: none; }
+  /* The places of a box go by frames, so these are more use than the time. */
+  .vu-transport.is-counting .vu-time { display: none; }
+  .vu-transport.is-counting .vu-time--frame { display: inline; }
   .vu-page { padding-inline: var(--space-6); }
 }
 @media (min-width: 1700px) {
@@ -354,7 +369,7 @@ body:has(.vu-compare) .vu-toasts { left: var(--rail-width-collapsed); right: 0; 
   .rz-switch[aria-checked="true"]::after { background: HighlightText; }
   .vu-range::-webkit-slider-runnable-track { forced-color-adjust: none; box-sizing: border-box; border: 1px solid ButtonText; background: linear-gradient(to right, Highlight var(--fill), Canvas var(--fill)); }
   .vu-range::-webkit-slider-thumb { forced-color-adjust: none; border-color: Canvas; background: ButtonText; }
-  .vu-scrub__cut, .vu-key, .vu-wipe::before { forced-color-adjust: none; background: ButtonText; }
+  .vu-scrub__cut, .vu-scrub__path, .vu-key, .vu-wipe::before { forced-color-adjust: none; background: ButtonText; }
   .vu-scrub__marks .vu-key.is-here { background: Highlight; }
   .vu-wipe__knob { border: 2px solid ButtonText; }
   .vu-box.is-chosen { forced-color-adjust: none; border-color: Highlight; }

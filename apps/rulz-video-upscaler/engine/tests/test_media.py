@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -6,7 +7,7 @@ import pytest
 
 from pictures import frames, number_of, scene
 from upscaler import media
-from upscaler.errors import UserError
+from upscaler.errors import Stopped, UserError
 
 
 def test_a_video_is_described(video):
@@ -134,3 +135,36 @@ def test_a_failed_write_leaves_nothing(tmp_path):
             writer.write(np.zeros((64, 64, 3), np.uint8))
             raise ZeroDivisionError
     assert os.listdir(tmp_path) == []
+
+
+def test_a_list_of_other_files_is_not_a_video(video, tmp_path, work):
+    other = Path(video((12,), name="other.mp4"))
+    lists = {"concat.mp4": f"ffconcat version 1.0\nfile {other.name}\n", "hls.ts": "#EXTM3U\n#EXT-X-TARGETDURATION:9\n#EXTINF:9,\nother.mp4\n", "bom.mkv": "\ufeff \n#EXTM3U\nother.mp4\n",
+             "dash.mp4": '<?xml version="1.0"?><MPD><BaseURL>other.mp4</BaseURL></MPD>', "sdp.mov": "v=0\nc=IN IP4 127.0.0.1\nm=video 5004 RTP/AVP 96\n",
+             "zero.mp4": "ffconcat version 1.0\n#\0\nfile other.mp4\n", "late.mp4": "x" * 50 + "<MPD>\0" + "y" * 9000, "long.mp4": "ffconcat version 1.0\n" + "# nothing\n" * 2000 + "file other.mp4\n"}
+    for name, text in lists.items():
+        (other.parent / name).write_bytes(text.encode())
+        for look in (media.probe, work.readable, work.describe, work.cuts):
+            with pytest.raises(UserError, match="a list of other files"):
+                look(str(other.parent / name))
+    assert media.probe(str(other)).frames == 12
+
+
+@pytest.mark.parametrize("suffix", [".mp4", ".mov", ".mkv", ".webm", ".avi", ".wmv", ".mpg", ".ts", ".m2ts", ".gif"])
+def test_every_real_kind_still_opens(video, tmp_path, work, suffix):
+    source = video((12,), name="source.mp4", sound=False)
+    target = str(tmp_path / f"real{suffix}")
+    worked, said = media.run(["-i", source, *(["-c:v", "libvpx-vp9", "-cpu-used", "8"] if suffix == ".webm" else []), *(["-r", "25"] if suffix == ".mpg" else []), target])
+    assert worked, said
+    assert work.describe(target)["width"] == 320
+
+
+def test_reading_far_into_a_file_ends_when_nobody_waits(video, tmp_path):
+    source, target = video((3000,), sound=False), str(tmp_path / "long.avi")
+    assert media.run(["-i", source, "-c:v", "mpeg4", target])[0]
+
+    def check():
+        raise Stopped()
+    with pytest.raises(Stopped):  # all frames before it are counted
+        next(media.small_frames(media.probe(target), 320, 180, 2990, 5, check=check))
+    assert not media._running and len(list(media.small_frames(media.probe(target), 320, 180, 2990, 5, check=lambda: None))) == 5

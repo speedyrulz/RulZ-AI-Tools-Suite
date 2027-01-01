@@ -1,7 +1,7 @@
 // Reading and writing the app's own small files. A virus scanner or the search index often holds a file for a moment on
 // Windows, so renames and deletes are tried again.
 import { randomBytes } from 'node:crypto'
-import { copyFileSync, promises as fs, readFileSync } from 'node:fs'
+import { copyFileSync, promises as fs, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { codeOf } from './errors'
 
@@ -34,6 +34,9 @@ export const isFolder = (path: string): Promise<boolean> =>
     (s) => s.isDirectory(),
     () => false
   )
+
+/** Whether writeAtomic left this behind when the PC went down while it wrote `file`. */
+export const isHalfOf = (name: string, file: string): boolean => name.startsWith(`.${file}.`) && /^[0-9a-f]+\.new$/.test(name.slice(file.length + 2))
 
 /** Whole or not at all: written beside the file first. */
 export async function writeAtomic(file: string, data: string | Uint8Array): Promise<void> {
@@ -75,6 +78,29 @@ export class JsonFile {
     }
   }
 
+  /** Everything of this kind that the kept .bak still names, in this session and in later ones. null: it is there and cannot be read.
+   *  UTF-16, as an editor may have saved it, is the same text with a zero in every letter. */
+  inBackup(pattern: RegExp): string[] | null {
+    try {
+      return readFileSync(`${this.path}.bak`, 'latin1').replaceAll('\0', '').match(pattern) ?? []
+    } catch (e) {
+      return codeOf(e) === 'ENOENT' ? [] : null
+    }
+  }
+
+  private isHalf(name: string): boolean {
+    return isHalfOf(name, basename(this.path))
+  }
+
+  /** Deletes what a crash left half written. Only for the start, when nothing is being written. */
+  dropHalves(): void {
+    try {
+      for (const name of readdirSync(dirname(this.path))) if (this.isHalf(name)) rmSync(join(dirname(this.path), name), { force: true })
+    } catch {
+      /* the next start tries again */
+    }
+  }
+
   keepDamaged(): void {
     this.damaged = true
     try {
@@ -101,6 +127,23 @@ export class JsonFile {
     return mine
   }
 
+  /** Writes it and deletes what damage or a crash left of older ones beside it, for what has to be gone for good. */
+  wipe(value: unknown): Promise<void> {
+    const [folder, name] = [dirname(this.path), basename(this.path)]
+    const mine = this.write(value).then(async () => {
+      const old = (await fs.readdir(folder)).filter((f) => f === `${name}.bak` || this.isHalf(f))
+      for (const f of old) await removeAll(join(folder, f))
+      this.damaged = false
+    })
+    this.last = mine.catch(() => undefined) // the next write waits: its own half file must not be taken for an old one
+    return mine
+  }
+
+  /** What is in memory is all there is: nothing was damaged, and the last write worked. */
+  get sure(): boolean {
+    return !this.damaged && this.newest === null
+  }
+
   /** Everything asked for so far is on the disk, or could not be written. */
   idle(): Promise<void> {
     return this.last
@@ -109,10 +152,11 @@ export class JsonFile {
 
 export const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
 
-/** A full path: on Windows with its drive or server, elsewhere from the root. */
+/** A full path: on Windows with its drive or server, elsewhere from the root. A server can have dots in its name or be a number, but
+ *  \\.\ and \\?\ lead to devices. */
 export function isFullPath(path: unknown, platform: string = process.platform): path is string {
   if (typeof path !== 'string' || path.length > 32_000 || path.includes('\0')) return false
-  return platform === 'win32' ? /^([A-Za-z]:[\\/]|\\\\[^\\/?.]+[\\/][^\\/])/.test(path) : path.startsWith('/')
+  return platform === 'win32' ? /^([A-Za-z]:[\\/]|\\\\(?!\.+[\\/])[^\\/?]+[\\/][^\\/])/.test(path) : path.startsWith('/')
 }
 
 /** True for the folder itself and for everything in it. */

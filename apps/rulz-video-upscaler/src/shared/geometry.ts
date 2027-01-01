@@ -6,6 +6,9 @@ export const MIN_SHOT = 17
 /** The most frames an HDR render takes (engine/upscaler/job.py). */
 export const HDR_LONGEST = 2993
 export const MAX_BOXES = 1000
+/** The most places of one box, and of all boxes of a project. */
+export const MAX_KEYS = 5000
+export const MAX_ALL_KEYS = 200_000
 export const SIZES: Record<SizeId, { label: string; width: number; height: number }> = {
   fullhd: { label: 'Full HD', width: 1920, height: 1088 },
   '2k': { label: '2K', width: 2048, height: 1152 }
@@ -111,6 +114,17 @@ export function frameIn(from: Times, to: Times, frame: number): number {
   return clip(there, 0, Math.max(to.frames - 1, 0))
 }
 
+/** The index of the last number that is not above this one, in a sorted list; else 0. */
+function lastUpTo(sorted: readonly number[], value: number): number {
+  let [low, high] = [0, sorted.length - 1]
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2)
+    if ((sorted[middle] as number) <= value) low = middle
+    else high = middle - 1
+  }
+  return low
+}
+
 /** The same cuts, boxes and photos by another clock: every one stays at the picture it was made on, and in its shot. */
 export function retime<T extends Pick<Project, 'cuts' | 'skipped' | 'boxes'> & Partial<Pick<Project, 'taomate'>>>(project: T, from: Times, to: Times): T {
   if (sameClock(from, to)) return project
@@ -120,14 +134,15 @@ export function retime<T extends Pick<Project, 'cuts' | 'skipped' | 'boxes'> & P
   const old = project.cuts ?? [0]
   const moved = old.map(cutIn)
   const keyIn = (frame: number): number => {
-    const shot = Math.max(0, old.findLastIndex((cut) => cut <= frame))
+    const shot = lastUpTo(old, frame)
     return Math.max(0, Math.min(Math.max(frameIn(from, to, frame), moved[shot] ?? 0), (moved[shot + 1] ?? to.frames) - 1, to.frames - 1))
   }
   const cuts = project.cuts && cleanCuts(moved, to.frames)
+  const starts = new Set(cuts)
   return {
     ...project,
     cuts,
-    skipped: project.skipped.map(cutIn).filter((s) => !!cuts?.includes(s)),
+    skipped: project.skipped.map(cutIn).filter((s) => starts.has(s)),
     boxes: project.boxes.map((b) => ({ ...b, keys: Object.fromEntries(keyFrames(b).map((f) => [String(keyIn(f)), b.keys[String(f)] as [number, number]])) })),
     ...(project.taomate && { taomate: { ...project.taomate, photos: project.taomate.photos.map((p) => ({ ...p, shot: p.shot === null ? null : cutIn(p.shot) })) } })
   }

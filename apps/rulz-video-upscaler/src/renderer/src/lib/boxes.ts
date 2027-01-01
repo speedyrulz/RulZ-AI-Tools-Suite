@@ -1,7 +1,7 @@
 // Making and changing boxes. Every function gives a new project and leaves the old one alone, so undo can keep it.
 import { centreAt, keyFrames, shotOfBox, type Shot } from '@shared/geometry'
-import type { Box, Project, SourceInfo } from '@shared/types'
-import { clampCentre } from './stage'
+import type { Box, Followed, Project, SourceInfo } from '@shared/types'
+import { clampCentre, shownMiddle } from './stage'
 
 export const NEW_SIZE = 0.2
 
@@ -37,12 +37,49 @@ export const patchBox = (project: Project, id: string, patch: Partial<Pick<Box, 
 
 export const removeBox = (project: Project, id: string): Project => ({ ...project, boxes: project.boxes.filter((b) => b.id !== id) })
 
+/** More places than this nobody set by hand: they are not listed one by one, and a drag takes those around it along. */
+export const MANY_KEYS = 20
+
 /** Puts the middle of the box somewhere. One that follows its subject gets a key on this frame, any other has one place. */
-export function placeBox(project: Project, info: SourceInfo, id: string, frame: number, centre: [number, number]): Project {
+export function placeBox(project: Project, info: SourceInfo, id: string, frame: number, centre: [number, number], shot: Shot = { start: 0, end: Infinity }): Project {
   return change(project, id, (b) => {
     const at = clampCentre(info, centre, b.size)
-    return { ...b, keys: b.moves ? { ...b.keys, [String(frame)]: at } : { [String(keyFrames(b)[0] ?? frame)]: at } }
+    if (!b.moves) return { ...b, keys: { [String(keyFrames(b)[0] ?? frame)]: at } }
+    return { ...b, keys: { ...b.keys, ...(keysIn(b, shot).length > MANY_KEYS && pulled(b, info, frame, at, shot)), [String(frame)]: at } }
   })
+}
+
+/** The places within half a second of this frame, which go along with it, the closer the more. Otherwise a box with a place on nearly
+ *  every frame would jump there and back. */
+function pulled(b: Box, info: SourceInfo, frame: number, to: [number, number], shot: Shot): Box['keys'] {
+  const [x, y] = centreAt(b, frame, shot)
+  const reach = Math.max(Math.round(info.fps / 2), 1)
+  const moved: Box['keys'] = {}
+  for (const f of keysIn(b, shot)) {
+    const share = 1 - Math.abs(f - frame) / reach
+    const [a, c] = b.keys[String(f)] as [number, number]
+    if (share > 0) moved[String(f)] = shownMiddle(info, [a + (to[0] - x) * share, c + (to[1] - y) * share], b.size).map((n) => Math.round(n * 100) / 100) as [number, number]
+  }
+  return moved
+}
+
+/** The places the engine found for a box that goes with a face. Those outside of them stay, so a face that was lost can be followed
+ *  again from the other side. A box that stood still had only one place for the whole shot, and that one goes. */
+export function followed(project: Project, info: SourceInfo, id: string, { keys, size, from, to }: Followed): Project {
+  return change(project, id, (b) => {
+    const kept = b.moves ? Object.entries(b.keys).filter(([f]) => Number(f) < from || Number(f) > to) : []
+    return { ...b, moves: true, size, keys: Object.fromEntries([...kept, ...Object.entries(keys).map(([f, at]) => [f, clampCentre(info, at, size)] as const)]) }
+  })
+}
+
+/** What the person has to know about a face that was followed. */
+export function followText({ from, to, ends: [before, after], size, tooLarge }: Followed, oldSize: number): string {
+  const grown = tooLarge ? 'The box is as large as it can be, and the face is still larger.' : size > oldSize + 0.005 ? 'The box was made larger so that the whole face fits.' : ''
+  if (!before && !after) return `The face is followed through the whole shot.${grown ? ` ${grown}` : ''}`
+  const where = before && after ? `from frame ${from + 1} to ${to + 1}` : after ? `up to frame ${to + 1}` : `from frame ${from + 1} on`
+  const ends = [before, after]
+  const why = !ends.includes('near') ? 'it is out of sight' : ends.includes('gone') ? 'it is out of sight or somebody else comes too close' : 'somebody else comes too close'
+  return `The face is followed ${where}. ${before && after ? 'Outside of that' : after ? 'After that' : 'Before that'} ${why}. Where you see it well again, put the box on it and press Follow the face once more.${grown ? ` ${grown}` : ''}`
 }
 
 /** "Follows it" on or off. Off keeps the place it has on the frame that is shown, for the whole shot. */

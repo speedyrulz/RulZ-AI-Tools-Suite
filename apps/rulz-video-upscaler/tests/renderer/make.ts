@@ -1,5 +1,5 @@
 // Things the tests start from: a video, a project, the app's state and an Api that writes down what it was asked.
-import { NO_SKIN, NO_TAOMATE, type Answer, type Api, type AppState, type Box, type EngineState, type Job, type OpenSource, type Project, type Result, type SourceInfo } from '@shared/types'
+import { NO_SKIN, NO_TAOMATE, type Answer, type Api, type AppState, type Box, type EngineState, type Job, type Known, type OpenSource, type Project, type Result, type SourceInfo } from '@shared/types'
 
 export const info = (more: Partial<SourceInfo> = {}): SourceInfo => ({
   path: 'C:\\Videos\\clip.mp4', name: 'clip.mp4', kind: 'video', width: 1280, height: 720, frames: 144, fps: 24, start: 0, seconds: 6, counted: true, audio: true, hdr: false, playable: true, bytes: 2e6, stamp: 'clip-1', ...more
@@ -11,12 +11,14 @@ export const project = (more: Partial<Project> = {}): Project => ({ stamp: 'clip
 
 export const box = (more: Partial<Box> = {}): Box => ({ id: 'b1', name: 'Boat', text: '', photo: null, size: 0.25, trust: 1, moves: false, keys: { '0': [640, 360] }, ...more })
 
+export const known = (more: Partial<Known> = {}): Known => ({ id: 'k1', kind: 'person', name: 'Ana', text: 'a woman in red', photo: { id: 'p1', name: 'ana.png', url: 'photo://p1' }, added: 1, ...more })
+
 export const engine = (more: Partial<EngineState> = {}): EngineState => ({
   status: 'ready', source: 'app', folder: 'C:\\Engine\\wangp', version: '25.0', tested: true, problem: null, checks: [], gpus: [], install: null, outcome: null, models: 'ready', modelsMissing: [], hdrMissing: [], taomateMissing: [], taomateFits: true, running: false,
   busy: null, held: false, partsBytes: null, updateReady: false, ...more
 })
 
-export const source = (more: Partial<OpenSource> = {}): OpenSource => ({ info: info(), url: 'upscaler://clip', preview: 'none', looking: false, project: project(), revision: 1, ...more })
+export const source = (more: Partial<OpenSource> = {}): OpenSource => ({ info: info(), url: 'upscaler://clip', preview: 'none', looking: false, following: null, project: project(), revision: 1, opened: null, ...more })
 
 export const job = (more: Partial<Job> = {}): Job => ({
   id: 'j1', state: 'running', stage: 'Rendering', detail: '', progress: 0.5, elapsed: 60, left: null, part: null, shot: null, download: null, kept: 0, error: null, sourceName: 'clip.mp4', sourceStamp: 'clip-1',
@@ -29,7 +31,7 @@ export const result = (more: Partial<Result> = {}): Result => ({
 })
 
 export const app = (more: Partial<AppState> = {}): AppState => ({
-  seq: 1, version: '0.1.0', opening: null, source: source(), job: null, results: [], engine: engine(),
+  seq: 1, version: '0.1.0', opening: null, source: source(), job: null, results: [], known: [], notice: null, engine: engine(),
   settings: { theme: 'dark', outputDir: 'C:\\Videos', engineDir: 'C:\\Engine', engineSource: 'app', ownWangp: null, extraModels: null, gpu: null, keepLoaded: 5, licences: { ltx: '2026-11-11', wangp: '2.0' }, h3Licence: null }, ...more
 })
 

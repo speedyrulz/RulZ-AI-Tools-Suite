@@ -67,7 +67,8 @@ stores what the person set up.
   another shape keeps its shape and gets the same number of pixels. **Fast** starts from the clip and does the last 3 of
   the model's 8 steps, **Full** does all 8 from noise. Both work at full size all the way, in windows that overlap by half.
 - **Boxes**: a box around a face, a sign or an object. Its part is cut out, enlarged to one full window, refined with its own
-  words and photo, and laid back with a soft edge. A box can follow its subject: place it on a few frames, it glides between.
+  words and photo, and laid back with a soft edge. A box can follow its subject: place it on a few frames, it glides between,
+  or let it follow a face by itself (see "A box that follows a face").
 - **Refine objects**: only the boxes, the rest of the picture stays as it is.
 - **HDR**: turns a normal clip into HDR10 (experimental). Always the whole clip into one file, 17 to 2993 frames.
 - **Shots**: hard cuts are found, can be corrected, and each shot is rendered on its own and joined with the original sound.
@@ -95,6 +96,9 @@ stores what the person set up.
 - **Sound tracks**: AAC, MP3, AC-3 and ALAC are copied as they are, others become AAC. A track that cannot be read, like the
   second one of new iPhones, is left out, and the result says so. Sound with more channels than AAC takes becomes stereo.
 - **Kept parts**: a finished shot or box is kept. Starting again only renders what changed, also after a stop or a crash.
+- **Project files** (`.rulzupscale`): a copy of the setup with its photos, to keep or pass on, see [project-file.md](project-file.md). No path is
+  in it, only the name, size and date of the video. It is treated as coming from a stranger: nothing in it is trusted, and opening one starts nothing. It asks
+  before it takes the place of work, and the old setup stays one Undo away.
 
 ### What real renders showed
 
@@ -129,6 +133,27 @@ conversion. That keeps the numbers as they are over several rounds of saving, ex
 pure green, red, blue or magenta come out a little weaker. What the numbers mean (BT.709 for most videos) is written on the
 finished file. HDR sources are turned into normal colours first, and the result says so.
 
+### A box that follows a face
+
+**The app finds faces, it never recognizes them.** No description of a face is made or kept, and nobody is compared with anybody. The
+person says who is who.
+
+- "Follow the face" finds the face in the box on the frame that is shown and follows it through the shot in both directions
+  (`engine/upscaler/skin/box.py`), with the same two small networks as Real skin. The answer is ordinary places of the box, so the
+  render, Undo, copying and the compare view need nothing new, and the person can correct each one.
+- **It ends rather than guesses.** From picture to picture, two people who cross look like one. So each piece of 48 pictures is
+  followed back again from its last face: where the two ways differ, somebody else was followed, and only the part before counts. A
+  face that is hidden for more than 8 pictures ends it too, because nothing tells whether the one that comes out is the same. The app
+  says where and why, and the person puts the box on the face again. The second time fills in the rest and leaves the first part alone.
+- The box gets a place only where the straight line between two others would be more than 2% of the box off. Calm shots need two to five,
+  lively ones several per second. Above 20 they are not listed one by one, and a drag takes those within half a second along.
+- The box is at least 1.6 times as high as the face: its edge is soft, and with 1.3 only half of the new picture would be left at the chin.
+  It has one size for the whole shot, because the models need one. In an upright video a near face can be larger than any box; the app says so.
+- **Another skin for each face is not there yet.** Real skin keeps two skins in memory at most, and its faces have no boxes that a choice could
+  belong to. It has to be settled first how a face is named without recognizing it.
+- Tried with films made of two real faces: crossing, hidden, swapped behind something, quick, and down to 28 pixels high in 720p. Not tried:
+  faces turned fully away, more than two people close together.
+
 ### Real skin
 
 `engine/upscaler/skin/`: a way of working of its own (`mode: 'skin'`) and a last step after every other one but HDR. Everything runs on the
@@ -152,6 +177,28 @@ processor, because the graphics card holds the video model then, and it is quick
   another slider answers in about a second; the scans leave memory after three minutes.
 - **Compared with the original program** on a real close-up of 56 pictures: the points on the face lie half a pixel from it on average. OpenCV gives
   the same points as onnxruntime to 0.0002.
+
+### Remembered people and things
+
+A name, a few words and a photo that can be used again in another video (`src/main/people.ts`, kept in `people.json`, at most 200).
+
+- **The app finds faces, it never recognizes them.** No face vectors are made or kept. The person says who is who, from a list.
+- **Only when asked:** an entry is made with "Remember it for other videos", never by itself. For a person with a photo the app asks whether they
+  agreed, and main refuses without it. The answer is not kept: it is a reminder, not a proof.
+- **Using one is a copy** into the box or the TaoMate photos, as one undo step. Nothing that happens to the entry later changes a project or makes a
+  finished part old. TaoMate takes 300 letters for a photo, so longer words are cut there, and a name stands in for missing words.
+- **Which photos are kept:** those that a project or an entry uses (`App.usedPhotos`). When one of the two files was damaged or could not be
+  written, nobody knows, and no photo is deleted. At later starts the photos that the kept `.bak` names count as used for as long as it is
+  there, so it can still be repaired; others are tidied as always. The rest goes when the app closes and at the next start, not before: an undo step can still show it.
+- **Forget** takes only the entry away. With "Also take the photo out of my videos" the photo leaves every saved project, the open one and the undo
+  steps, and is deleted at once. Not while a render runs, because the engine reads the photo more than once. Every kept copy of the same
+  picture goes: the bytes without their notes are compared, because a photo from a project file has lost them and so has another checksum.
+  `people.json` is written first; when that fails, nothing is touched. A `people.json.bak` of an earlier damage stays as it is.
+- **Remove everything** empties both files with their older copies (`.bak`, half-written ones), deletes the folder `photos`, and takes the names of boxes
+  out of `results.json`, also out of the notes. Results, project files and finished parts stay, and the dialog says so.
+- **After a render that was ended hard**, copies of photos can be left in the work folder `wangp`. The engine empties it at every start, and the
+  app when it closes and when a photo is taken out of the videos, together with `follow` unless a face is being followed. Half-written files of a crash go at the next start.
+- Everything is in the app's data folder, not encrypted: whoever uses the same Windows account can open it, and the window says so.
 
 ### TaoMate
 

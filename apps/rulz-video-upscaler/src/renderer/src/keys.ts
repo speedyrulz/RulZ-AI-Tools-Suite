@@ -41,7 +41,7 @@ export interface KeyLike {
 }
 
 export type Command =
-  | { do: 'open' | 'start' | 'undo' | 'redo' | 'play' | 'deselect' | 'removeBox' | 'addBox' | 'placeBox' | 'cut' }
+  | { do: 'open' | 'start' | 'undo' | 'redo' | 'play' | 'deselect' | 'removeBox' | 'addBox' | 'placeBox' | 'cut' | 'save' }
   | { do: 'step'; frames: number }
   | { do: 'nudge'; dx: number; dy: number; far: boolean }
 
@@ -56,6 +56,7 @@ export function upscaleCommand(e: KeyLike, boxChosen: boolean, adding = false): 
     if (key === 'z') return { do: e.shiftKey ? 'redo' : 'undo' }
     if (key === 'y') return { do: 'redo' }
     if (key === 'o') return { do: 'open' }
+    if (key === 's' && !e.shiftKey) return { do: 'save' }
     return null
   }
   const direction = DIRECTIONS[key]

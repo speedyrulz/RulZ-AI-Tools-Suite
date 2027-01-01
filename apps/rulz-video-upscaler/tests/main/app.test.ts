@@ -213,6 +213,50 @@ describe('Real skin', () => {
   })
 })
 
+describe('a box that goes with a face', () => {
+  const asked = { box: 'b1', frame: 20, shot: [0, 120], centre: [640, 360], size: 0.2 }
+
+  it('gets the places the engine found, as far as they make sense', async () => {
+    const a = await startApp()
+    await opened(a)
+    const answer = await a.call('followFace', asked)
+    expect(answer).toEqual({ ok: true, value: { keys: { '0': [640, 360], '119': [1280, 50] }, size: 0.3, from: 0, to: 119, tooLarge: false, ends: [null, 'near'] } })
+    expect(source(a).following).toBeNull()
+    expect((await a.call('followFace', { ...asked, frame: 13 })).message).toBe('No face was found in this box.')
+    expect(source(a).following).toBeNull()
+    for (const bad of [null, { ...asked, frame: -1 }, { ...asked, shot: [5] }, { ...asked, shot: [0, 1e6] }, { ...asked, centre: [1, null] }, { ...asked, size: '1' }]) expect((await a.call('followFace', bad)).ok).toBe(false)
+  })
+
+  it('tells how far it is, and ends when it is cancelled or another file is opened', async () => {
+    const a = await startApp({ how: { follow: 'hang' } })
+    await opened(a, 'one.mp4')
+    const first = a.call('followFace', asked)
+    await until(() => source(a).following?.share === 0.5)
+    expect(source(a).following).toEqual({ box: 'b1', share: 0.5 })
+    expect((await a.call('stopFollowing')).ok).toBe(true)
+    expect(await first).toEqual({ ok: true, value: null })
+    expect(source(a).following).toBeNull()
+    await until(() => a.app.host.log().includes('forgets one.mp4 (follow)'))
+    const second = a.call('followFace', asked)
+    await until(() => source(a).following?.share === 0.5)
+    await opened(a, 'two.mp4')
+    expect(await second).toEqual({ ok: true, value: null })
+    expect(source(a).following).toBeNull()
+  })
+
+  it('says when no box is large enough for the face', async () => {
+    const a = await startApp({ how: { fits: false } })
+    await opened(a)
+    expect(await a.call('followFace', asked)).toMatchObject({ ok: true, value: { tooLarge: true } })
+  })
+
+  it('asks once more when the engine ended meanwhile', async () => {
+    const a = await startApp({ how: { loses: 1 } })
+    await opened(a)
+    expect(await a.call('followFace', asked)).toMatchObject({ ok: true, value: { size: 0.3 } })
+  })
+})
+
 describe('the project', () => {
   it('is taken over from the window, also just after another file was opened', async () => {
     const a = await startApp()

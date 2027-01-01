@@ -111,9 +111,9 @@ def test_the_apps_own_folders_may_lie_inside_a_folder_that_is_only_read(tmp_path
     """Someone who picks the WanGP folder, or one around it, for the engine and for the results."""
     theirs = tmp_path / "Wan2GP"
     ours, results = theirs / "Engine", theirs / "results"
-    for folder in (theirs / "ckpts", ours / "models", ours / "work" / "wangp", results):
+    for folder in (theirs / "ckpts", ours / "models", results):
         folder.mkdir(parents=True)
-    for file in (theirs / "ckpts" / "old", ours / "models" / "new.incomplete", ours / "work" / "wangp" / "made.mp4"):
+    for file in (theirs / "ckpts" / "old", ours / "models" / "new.incomplete"):
         file.write_text("x")
     code = """
 import os, shutil, sys
@@ -125,6 +125,8 @@ from upscaler.work import Work
 theirs = Path(sys.argv[2])
 ours = theirs / "Engine"
 work = Work(ours / "work")
+work.path("wangp").mkdir()
+work.path("wangp", "made.mp4").write_text("x")  # a render makes it after the start, which empties the folder
 wangp.protect([theirs], own=(ours / "models", work.folder))
 os.remove(theirs / "ckpts" / "old"); shutil.rmtree(theirs / "ckpts"); shutil.rmtree(theirs)
 shutil.move(ours / "models" / "new.incomplete", ours / "models" / "new")

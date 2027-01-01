@@ -127,6 +127,40 @@ def test_a_file_opens_while_long_looks_run_and_these_end_when_nobody_waits():
     assert answers == {8: True, 9: True, 0: False, 1: False, 2: False} and not service.looks
 
 
+def test_following_tells_how_far_it_is_and_ends_by_itself_when_it_is_cancelled():
+    said = queue.Queue()
+
+    def look(path, check):
+        while True:
+            check()
+            time.sleep(0.01)
+
+    def follow(path, shot, frame, centre, size, say, check):
+        say(0.5)
+        say(0.6)  # too soon after the other one
+        if size == 1:
+            look(path, check)
+        return {"asked": [shot, frame, centre, size]}
+    service = Service(SimpleNamespace(cuts=look, follow=follow), SimpleNamespace(), None, None)
+    service.say = said.put
+    wish = {"cmd": "follow", "path": "/long.mkv", "shot": [0, 50], "frame": 7, "centre": [10, 20]}
+    service.handle(json.dumps({**wish, "id": 1, "size": 0.25}))
+    assert said.get(timeout=20) == {"event": "follow", "share": 0.5}
+    assert said.get(timeout=20) == {"id": 1, "ok": True, "result": {"asked": [(0, 50), 7, [10.0, 20.0], 0.25]}}
+    service.handle('{"id": 2, "cmd": "cuts", "path": "/long.mkv"}')
+    service.handle(json.dumps({**wish, "id": 3, "size": 1}))
+    assert said.get(timeout=20) == {"event": "follow", "share": 0.5}
+    service.handle('{"id": 4, "cmd": "forget", "path": "/long.mkv", "only": "follow"}')
+    answers = {line["id"]: line["ok"] for line in (said.get(timeout=20) for _ in range(2))}
+    assert answers == {4: True, 3: False} and [look["id"] for look in service.looks] == [2], "the cuts were ended too"
+    service.handle('{"id": 5, "cmd": "forget", "path": "/long.mkv"}')
+    assert {said.get(timeout=20)["id"] for _ in range(2)} == {5, 2}
+    for number, wrong in enumerate(({"frame": 50}, {"frame": -1}, {"centre": [1]}, {"size": None}), 10):
+        service.handle(json.dumps({"size": 0.2, **wish, **wrong, "id": number}))
+        line = said.get(timeout=20)
+        assert line["id"] == number and not line["ok"] and line["error"]["kind"] == "user"
+
+
 def test_ffmpeg_ends_when_it_is_told_to():
     endless = ["-re", "-f", "lavfi", "-i", "testsrc=duration=60", "-f", "null", "-"]
     began = time.monotonic()

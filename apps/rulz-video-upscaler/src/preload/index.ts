@@ -33,11 +33,18 @@ const api: Api = {
   openResultAsSource: call('openResultAsSource'),
   closeSource: call('closeSource'),
   saveProject: call('saveProject'),
+  saveProjectFile: call('saveProjectFile'),
   findCuts: call('findCuts'),
   thumbs: call('thumbs'),
   skinShot: call('skinShot'),
+  followFace: call('followFace'),
+  stopFollowing: call('stopFollowing'),
   pickPhoto: call('pickPhoto'),
   dropPhoto: (file) => call<never>('dropPhoto')(webUtils.getPathForFile(file)),
+
+  remember: call('remember'),
+  forget: call('forget'),
+  forgetEverything: call('forgetEverything'),
 
   start: call('start'),
   stop: call('stop'),

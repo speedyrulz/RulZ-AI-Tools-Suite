@@ -8,7 +8,8 @@ Everything the engine or WanGP prints goes to the error output, which the app ke
          [--wangp <folder> --config <folder> --models <folder> --loras <folder> [--shared-models <folder>]... [--shared-loras <folder>]]
 ```
 
-- `--work`: where kept parts, cut shots, small pictures and previews go. Made when missing.
+- `--work`: where kept parts, cut shots, small pictures and previews go. Made when missing. Its folder `wangp` is for a running render only and is
+  emptied at every start.
 - `--wangp`: WanGP's folder. Without it the engine can look at videos but not render.
 - `--config`: the app's own folder for `wgp_config.json`. The engine writes that file.
 - `--models`: where model files are looked for first and where missing ones are downloaded to. `--loras`: the same for LoRAs.
@@ -37,6 +38,7 @@ Events without an `id`:
 
 - `{"event":"job","job":{...}}` while a render runs, at most 5 per second, and at every change of `state`.
 - `{"event":"engine","loaded":true,"held":true}` when WanGP was loaded, or when it holds or gives back graphics memory.
+- `{"event":"follow","share":0.4}` while a `follow` runs, at most 5 per second.
 
 ## Commands
 
@@ -49,7 +51,8 @@ A command is `{"id":n,"cmd":"...", ...}`. Commands that look at a video run besi
 | `thumbs` | `path`, `frames`, `width` | `{"files":[...]}`: one JPEG path per frame asked for, `null` where it could not be read |
 | `preview` | `path` | `{"file":"..."}`: a small H.264 copy with the same pictures at the same times, for files the window cannot play |
 | `skin` | `path`, `frame`, `shot`: `[first frame, frame after the last]`, `skin` as in a job, `width` of the finished picture, `face`: `[x,y]` or `null` | `{"before":"...","after":"...","width":900,"height":600,"faces":[{"x":0.5,"y":0.4,"width":0.1,"height":0.2}],"face":0,"frame":20}`: one face of that frame close up, as two PNG files. `faces` are shares of the picture; `face` in the command picks the one nearest to it, else the largest is shown |
-| `forget` | `path` | `{}`: nobody waits for the `cuts` and the `preview` of this file any more. Those that run or wait are ended and answer with an error |
+| `follow` | `path`, `shot` as in `skin`, `frame`, `centre`: `[x,y]` in dots of the video, `size`: share of its width | `{"keys":{"12":[640,360]},"size":0.3,"from":0,"to":80,"fits":true,"ends":[null,"gone"]}`: places for a box so that it goes with the face that is in it on `frame`, as `keys` of a box in a job. `size` can be larger than asked, so that the face fits; `fits` is false when no box is large enough for it. `from`, `to`: where the face was followed. `ends`: why not to the start and to the end of the shot: `null` (it was), `gone` (hidden for more than 8 frames), `near` (somebody else may have taken its place). An error when no face is in the box |
+| `forget` | `path`, `only`: a command, optional | `{}`: nobody waits for the `cuts`, the `preview` and the `follow` of this file any more, or only for the one named. Those that run or wait are ended and answer with an error |
 | `warm` | | `{"version":"24.11"}`: loads WanGP. Slow the first time |
 | `models` | | loads WanGP, then `{"state":"missing|partial|ready","missing":[{"name":"...","bytes":n|null}],"hdr":[...],"taomate":[...]|null}`. `hdr`: what only an HDR render downloads, `taomate`: what TaoMate downloads, `null` when this WanGP has none that fits. Neither counts for `state` |
 | `start` | `job` | `{"job":"<id>"}`; the rest comes as events |

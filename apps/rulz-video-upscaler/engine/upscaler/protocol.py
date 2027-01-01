@@ -4,6 +4,7 @@ import os
 import queue
 import sys
 import threading
+import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
 
@@ -26,12 +27,14 @@ class Service:
         self.heavy = queue.Queue()
         self.side, self.pictures, self.long = (ThreadPoolExecutor(size, thread_name_prefix=name) for name, size in (("open", 2), ("thumbs", 1), ("look", 2)))
         self.faces = ThreadPoolExecutor(1, thread_name_prefix="skin")
-        self.looks = []  # the commands for cuts and previews that are not answered yet
+        self.following = ThreadPoolExecutor(1, thread_name_prefix="follow")
+        self.looks = []  # the long looks at a video that are not answered yet, for `forget`
         self.job = None
         wangp.on_change = self.tell_engine
         self.quick = {"open": (self.side, lambda c: self.work.describe(self.text(c, "path"))), "usage": (self.side, lambda c: {"bytes": self.work.usage()}),
                       "thumbs": (self.pictures, lambda c: {"files": self.work.thumbs(self.text(c, "path"), self.numbers(c, "frames"), self.number(c, "width"))}),
-                      "cuts": (self.long, self.cuts), "preview": (self.long, self.preview), "skin": (self.faces, self.skin)}
+                      "cuts": (self.long, self.cuts), "preview": (self.long, self.preview), "skin": (self.faces, self.skin),
+                      "follow": (self.following, self.follow)}
         self.slow = {"warm": lambda c: {"version": self.wangp.load()}, "models": self.models, "release": lambda c: {"held": self.wangp.release()},
                      "clear": lambda c: {"bytes": self.work.clear()}}
 
@@ -114,9 +117,23 @@ class Service:
         return self.work.skin(self.text(command, "path"), max(int(self.number(command, "frame")), 0), (start, max(end, start + 1)),
                               skin.read(command.get("skin")), self.number(command, "width"), face)
 
+    def follow(self, command):
+        start, end = (max(int(number), 0) for number in self.numbers(command, "shot")[:2])
+        frame, size = int(self.number(command, "frame")), min(max(float(self.number(command, "size")), 0.01), 1)
+        centre = [float(number) for number in self.numbers(command, "centre")[:2]]
+        if not start <= frame < end or len(centre) < 2:
+            raise UserError("This frame is not in the shot.")
+        told = [0.0]
+
+        def say(share):
+            if time.monotonic() - told[0] >= 0.2:
+                told[0] = time.monotonic()
+                self.say({"event": "follow", "share": round(min(share, 1), 3)})
+        return self.looking(command, lambda path, check: self.work.follow(path, (start, end), frame, centre, size, say, check))
+
     def forget(self, command):
         for look in [*self.looks]:
-            if look.get("path") == command.get("path"):
+            if look.get("path") == command.get("path") and command.get("only") in (None, look.get("cmd")):
                 look["forgotten"] = True
 
     def models(self, command):
@@ -150,7 +167,7 @@ class Service:
             return
         if name in self.quick:
             threads, function = self.quick[name]
-            if threads is self.long:
+            if name in ("cuts", "preview", "follow"):
                 self.looks.append(command)
             threads.submit(self.answer, number, function, command)
         elif name in self.slow:
