@@ -153,7 +153,11 @@ person says who is who.
   belong to. It has to be settled first how a face is named without recognizing it.
 - Tried with films made of two real faces: crossing, hidden, swapped behind something, quick, and down to 28 pixels high in 720p. Not tried:
   faces turned fully away, more than two people close together.
-- One real render (3 seconds, a 308 pixel face in Full HD, 12 places): no step at the edge of the box. With Stay true to the clip the face was as
+- Three small faces (90 to 100 pixels high in Full HD, two shots of 3 seconds), with Stay true to the clip, without a box and with one: detail
+  7.4 to 8.6, 8.3 to 8.7 and 5.8 to 6.8 (the real film: 12.7, 13.8 and 8.6), points of the face off by 0.78 to 0.69%, 0.92 to 0.69% and 0.71 to
+  0.68% of its height. SSIM hardly moved (0.932 to 0.933, 0.926 to 0.931, 0.957 to 0.955). With it off every face was further from the real
+  film, with a box less so.
+- One large face (3 seconds, a 308 pixel face in Full HD, 12 places): no step at the edge of the box. With Stay true to the clip the face was as
   close to the real film as without a box (SSIM 0.947 both). Without it, 0.898 with the box and 0.904 without: where the box moves about 27
   pixels a frame, what stands still behind the face runs through the box, and the model smears it.
 

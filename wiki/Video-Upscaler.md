@@ -138,8 +138,8 @@ A box is cut out of the picture, enlarged, refined on its own and laid back with
 - **Size:** keep the box snug around its subject. It always has the shape 16:9.
 - **Follow the face:** go to a frame where the face is seen well, put the box on it and press the button. The box goes with the face through the
   whole shot. When the face is out of sight for more than 8 frames, or somebody else comes so close that the two could be mixed up, it stops there and says so: put the
-  box on the face again and press it once more. Look through the shot before you start. In a test render the box
-  stayed on the face and its edge could not be seen, but it added almost nothing to a large face while **Stay true to the clip** was on. With that off, somebody
+  box on the face again and press it once more. Look through the shot before you start. In test renders small
+  faces came out a little clearer with the box and stayed the same people. It added almost nothing to a large face while **Stay true to the clip** was on. With that off, somebody
   behind a fast-moving face came out smeared.
 - **Follows it:** for everything else that moves, place the box on a few frames and it glides between them.
 - **How closely it keeps to the video:** lower follows your words and photo more, and can also change a face more.
