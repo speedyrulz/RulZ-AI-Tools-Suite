@@ -536,18 +536,29 @@ export function parseRemoteLoadPatch(raw: unknown): { ok: true; patch: RemoteLoa
 const BASALT_LOAD_KEYS = new Set<string>(['contextLength', 'parallel', 'thinking', 'reasoningEffort', 'thinkingBudget', 'adapters', 'sampling'] satisfies RemoteLoadKey[])
 /** Faster repeated text, for a Basalt model that has prompt lookup (hasLookup). */
 const BASALT_LOOKUP_KEY: RemoteLoadKey = 'ngramSuffix'
+/**
+ * The decensor, for a Basalt model that takes a control vector (hasControlVector): the map's strength is the control
+ * vector's scale. The map file itself is not among the API's keys, for llama.cpp either, so a client can switch the
+ * decensor off, turn it on for a map already chosen in the app, or change its strength. 'auto' is refused below.
+ */
+const BASALT_CVEC_KEYS = new Set<string>(['decensor', 'decensorStrength'] satisfies RemoteLoadKey[])
 const isDry = (key: string): boolean => key.startsWith('dry')
+/** Basalt works no refusal map out itself, so only a map file chosen in the app's load settings steers it. */
+const AUTO_MAP = (name: string): string =>
+  `decensor 'auto' does nothing for ${name}, because Basalt cannot work a refusal map out itself. Send 'off', or 'file' with a map chosen in its load settings in RulZ LLM Suite.`
 
 /**
  * A client's change for a Basalt model, without the settings only llama.cpp has. One that differs from `current` (what
  * the client was shown) is refused, because it would be saved and change nothing. The same value again asks for no change:
  * a form may send back all it was given. `lookup`: the model has Basalt's prompt lookup, which ngramSuffix turns on and off.
+ * `cvec`: the model takes a control vector, so the decensor works there too.
  */
 export function basaltLoadPatch(
   patch: RemoteLoadPatch,
   current: RemoteLoadView,
   name: string,
-  lookup = false
+  lookup = false,
+  cvec = false
 ): { ok: true; patch: RemoteLoadPatch } | { ok: false; error: string } {
   const changed: string[] = []
   const without = (values: object, shown: object, foreign: (key: string) => boolean, prefix = ''): object =>
@@ -558,9 +569,13 @@ export function basaltLoadPatch(
         return false
       })
     )
-  const out = without(patch, current, (key) => !BASALT_LOAD_KEYS.has(key) && !(lookup && key === BASALT_LOOKUP_KEY)) as RemoteLoadPatch
+  const out = without(
+    patch,
+    current,
+    (key) => !BASALT_LOAD_KEYS.has(key) && !(lookup && key === BASALT_LOOKUP_KEY) && !(cvec && BASALT_CVEC_KEYS.has(key))
+  ) as RemoteLoadPatch
   if (out.sampling) out.sampling = without(out.sampling, current.sampling, isDry, 'sampling.')
-  if (!changed.length) return { ok: true, patch: out }
+  if (!changed.length) return out.decensor === 'auto' ? { ok: false, error: AUTO_MAP(name) } : { ok: true, patch: out }
   const names = changed.length > 1 ? `${changed.slice(0, -1).join(', ')} and ${changed.at(-1)} do` : `${changed[0]} does`
   return {
     ok: false,

@@ -79,7 +79,8 @@ Chat, tools, images, Writing, Adventure, Reverse Engineering, Datasets, judges, 
 
 These are parts of llama.cpp and are not offered for a Basalt model:
 
-- Quantizing, measuring quality, and refusal maps.
+- Quantizing and measuring quality. Working a refusal map out needs llama.cpp as well, but a map you already have works
+  here; see [Decensor on a Basalt model](LLM-Suite-Loading-Models#on-a-basalt-model-01140).
 - GPU layers, tensor rules, custom chat templates and pinning a llama.cpp build.
 - [Fast resume](LLM-Suite-Loading-Models#fast-resume-0680): long chats with a Basalt model are not saved to disk.
 - Embeddings, so document folders need a GGUF embedding model. It can be loaded next to the Basalt model.

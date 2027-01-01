@@ -3,7 +3,7 @@
 // Options are named as in Basalt's data/flags.toml. `basalt serve` takes the server's own ([server]) and passes the
 // engine's ([engine]) on as typed; an option the model does not have, or a value out of range, stops the start, so this
 // file leaves out what cannot work and says so in the log.
-import { BASALT_ADAPTER_ARCHS, BASALT_DRAFTERS, basaltEffort, hasLookup, isBasalt, kvOf, type BasaltGpu } from '@shared/basalt'
+import { BASALT_ADAPTER_ARCHS, BASALT_DRAFTERS, basaltAdapterBlock, basaltEffort, hasControlVector, hasLookup, isBasalt, kvOf, type BasaltGpu } from '@shared/basalt'
 import { splitArgs } from '@shared/engineOptions'
 import type { LoadConfig, ModelEntry } from '@shared/types'
 import type { BasaltLaunch } from './runtime'
@@ -27,6 +27,8 @@ export interface BasaltArgsInput {
   gpus?: Pick<BasaltCards, 'main' | 'more'>
   /** The adapters of the load settings that were found, with their strengths. One with strength 0 is off. */
   adapters?: { name: string; path: string; scale: number }[]
+  /** The decensor's map file is gone, so the decensor is left out instead of ending the start. */
+  mapMissing?: boolean
 }
 
 const REMOTE_ONLY = 'The app always starts Basalt with --image-remote-only, so that nobody can read files of this PC through the API server. It cannot be changed.'
@@ -50,7 +52,11 @@ const REFUSED = new Map<string, string>([
   ['max-context', 'Set the context length in the load settings: --max-context cannot be used in the extra arguments, because the app plans the memory for the length set there.'],
   ['kv', 'Choose the KV cache format in the load settings: --kv cannot be used in the extra arguments, because the app plans the memory for the format chosen there.'],
   ['image-remote-only', REMOTE_ONLY],
-  ['no-image-remote-only', REMOTE_ONLY]
+  ['no-image-remote-only', REMOTE_ONLY],
+  [
+    'adapter',
+    'Choose the adapters and the decensor in the load settings: --adapter cannot be used in the extra arguments, because Basalt adds up every adapter without a name and the app passes its own.'
+  ]
 ])
 
 /** The architectures without batch slots: they refuse --max-running. */
@@ -125,7 +131,7 @@ const extraHas = (text: string, flag: string): boolean => splitArgs(text).some((
  * What a load passes to `basalt serve`, and the log lines about what was left out or changed. Throws a sentence for
  * settings that cannot work: a main card Basalt cannot run on, adapters it cannot load, refused extra arguments.
  */
-export function buildBasaltArgs({ launch, model, config, port, alias, contextLength, gpus, adapters = [] }: BasaltArgsInput): { args: string[]; notes: string[] } {
+export function buildBasaltArgs({ launch, model, config, port, alias, contextLength, gpus, adapters = [], mapMissing = false }: BasaltArgsInput): { args: string[]; notes: string[] } {
   const c = config.basalt
   const arch = model.info?.architecture
   const cards = gpus ? { ...gpus, notes: [] } : basaltCards(launch.gpus, config)
@@ -186,13 +192,34 @@ export function buildBasaltArgs({ launch, model, config, port, alias, contextLen
   if (finite(c.expertRamGiB) && c.expertRamGiB > 0) add('resident-budget-gib', c.expertRamGiB)
   if (c.conversationCacheMiB > 0) add('conversation-cache-mib', Math.round(c.conversationCacheMiB))
 
+  // What stops every kind of adapter, a control vector included, in Basalt's own load path: the KV format, the context,
+  // how the GPUs share the work, and a couple of extra arguments.
+  const adapterBlock = basaltAdapterBlock(arch, { gpuMode: c.gpuMode, moreGpus: cards.more.length, kv, contextLength, extraArgs: config.extraArgs })
+
   const adaptersOn = adapters.filter((a) => a.scale !== 0)
   if (adaptersOn.length) {
     const off = `Switch ${adaptersOn.length > 1 ? 'the adapters' : 'the adapter'} off in the load settings`
     if (!has('adapter')) throw new Error(`Basalt ${launch.version ?? 'of this version'} cannot load LoRA adapters. ${off}.`)
     if (!arch || !BASALT_ADAPTER_ARCHS.includes(arch)) throw new Error(`Basalt cannot load LoRA adapters for this kind of model${arch ? ` (${arch})` : ''}. ${off}.`)
+    if (adapterBlock) throw new Error(`${adapterBlock}. ${off}, or change that setting.`)
     // Without a name an adapter applies to every request, and several without one are added up.
     for (const a of adaptersOn) args.push('--adapter', `${a.path},scale=${a.scale}`)
+  }
+
+  // The decensor. A refusal map is a llama.cpp control vector, and Basalt removes a control vector's direction from the
+  // residual stream with mode=project: the same thing llama.cpp's --decensor does. It has no name, so it is always on.
+  // Basalt works no map out itself, so only a map file made for this model works here, not 'auto'.
+  if (config.decensor !== 'off') {
+    const what = 'Decensor'
+    const file = (config.decensorFile ?? '').trim()
+    if (!has('adapter')) skip(what, `Basalt ${launch.version ?? 'of this version'} cannot load control vectors`)
+    else if (!hasControlVector(arch)) skip(what, `Basalt has no control vector for this kind of model${arch ? ` (${arch})` : ''}`)
+    else if (adapterBlock) skip(what, adapterBlock.replace(/^Basalt loads none/, 'Basalt loads no control vector'))
+    else if (config.decensor === 'auto') skip(what, 'Basalt cannot work a map out itself, so choose a map file made for this model')
+    else if (!file) skip(what, 'no map file is chosen')
+    else if (!/\.gguf$/i.test(file)) skip(what, 'the map file is not a .gguf file')
+    else if (mapMissing) skip(what, 'the map file was not found')
+    else args.push('--adapter', `${file},mode=project,scale=${config.decensorStrength}`)
   }
 
   // What makes it a server for this app: 503 while it loads, llama-server's max_tokens rule, the samplers and grammars the
@@ -278,7 +305,9 @@ const ADVICE: [RegExp, string][] = [
   [/cublas|uv sync|Python environment|Python \(/i, 'Press Set up in Settings, under Basalt.'],
   [/NVIDIA driver/i, 'Update the NVIDIA driver.'],
   [/main card must be|no Blackwell GPU|no GPU is visible/i, 'Choose an RTX 50-series (Blackwell) card as the main GPU in the load settings.'],
-  [/is not an engine flag|unrecognized arguments|^argument --|is for [\w, ]+, which this engine build left out/i, 'Check the extra arguments in the load settings.']
+  [/is not an engine flag|unrecognized arguments|^argument --|is for [\w, ]+, which this engine build left out/i, 'Check the extra arguments in the load settings.'],
+  // Basalt checks some of these itself only once the pack is open, so the app cannot leave the adapter out beforehand.
+  [/^--adapter\b|takes? no adapter\b/i, 'Switch the decensor and the adapters off in the load settings, or change the setting this line names, then load the model again.']
 ]
 
 const all = (lines: readonly string[], re: RegExp): string[] => [...new Set(lines.flatMap((l) => re.exec(l)?.[1]?.trim() ?? []))]

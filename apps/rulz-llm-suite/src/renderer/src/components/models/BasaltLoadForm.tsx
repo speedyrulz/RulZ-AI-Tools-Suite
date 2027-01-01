@@ -1,15 +1,16 @@
-import { AlertTriangle, LoaderCircle } from 'lucide-react'
+import { AlertTriangle, FolderSearch, LoaderCircle } from 'lucide-react'
 import { useEffect } from 'react'
-import { BASALT_ADAPTER_ARCHS, BASALT_DRAFTERS, hasLookup, kvFormatsOf, kvOf } from '@shared/basalt'
+import { BASALT_ADAPTER_ARCHS, BASALT_DRAFTERS, basaltAdapterBlock, hasControlVector, hasLookup, kvFormatsOf, kvOf } from '@shared/basalt'
 import type { AppMode } from '@shared/modes'
 import type { BasaltLoad, LoadConfig, ModelEntry } from '@shared/types'
+import { invoke } from '../../lib/api'
 import { basaltCards, GPU_MODES, hasDrafter, kvLabel, mainCard, oneRequestOnly, VISION_LABELS, visionModesOf, withHelper, withMainCard } from '../../lib/basaltModels'
 import { formatTokens } from '../../lib/format'
 import { openTarget } from '../../hooks/usePageTarget'
 import { useApp } from '../../stores/app'
 import { useBasalt } from '../../stores/basalt'
 import { useModels } from '../../stores/models'
-import { Button, Field, Input, NumberInput, Select, Switch } from '../ui'
+import { Button, Field, IconButton, Input, NumberInput, Select, Slider, Switch } from '../ui'
 import { AdapterPicker } from './AdapterPicker'
 import { AdvancedSection, ApiSampling, ContextLengthField, ThinkingSettings } from './loadFormParts'
 
@@ -38,6 +39,12 @@ export function BasaltLoadForm({
   const b = config.basalt
   const pack = model.basalt
   const arch = model.info?.architecture
+  // What stops a control vector for this load, so the decensor can say so before the model is started (basalt/launch.ts).
+  // Helpers that are not in this PC, and one that the main card itself became, do not count: the launcher drops them too.
+  const allCards = basaltCards(hardware?.gpus ?? [], status)
+  const mainIndex = mainCard(allCards, b.gpu)?.index ?? b.gpu
+  const helpers = b.moreGpus.filter((g) => g !== mainIndex && allCards.some((c) => c.index === g)).length
+  const adapterBlock = basaltAdapterBlock(arch, { gpuMode: b.gpuMode, moreGpus: helpers, kv: kvOf(arch, b.kv), contextLength: config.contextLength, extraArgs: config.extraArgs })
   const set = <K extends keyof LoadConfig>(key: K, value: LoadConfig[K]): void => onChange({ ...config, [key]: value })
   const setBasalt = (patch: Partial<BasaltLoad>): void => onChange({ ...config, basalt: { ...b, ...patch } })
 
@@ -61,7 +68,7 @@ export function BasaltLoadForm({
         onChange={(v) => set('contextLength', v)}
       />
 
-      <Gpus b={b} cards={basaltCards(hardware?.gpus ?? [], status)} onChange={(next) => set('basalt', next)} />
+      <Gpus b={b} cards={allCards} onChange={(next) => set('basalt', next)} />
 
       {formats.length > 0 && (
         <Field label="KV cache" hint="The memory of the chat so far">
@@ -143,6 +150,59 @@ export function BasaltLoadForm({
       />
 
       {!hideBasaltAdapters && !!arch && BASALT_ADAPTER_ARCHS.includes(arch) && <AdapterPicker model={model} adapters={config.adapters ?? []} onChange={(a) => set('adapters', a)} />}
+
+      {hasControlVector(arch) && (
+        <div className="space-y-2">
+          <Field
+            inline
+            label="Decensor"
+            hint="Removes the model's refusals at run time, with a refusal map (.gguf) made for the same model. Basalt cannot work one out itself, so choose a map file."
+          >
+            <Select className="w-56" value={config.decensor} onChange={(e) => set('decensor', e.target.value as LoadConfig['decensor'])}>
+              <option value="off">Off</option>
+              <option value="file">Use a map file</option>
+              {config.decensor === 'auto' && <option value="auto">On (work out the map on first load)</option>}
+            </Select>
+          </Field>
+          {config.decensor === 'auto' && (
+            <p className="text-[11px] text-warn">Basalt cannot work a map out itself. Choose a map file, or switch the decensor off.</p>
+          )}
+          {config.decensor !== 'off' && adapterBlock && <p className="text-[11px] text-warn">{adapterBlock}, so the decensor is not used.</p>}
+          {config.decensor === 'file' && (
+            <Field label="Map file" hint="A refusal map (.gguf) made for this model">
+              <div className="flex gap-1.5">
+                <Input value={config.decensorFile ?? ''} placeholder="None" onChange={(e) => set('decensorFile', e.target.value.trim() ? e.target.value : null)} />
+                <IconButton
+                  label="Browse"
+                  onClick={async () => {
+                    const p = await invoke('dialog:pickFile', {
+                      title: 'Choose a refusal map',
+                      filters: [{ name: 'Refusal maps', extensions: ['gguf'] }]
+                    })
+                    if (p) set('decensorFile', p)
+                  }}
+                >
+                  <FolderSearch size={15} />
+                </IconButton>
+              </div>
+            </Field>
+          )}
+          {config.decensor !== 'off' && (
+            <Field label="Strength" hint="1 removes the refusal direction as the map says; lower is gentler, higher goes further">
+              <div className="flex items-center gap-3">
+                <Slider value={config.decensorStrength} min={0.1} max={2} step={0.05} onChange={(v) => set('decensorStrength', Math.round(v * 100) / 100)} />
+                <NumberInput
+                  value={config.decensorStrength}
+                  min={0.1}
+                  max={2}
+                  step={0.05}
+                  onChange={(v) => set('decensorStrength', v === null ? 1 : Math.min(2, Math.max(0.1, Math.round(v * 100) / 100)))}
+                />
+              </div>
+            </Field>
+          )}
+        </div>
+      )}
 
       {!hideApiSampling && <ApiSampling basalt sampling={config.sampling} onChange={(v) => set('sampling', v)} />}
 

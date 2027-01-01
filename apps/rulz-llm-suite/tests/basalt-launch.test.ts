@@ -238,10 +238,62 @@ describe('the command line of a Basalt server', () => {
     expect(() => build({}, { adapters, launch, model: model('gemma4') })).toThrow('for this kind of model (gemma4)')
   })
 
+  it('adapters: refused where Basalt\'s own load path takes none, whatever kind they are', () => {
+    const adapters = [{ name: 'Tone', path: join('loras', 'a.safetensors'), scale: 0.8 }]
+    const launch = { flags: new Set([...V11, 'adapter']), gpus: GPUS, version: '0.12.0' }
+    const on = { adapters, launch }
+    expect(() => build({ basalt: { kv: 'k8v4' } }, on)).toThrow('Basalt loads none for this model with the k8v4 KV cache format. Switch the adapter off in the load settings, or change that setting.')
+    expect(() => build({ basalt: { moreGpus: [0], gpuMode: 'tensor' } }, on)).toThrow('while the GPUs share the work as tensors')
+    expect(() => build({ basalt: { moreGpus: [0], gpuMode: 'split' } }, on)).toThrow("while the GPUs split the model's layers")
+    expect(() => build({ basalt: { moreGpus: [0], gpuMode: 'split' } }, { ...on, model: model('museglimmer') })).toThrow("while the GPUs split the model's layers")
+    // Qwen4's adapters run in batch windows: they need a context over the elastic KV's base batch and a KV format with
+    // those kernels, or Basalt ends the start with "--adapter: it needs 1 or more slots".
+    expect(() => build({}, { ...on, contextLength: 4096 })).toThrow('with a context of 4,096 tokens or less')
+    expect(() => build({ extraArgs: '--kv-resident 8' }, on)).toThrow('with --kv-resident in the extra arguments')
+    // DeepSeek 4.1 takes a layer split, and the other models have no batch-window limits.
+    expect(valueOf(build({ basalt: { moreGpus: [0], gpuMode: 'split' } }, { ...on, model: model('deepseek41') }).args, 'adapter')).toBeDefined()
+    expect(valueOf(build({}, { ...on, model: model('mistral5'), contextLength: 4096 }).args, 'adapter')).toBeDefined()
+    // One card: the mode is not passed at all, so the modes above stop nothing.
+    expect(valueOf(build({ basalt: { gpuMode: 'tensor' } }, on).args, 'adapter')).toBe(`${join('loras', 'a.safetensors')},scale=0.8`)
+  })
+
+  it('decensor: a refusal map is passed as a control vector, and left out with a note where Basalt cannot use it', () => {
+    const map = join('maps', 'qwen4.gguf')
+    const launch = { flags: new Set([...V11, 'adapter']), gpus: GPUS, version: '0.12.0' }
+    const on = { decensor: 'file' as const, decensorFile: map }
+    // Off by default.
+    expect(build().args).not.toContain('--adapter')
+
+    const { args, notes } = build(on, { launch })
+    expect(valueOf(args, 'adapter')).toBe(`${map},mode=project,scale=1`)
+    expect(notes.join(' ')).not.toContain('Decensor')
+    expect(valueOf(build({ ...on, decensorStrength: 0.65 }, { launch }).args, 'adapter')).toBe(`${map},mode=project,scale=0.65`)
+
+    // Left out, each with its reason; the rest of the command line still stands.
+    const why = (change: Change, over: Partial<BasaltArgsInput> = { launch }): string =>
+      build(change, over).notes.find((n) => n.startsWith('[option skipped] Decensor:')) ?? ''
+    expect(why(on, {})).toContain('Basalt 0.11.0 cannot load control vectors')
+    expect(why(on, { launch, model: model('gemma4') })).toContain('Basalt has no control vector for this kind of model (gemma4)')
+    expect(why({ ...on, basalt: { kv: 'k8v4' } })).toContain('Basalt loads no control vector for this model with the k8v4 KV cache format')
+    expect(build(on, { launch, contextLength: 4096 }).notes.join(' ')).toContain('[option skipped] Decensor: Basalt loads no control vector for this model with a context of 4,096 tokens or less')
+    expect(why(on, { launch, mapMissing: true })).toContain('the map file was not found')
+    expect(why({ decensor: 'auto' })).toContain('Basalt cannot work a map out itself')
+    expect(why({ decensor: 'file' })).toContain('no map file is chosen')
+    expect(why({ decensor: 'file', decensorFile: join('maps', 'qwen4.bin') })).toContain('not a .gguf file')
+    for (const change of [on, { decensor: 'auto' as const }, { decensor: 'file' as const }]) {
+      expect(build(change, { launch }).args).toContain('--health-loading')
+    }
+
+    // A LoRA and the decensor are two adapters of their own; Basalt adds up every one without a name.
+    const both = build(on, { launch, adapters: [{ name: 'Tone', path: join('loras', 'a.safetensors'), scale: 0.8 }] }).args
+    expect(both.filter((a) => a === '--adapter')).toHaveLength(2)
+    expect(both.flatMap((a, i) => (a === '--adapter' ? [both[i + 1]] : []))).toEqual([`${join('loras', 'a.safetensors')},scale=0.8`, `${map},mode=project,scale=1`])
+  })
+
   it('extra arguments go last; the ones the app sets are refused with a sentence', () => {
     const { args } = build({ extraArgs: '--suffix-draft on --decode-timing' })
     expect(args.slice(-3)).toEqual(['--suffix-draft', 'on', '--decode-timing'])
-    for (const flag of ['--host 0.0.0.0', '--port=1', '--model x', '--config x', '--alias x', '--api-key k', '--health-loading 200', '--engine-bin x', '--mock-engine', '--gpu 0', '--gpu-mode split', '--max-context 5', '--kv fp16', '--lazy']) {
+    for (const flag of ['--host 0.0.0.0', '--port=1', '--model x', '--config x', '--alias x', '--api-key k', '--health-loading 200', '--engine-bin x', '--mock-engine', '--gpu 0', '--gpu-mode split', '--max-context 5', '--kv fp16', '--lazy', '--adapter x.gguf']) {
       expect(() => build({ extraArgs: flag }), flag).toThrow(/\.$/)
     }
   })
@@ -282,7 +334,10 @@ describe('why a Basalt server did not start', () => {
     [['basalt serve: error: model: file not found: a.basalt (--model)'], 'file not found', 'scan the models folder again'],
     [['[server] error: a did not load: the commit charge is at its limit; make the page file larger'], 'commit charge', 'make the page file larger (at least'],
     [['[server] error: a did not load: out of memory: the host refused an allocation of 3.0 GiB'], 'host refused', 'not enough free RAM'],
-    [['basalt mtp: error: the draft head does not fit'], 'the draft head does not fit', 'not enough free GPU memory']
+    [['basalt mtp: error: the draft head does not fit'], 'the draft head does not fit', 'not enough free GPU memory'],
+    // Gates Basalt checks only once the pack is open, so the app cannot leave the adapter out beforehand.
+    [['basalt generate: error: --adapter: it needs 1 or more slots'], '--adapter: it needs 1 or more slots', 'Switch the decensor and the adapters off'],
+    [["[server] error: a did not load: --adapter: this pack's 8-bit projections take no adapter, the NVFP4 or STQ pack does"], 'take no adapter', 'Switch the decensor and the adapters off']
   ])('explains %j', (lines, reason, advice) => {
     const said = failure(lines)
     expect(said).toContain(`Basalt could not load Qwen4 Flash: `)

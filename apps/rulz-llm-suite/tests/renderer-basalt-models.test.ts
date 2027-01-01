@@ -341,7 +341,7 @@ describe('the load form of a Basalt model', () => {
 
   it('shows what Basalt uses and none of what only llama.cpp has', async () => {
     const text = textOf(await form({ model: basaltModel('qwen4exp', { drafters: ['dmtp', 'mtp'], drafterBytes: GB, vision: true }) }))
-    for (const word of ['Context length', 'As long as fits', 'KV cache', 'Speculative decoding', 'Draft window', 'Reading images', 'Parallel requests', 'Reasoning effort', 'Adapters', 'API server sampling', 'VRAM to leave free', 'RAM to leave free', 'Most RAM for experts', 'RAM for earlier chats', 'Seed', 'Extra Basalt arguments'])
+    for (const word of ['Context length', 'As long as fits', 'KV cache', 'Speculative decoding', 'Draft window', 'Reading images', 'Parallel requests', 'Reasoning effort', 'Adapters', 'Decensor', 'API server sampling', 'VRAM to leave free', 'RAM to leave free', 'Most RAM for experts', 'RAM for earlier chats', 'Seed', 'Extra Basalt arguments'])
       expect(text, word).toContain(word)
     for (const word of ['GPU offload', 'Flash attention', 'MoE', 'llama', 'DRY', 'emplate', 'mmap', 'hreads']) expect(text, word).not.toContain(word)
   })

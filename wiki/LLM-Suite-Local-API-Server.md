@@ -357,7 +357,7 @@ curl http://127.0.0.1:1234/v1/models/YOUR-MODEL-NAME/load-config -H "Content-Typ
 | `sampling` (0.9.0+) | The model's [sampling defaults](LLM-Suite-Loading-Models#api-server-sampling), see the next table. Only the values you send change; `null` clears one. |
 | `adapters` (0.18.0+) | A list of `{ "id", "scale" }`, with ids from `adapter_choices` and a strength from -4 to 4 (at most 16). `[]` removes them. Unknown or repeated ids are refused. |
 
-For a [Basalt](LLM-Suite-Basalt) model only `contextLength`, `parallel`, `thinking`, `reasoningEffort`, `thinkingBudget`, `adapters` and the sampling (without DRY) can be changed here. Another field with a new value answers `400` and nothing is saved; sending it back unchanged is fine. Its GPU, KV cache format, drafter and image encoder are set in the app.
+For a [Basalt](LLM-Suite-Basalt) model only `contextLength`, `parallel`, `thinking`, `reasoningEffort`, `thinkingBudget`, `adapters` and the sampling (without DRY) can be changed here, plus `ngramSuffix` for a model with prompt lookup (0.110.0+) and `decensor` with `decensorStrength` for a model Basalt applies a control vector to (0.114.0+). Another field with a new value answers `400` and nothing is saved; sending it back unchanged is fine. Its GPU, KV cache format, drafter and image encoder are set in the app. `decensor` takes `"off"` and `"file"`, never `"auto"`: Basalt works no refusal map out itself, so the map file is chosen in the app.
 
 The values of `sampling`:
 

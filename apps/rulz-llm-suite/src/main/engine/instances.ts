@@ -1110,7 +1110,10 @@ export class InstanceManager {
       const plan = await this.planBasalt(run, model, launch, leaving, before)
       const contextLength = cfg.contextLength ?? openContextOf(model, cfg, plan)
       const port = await this.unlessCancelled(run, freePort())
-      const { args, notes } = buildBasaltArgs({ launch, model, config: cfg, port, alias: model.name, contextLength, adapters: info.adapters })
+      // A map file that is gone would end the start, so it is checked here and the decensor left out instead, as for
+      // llama.cpp (checkDecensorFile). The maps are kept outside the models folder, so nothing else would notice.
+      const mapMissing = cfg.decensor === 'file' && !!cfg.decensorFile && !(await fs.stat(cfg.decensorFile).then((st) => st.isFile(), () => false))
+      const { args, notes } = buildBasaltArgs({ launch, model, config: cfg, port, alias: model.name, contextLength, adapters: info.adapters, mapMissing })
       // The estimate is about the memory that is free now, before the server takes its part.
       await this.unlessCancelled(run, (this.deps.refreshHardware?.() ?? Promise.resolve()).catch(() => false))
       const estimate = this.deps.estimate(model, { ...cfg, contextLength }, kept)

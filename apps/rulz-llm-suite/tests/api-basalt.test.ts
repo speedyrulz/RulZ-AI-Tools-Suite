@@ -349,6 +349,22 @@ describe('the load settings of a Basalt model over the API', () => {
     expect((await glimmer.call({ config: { ngramSuffix: false } })).status).toBe(200)
   })
 
+  it('take the decensor for a model that takes a control vector, and refuse it for one that does not', async () => {
+    const { call, saved } = await settings()
+    expect((await call({ config: { decensor: 'off', decensorStrength: 0.7 } })).status).toBe(200)
+    expect(saved()).toMatchObject({ decensor: 'off', decensorStrength: 0.7 })
+    // gemma4 has no residual place, so Basalt applies no control vector to it.
+    const gemma = await settings({ model: { info: { architecture: 'gemma4', contextLength: 131072 } as ModelEntry['info'] } })
+    const refused = await gemma.call({ config: { decensorStrength: 0.7 } })
+    expect(refused.status).toBe(400)
+    expect(refused.entry.error!.message).toMatch(/^decensorStrength does nothing for pack, because it runs on Basalt/)
+    // Basalt works no map out itself, so 'auto' would be stored and then do nothing.
+    const auto = await call({ config: { decensor: 'auto' } })
+    expect(auto.status).toBe(400)
+    expect(auto.entry.error!.message).toMatch(/^decensor 'auto' does nothing for pack, because Basalt cannot work a refusal map out itself\./)
+    expect(saved()).toMatchObject({ decensor: 'off' })
+  })
+
   it('stay as they were for a llama.cpp model', async () => {
     const { call, saved, planned } = await settings({ engine: null })
     const { entry } = await call()

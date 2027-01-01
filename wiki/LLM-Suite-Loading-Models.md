@@ -32,7 +32,7 @@ The main load settings: context length (how much text the model sees at once), G
 | **Vision projector** | Shown when the model has an `mmproj` file. On by default; turn it off to save its memory when you don't need images. **Keep vision projector on CPU** keeps it loaded but in system memory, saving 0.5–1.5 GB of VRAM at the cost of slower image reading. |
 | **Speculative decoding** | Shown when the model has built-in MTP layers or a draft head, or when any draft file is in your models folder, with its own settings. See [Speculative decoding](#speculative-decoding). |
 | **Faster repeated text** | Copies longer passages that already appeared in the chat. Off by default. See [Faster repeated text](#faster-repeated-text-0690). (0.69.0+) |
-| **Decensor** | Takes the model's refusals out while it runs. Off by default. See [Decensor](#decensor-0940). (0.94.0+) |
+| **Decensor** | Takes the model's refusals out while it runs. Off by default. See [Decensor](#decensor-0940). (0.94.0+; a Basalt model from 0.114.0, map file only) |
 
 About the KV cache:
 
@@ -568,6 +568,23 @@ not changed. Choose it with **Decensor** in the load settings (also per mode); i
   or changing the strength, never reuses the wrong one.
 
 </details>
+
+### On a Basalt model (0.114.0)
+
+A [Basalt](LLM-Suite-Basalt) model takes the decensor too, from a **map file** only. A refusal map is a control vector, and
+Basalt removes a control vector's direction from the residual stream, which is the same thing. **Strength** is passed on as
+the control vector's scale.
+
+- **Make the map with llama.cpp first.** Basalt cannot work one out itself, because it hands out none of the hidden states
+  that the map is worked out from. Load the same model's GGUF once with **Decensor ▸ On**, then pick the file that appears
+  in `%LOCALAPPDATA%\llama-decensor` as the Basalt model's map file.
+- **The model has to be one Basalt applies a control vector to:** Qwen4, Muse Glimmer 1.5, Mistral 5 Nano and DeepSeek 4.1.
+  The setting is not shown for the others.
+- **Needs a newer Basalt than 0.11.0**, the same version that LoRA adapters need.
+- **Not with** the `k8v4` KV cache format, nor while the GPUs share the work as tensors; Muse Glimmer 1.5 takes it on one
+  card only. The load goes on without the decensor and the load log says which of these left it out.
+- Basalt keeps the chats of an adapted model apart from the plain model's, so turning the decensor on or off reads a chat
+  that goes on afterwards from its start again.
 
 ## Fast resume (0.68.0)
 
