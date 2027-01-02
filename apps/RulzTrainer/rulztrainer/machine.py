@@ -236,77 +236,174 @@ def bucket_download(models_dir: Path | str, max_age: float = 10.0) -> dict | Non
     return value
 
 
+def booted() -> float | None:
+    """When this container started (its first process), as booted() in scripts/vast/rulz_agent.py: it differs after a
+    restart of the instance, and not after one of the WebUI. None when it cannot be read."""
+    try:
+        import psutil
+
+        return round(psutil.Process(1).create_time(), 1)
+    except Exception:  # noqa: BLE001  (no psutil, or no such process: no answer)
+        return None
+
+
 class AutoStop:
     """Stop the rented instance once the runs are done.
 
     Armed, it waits until a run has been seen running, then for nothing to run and nothing to wait in the queue for
     STOP_GRACE_SECONDS on end (a failed or stopped last run counts as done: the instance would only sit there billing).
     Runs left waiting in a paused queue keep it from stopping: a pause is someone's decision to look first. tick()
-    is called by the WebUI's queue thread, so it works with no browser open."""
+    is called by the WebUI's queue thread, so it works with no browser open.
+
+    A stop that fails is tried again (RETRY_SECONDS) while it stays switched on. The file stays switched off in that
+    time: a stop whose answer was lost may have worked, and the instance must not stop again after its next start.
+    Beside that it holds "retry_boot", the start of the instance this was in: a WebUI that was restarted goes on trying
+    while that is still the same start.
+
+    A stop that vast.ai accepted is watched in the same way ("sent" in the file), since it may not happen: for
+    SENT_SETTLE seconds the switch shows off, as the instance is going down; still there after that, it shows on again
+    with the time to the next request, RETRY_SENT seconds after the last one with nothing running or waiting (as the
+    watchdog of rulz_agent.py does). Switching it off ends that too."""
+
+    SENT_SETTLE = 60.0
+    RETRY_SENT = 600.0  # rulz_agent.py's RETRY_FIRED
+    RETRY_SECONDS = (60, 120, 300, 600)  # after the first failed stop, the second, ...; the last one from then on
+    BOOT_SLACK = 5.0  # seconds two readings of one start may differ by, as rulz_agent.py's REBOOT_SLACK
 
     def __init__(self, path: Path = AUTOSTOP_FILE, grace: float = STOP_GRACE_SECONDS, stop=stop_instance):
         self.path, self.grace, self.stop = Path(path), grace, stop
         self.state = {"armed": False, "seen_running": False, "idle_since": None, "last": ""}
+        self.file_off = False  # switched off in the file only: a stop was sent and is tried again
+        self.in_file: dict = {}  # what the file holds instead of the values in memory (_save)
+        self.unsaved = False  # the last write failed: tick() tries it again
+        self.sent, self.sent_at = False, None  # a stop was accepted in this start of the instance, and when
+        self.trouble = ""  # what the owner is to be told (the WebUI sends it and empties this); once in one wait
         try:
             saved = json.loads(self.path.read_text(encoding="utf-8"))
             if isinstance(saved, dict):
                 self.state.update({k: saved[k] for k in self.state if k in saved})
+                was, boot = saved.get("retry_boot"), booted()
+                if type(was) in (int, float) and boot is not None and abs(boot - was) <= self.BOOT_SLACK:
+                    self.sent = saved.get("sent") is True
+                    self.state.update(armed=not self.sent, seen_running=True)
+                    self.file_off = True
         except (OSError, json.JSONDecodeError):
             pass
         self.state["idle_since"] = None  # the wait starts again in a restarted WebUI
+        self._no_retry()
 
-    def _save(self) -> None:
+    def _no_retry(self) -> None:
+        self.failures, self.retry_at = 0, None  # stops that failed in a row, and when the next one is sent
+        self.told = False
+
+    def _save(self, **other) -> None:
+        """other: values the file gets instead of the ones in memory."""
+        self.in_file = other
+        self._write()
+
+    def _write(self) -> None:
+        self.unsaved = True
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self.path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(self.state), encoding="utf-8")
+            tmp.write_text(json.dumps({**self.state, **self.in_file}), encoding="utf-8")
             os.replace(tmp, self.path)
-        except OSError:
-            pass
+            self.file_off, self.unsaved = bool(self.in_file), False
+        except OSError:  # a full disk, mostly: the switch is off, and a file that still says on would stop the
+            if not {**self.state, **self.in_file}["armed"]:  # instance again after each start. No file means off.
+                try:
+                    self.path.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
     @property
     def armed(self) -> bool:
         return bool(self.state["armed"])
 
+    @property
+    def active(self) -> bool:
+        """It may send a stop: switched on, or an accepted stop is being watched."""
+        return self.armed or self.sent
+
     def arm(self, running: bool = False) -> None:
+        self._no_retry()
+        self.sent = False
         self.state.update(armed=True, seen_running=bool(running), idle_since=None, last="")
         self._save()
 
     def disarm(self, note: str = "") -> None:
+        self._no_retry()
+        self.sent = False
         self.state.update(armed=False, seen_running=False, idle_since=None, last=note)
         self._save()
 
     def seconds_left(self, now: float | None = None) -> float | None:
-        """Seconds until the stop while the wait is on, else None."""
+        """Seconds until the stop (or the next try of one that failed) while the wait is on, else None."""
         since = self.state["idle_since"]
         if not self.armed or since is None:
             return None
-        return max(0.0, self.grace - ((time.time() if now is None else now) - since))
+        at = self.retry_at if self.retry_at is not None else since + (self.RETRY_SENT if self.sent else self.grace)
+        return max(0.0, at - (time.time() if now is None else now))
 
     def tick(self, running: bool, waiting: int, now: float | None = None,
              testing: bool = False) -> tuple[bool, str] | None:
         """One look at the queue. Returns stop()'s (ok, message) at the moment it stops the instance, else None.
         testing: a LoRA test or a Score sample folders run is on. It holds the stop off, as a waiting run does, but
         is no run of its own: a test alone never makes an armed instance stop."""
-        if not self.armed:
+        if self.unsaved:
+            self._write()
+        if not self.active:
             return None
         now = time.time() if now is None else now
+        if not self.armed:  # a stop was accepted: the instance should be going down
+            if self.sent_at is None:  # (a restarted WebUI)
+                self.sent_at = now
+            if now - self.sent_at < self.SENT_SETTLE:
+                if running or waiting or testing:
+                    self._no_retry()
+                    self.state["idle_since"] = None
+                elif self.state["idle_since"] is None:
+                    self.state["idle_since"] = now
+                return None
+            self.state.update(armed=True, last="vast.ai accepted the stop, but the instance is still on. It is asked "
+                                               "again.")
         if running:
-            if not self.state["seen_running"] or self.state["idle_since"] is not None:
+            self._no_retry()
+            if not self.state["seen_running"] or self.state["idle_since"] is not None or self.file_off:
                 self.state.update(seen_running=True, idle_since=None)
-                self._save()
+                if not self.sent:  # (an accepted stop may still happen: the file stays off for the next start)
+                    self._save()
             return None
         if waiting or testing or not self.state["seen_running"]:
+            self._no_retry()
             if self.state["idle_since"] is not None:
                 self.state["idle_since"] = None
+            if self.file_off and not self.sent:  # the tries are over: switched on in the file again
+                self._save()
             return None
         if self.state["idle_since"] is None:
             self.state["idle_since"] = now
             return None
-        if now - self.state["idle_since"] < self.grace:
+        if self.seconds_left(now) > 0:
             return None
-        self.disarm("stopping the instance")  # first: the instance must not stop again right after its next start
+        off = {"armed": False, "seen_running": False, "idle_since": None, "retry_boot": booted(),
+               "sent": self.sent}
+        # first, in the file: the instance must not stop again right after its next start
+        self._save(**off, last="stopping the instance")
         ok, message = self.stop()
-        self.state["last"] = message
-        self._save()
+        if not self.armed:  # switched off while the stop was sent
+            return ok, message
+        if not self.told and (self.sent or not ok):
+            self.told = True
+            self.trouble = f"vast.ai accepted an earlier stop, but the instance is still on. {message}" \
+                if self.sent else message
+        if ok:
+            self.sent, self.sent_at, self.failures, self.retry_at = True, now, 0, now + self.RETRY_SENT
+            self.state.update(armed=False, last=message)
+            self._save(**{**off, "sent": True})
+        else:
+            wait = self.RETRY_SECONDS[min(self.failures, len(self.RETRY_SECONDS) - 1)]
+            self.failures, self.retry_at = self.failures + 1, now + wait
+            self.state["last"] = f"{message} It is tried again in {wait // 60} min."
+            self._save(**off)
         return ok, message

@@ -233,8 +233,7 @@ def resolve_tokenizer(tokenizer_path: str, models_dir: str = "models") -> Path:
 
         log.info("Downloading the Qwen-Image 2.1 tokenizer to %s", local)
         tmp = Path(hf_snapshot(TOKENIZER_REPO, allow_patterns=[f"processor/{f}" for f in TOKENIZER_FILES]))
-        local.mkdir(parents=True, exist_ok=True)
-        for f in TOKENIZER_FILES:
-            if (tmp / "processor" / f).is_file():
-                (local / f).write_bytes((tmp / "processor" / f).read_bytes())
+        last = "tokenizer_config.json"  # what the check above looks for: in place only when the others are
+        sf.copy_whole({f: tmp / "processor" / f for f in sorted(TOKENIZER_FILES, key=lambda f: f == last)
+                       if (tmp / "processor" / f).is_file()}, local)
     return local

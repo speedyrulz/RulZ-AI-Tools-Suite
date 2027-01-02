@@ -7,6 +7,29 @@ export class ApiError extends Error {
   }
 }
 
+export const OFFLINE_TEXT = 'RulZ AI Trainer does not answer. Check that it is running; this page reconnects by itself.'
+
+/**
+ * No answer came (the Trainer is not running, or the connection broke). It is no ApiError on purpose: an ApiError means
+ * that the server answered, and a press that may have gone through without an answer keeps its start key.
+ */
+export class OfflineError extends Error {
+  readonly code = 'offline'
+  constructor(cause?: unknown) {
+    super(OFFLINE_TEXT, { cause })
+  }
+}
+
+/** fetch and its body; the browser's own "Failed to fetch" becomes an OfflineError, a cancelled request stays what it is. */
+async function ask(path: string, init: RequestInit): Promise<{ r: Response; body: unknown }> {
+  try {
+    const r = await fetch(path, init)
+    return { r, body: await parse(r) }
+  } catch (e) {
+    throw e instanceof TypeError ? new OfflineError(e) : e
+  }
+}
+
 async function parse(r: Response): Promise<unknown> {
   const text = await r.text()
   if (!text) return null
@@ -23,8 +46,7 @@ function fail(r: Response, body: unknown): never {
 }
 
 export async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
-  const r = await fetch(path, { cache: 'no-store', signal })
-  const body = await parse(r)
+  const { r, body } = await ask(path, { cache: 'no-store', signal })
   if (!r.ok) fail(r, body)
   return body as T
 }
@@ -32,8 +54,7 @@ export async function getJson<T>(path: string, signal?: AbortSignal): Promise<T>
 export async function sendJson<T>(method: 'POST' | 'PUT' | 'PATCH' | 'DELETE', path: string, data?: unknown): Promise<T> {
   const headers: Record<string, string> = { 'X-RulZ-Token': readToken() }
   if (data !== undefined) headers['content-type'] = 'application/json'
-  const r = await fetch(path, { method, headers, body: data === undefined ? undefined : JSON.stringify(data), cache: 'no-store' })
-  const body = await parse(r)
+  const { r, body } = await ask(path, { method, headers, body: data === undefined ? undefined : JSON.stringify(data), cache: 'no-store' })
   if (!r.ok) fail(r, body)
   return body as T
 }
@@ -55,8 +76,7 @@ export function runPath(id: string, rest = ''): string {
 
 /** A PUT with a raw body (an upload piece). Sends X-RulZ-Token like every write. */
 export async function putRaw<T>(path: string, body: Blob, signal?: AbortSignal): Promise<T> {
-  const r = await fetch(path, { method: 'PUT', headers: { 'X-RulZ-Token': readToken(), 'content-type': 'application/octet-stream' }, body, cache: 'no-store', signal })
-  const answer = await parse(r)
+  const { r, body: answer } = await ask(path, { method: 'PUT', headers: { 'X-RulZ-Token': readToken(), 'content-type': 'application/octet-stream' }, body, cache: 'no-store', signal })
   if (!r.ok) fail(r, answer)
   return answer as T
 }

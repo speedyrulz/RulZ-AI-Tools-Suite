@@ -31,6 +31,8 @@ LINK = "Its folder is a link to another folder."
 HOLDS = "Its folder holds other job folders."
 PROTECTED = "Its folder holds a folder RulZ AI Trainer itself uses."
 IN_USE = "A run that is running or waiting in the queue uses this folder."
+QUEUE_UNREAD = ("The run queue cannot be read, so a waiting run may use this folder. Try again in a minute to delete "
+                "its files too.")
 
 
 def _real(path) -> Path:
@@ -53,10 +55,10 @@ def _inside(inner: Path, outer: Path) -> bool:
     return a == b or a.startswith(b.rstrip("\\/") + os.sep)
 
 
-def folder_refusal(folder: Path, roots: list, protected: list, busy: set) -> str:
+def folder_refusal(folder: Path, roots: list, protected: list, busy: set | None) -> str:
     """Why this job folder is never deleted, or "". roots: the runs folders (a job folder is somewhere inside one);
     protected: folders that must survive (the app's folder, the run records folder, the runs folders themselves);
-    busy: the job names a running or waiting run uses."""
+    busy: the job names a running or waiting run uses, None when they are not known."""
     from rulztrainer import history as H
 
     if _is_link(Path(folder)):
@@ -68,6 +70,8 @@ def folder_refusal(folder: Path, roots: list, protected: list, busy: set) -> str
     for keep in [*real_roots, *(_real(p) for p in protected or [] if p is not None)]:
         if _inside(keep, real):
             return PROTECTED
+    if busy is None:
+        return QUEUE_UNREAD
     if real.name in busy or Path(folder).name in busy:
         return IN_USE
     try:
@@ -111,10 +115,12 @@ class Planner:
         except OSError:
             history_root = None
         self.protected = [hooks.app_root, history_root]
+        from .actions import names_in_use
+
         try:
-            self.busy = set(hooks.busy_job_names()) if hooks.busy_job_names is not None else set()
-        except Exception:  # noqa: BLE001
-            self.busy = set()
+            self.busy = names_in_use(hooks)
+        except Exception:  # noqa: BLE001  (not known: no folder is deleted)
+            self.busy = None
         self.taken: set[str] = set()  # the folders an earlier id of this request already stands for
 
     def row(self, run_id: str, sizes: bool) -> tuple[dict, Run | None, Path | None]:

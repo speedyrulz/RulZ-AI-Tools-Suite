@@ -19,7 +19,7 @@ import { openRunInTrain } from './trainActions'
 import type { MapsAnswer } from './mapsModel'
 import { Dialog, MenuItem, PopMenu, StateBadge } from './ui'
 import * as I from './icons'
-import { ApiError, runPath, sendJson } from './api'
+import { runPath, sendJson } from './api'
 import { COMPARE_READY, compareHref, replaceRunAddress, RUNS_HREF, runHref, View, VIEWS, VIEW_LABEL } from './route'
 import { navigate } from './nav'
 import { placeHref } from './router'
@@ -79,6 +79,7 @@ export function RunPage({ id, view }: { id: string; view: View }) {
   const [fdlg, setFdlg] = useState<'stop' | 'download' | 'forget' | 'removefiles' | null>(null)
   const gpus = useGpus(isLive && view === 'overview' && !remote)
   const [kill, setKill] = useState(false)
+  const [stopAsk, setStopAsk] = useState(false)
   const [busy, setBusy] = useState<'stop' | 'kill' | null>(null)
 
   useEffect(() => {
@@ -121,7 +122,7 @@ export function RunPage({ id, view }: { id: string; view: View }) {
       toast(r?.message ?? (what === 'stop' ? 'Stop requested. The LoRA is saved after the current step.' : 'The process was killed (no final save).'))
     } catch (e) {
       setBusy(null)
-      toast(e instanceof ApiError ? e.message : 'The request failed', 'error')
+      toast(e instanceof Error ? e.message : 'The request failed', 'error')
     }
   }
 
@@ -129,7 +130,7 @@ export function RunPage({ id, view }: { id: string; view: View }) {
     fn().then(() => {
       toast(done)
       if (leave) navigate(RUNS_HREF)
-    }, (e: unknown) => toast(e instanceof ApiError ? e.message : 'The request failed', 'error'))
+    }, (e: unknown) => toast(e instanceof Error ? e.message : 'The request failed', 'error'))
   }
   const moreItems = useMemo(() => {
     const items: MenuItem[] = []
@@ -144,7 +145,7 @@ export function RunPage({ id, view }: { id: string; view: View }) {
       items.push({
         label: 'Make report', icon: 'FileText', disabled: isLive, note: isLive ? 'Not while it is running' : undefined, onClick: () => {
           toast('Making the report. This can take a minute.')
-          fleetCalls.report(new KeyHolder(), key).then((r) => watchReport(r.job), (e: unknown) => toast(e instanceof ApiError ? e.message : 'The request failed', 'error'))
+          fleetCalls.report(new KeyHolder(), key).then((r) => watchReport(r.job), (e: unknown) => toast(e instanceof Error ? e.message : 'The request failed', 'error'))
         }
       })
       if (!isLive) items.push({ sep: true, label: '' }, { label: 'Forget', icon: 'EyeOff', onClick: () => setFdlg('forget') }, { label: 'Remove with downloaded files', icon: 'Trash', danger: true, onClick: () => setFdlg('removefiles') })
@@ -183,7 +184,7 @@ export function RunPage({ id, view }: { id: string; view: View }) {
       label: 'Make report', icon: 'FileText', disabled: noFiles || isLive, note: noFiles ? why : isLive ? 'Not while it is running' : undefined, onClick: () => {
         sendJson('POST', runPath(answer.canonical, '/report'))
           .then(() => toast('The run report was made in the run folder.'))
-          .catch((e: unknown) => toast(e instanceof ApiError ? e.message : 'The request failed', 'error'))
+          .catch((e: unknown) => toast(e instanceof Error ? e.message : 'The request failed', 'error'))
       }
     })
     if (canMeasureClarity(answer, state)) {
@@ -249,10 +250,10 @@ export function RunPage({ id, view }: { id: string; view: View }) {
             )}
             {isLive && !where.cloud && (
               <>
-                <button type="button" className="rz-btn rz-btn--secondary" disabled={busy != null} title="Stop after the current step and save the LoRA" onClick={() => call('stop')}>
+                <button type="button" className="rz-btn rz-btn--secondary" aria-disabled={busy != null || undefined} title="Stop after the current step and save the LoRA" onClick={() => { if (busy == null) setStopAsk(true) }}>
                   <I.Stop className="rz-icon" aria-hidden />{busy === 'stop' ? 'Stopping' : 'Stop and save'}
                 </button>
-                <button type="button" className="rz-btn rz-btn--danger" disabled={busy === 'kill'} title="End the process now, without a final save" onClick={() => setKill(true)}>
+                <button type="button" className="rz-btn rz-btn--danger" aria-disabled={busy === 'kill' || undefined} title="End the process now, without a final save" onClick={() => { if (busy !== 'kill') setKill(true) }}>
                   <I.X className="rz-icon" aria-hidden />Kill
                 </button>
               </>
@@ -312,6 +313,17 @@ export function RunPage({ id, view }: { id: string; view: View }) {
       {fdlg === 'download' && answer && <RunDownloadDialog id={answer.canonical} onClose={() => setFdlg(null)} onDone={q.reload} />}
       {fdlg === 'forget' && answer && <ForgetRunDialog keyName={fleetKey(answer.canonical)} name={name} onClose={() => setFdlg(null)} onDone={() => navigate(RUNS_HREF)} />}
       {fdlg === 'removefiles' && answer && <RemoveFleetRunsDialog runKeys={[fleetKey(answer.canonical)]} onClose={() => setFdlg(null)} onDone={() => navigate(RUNS_HREF)} />}
+      {stopAsk && isLive && (
+        <Dialog
+          title={`Stop ${name}?`}
+          desc={`The trainer saves the LoRA after the current step, then ends the run.${list.data?.queue.waiting.length && !list.data.queue.paused ? ' The next waiting run then starts.' : ''}`}
+          onClose={() => setStopAsk(false)}
+          foot={<>
+            <button type="button" className="rz-btn rz-btn--secondary" onClick={() => setStopAsk(false)}>Keep running</button>
+            <button type="button" className="rz-btn rz-btn--danger" onClick={() => { setStopAsk(false); call('stop') }}>Stop and save</button>
+          </>}
+        />
+      )}
       {kill && (
         <Dialog
           title="Kill this run?"

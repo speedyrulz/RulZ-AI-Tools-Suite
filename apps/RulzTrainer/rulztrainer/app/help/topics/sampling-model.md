@@ -22,9 +22,20 @@ Example: train on Base, preview on SFT.
 
 **Sampling model quant** (`sample_model_quant`, default auto) sets how the sampling model is stored in memory: auto, none, int8, int8_convrot or nvfp4. SDXL has no nvfp4.
 
-## Anima
+## Models that start with one
 
-For Anima, the Guided path sets Anima Turbo here. Its prompts are cached with Turbo's own adapter. Krea 2 Turbo is set the same way.
+A new setup sets a distilled sampling model by itself for these models, all at CFG 1:
+
+| Model you train | Sampling model | Steps |
+| --- | --- | --- |
+| Anima | Anima Turbo | 10 |
+| Z-Image Base | Z-Image Turbo | 8 |
+| FLUX 3 Klein Base | the distilled FLUX 3 Klein (gated) | 16 |
+| FLUX.2 Klein 9B Base | the distilled FLUX.2 Klein 9B (gated) | 4 |
+
+Anima's prompts are cached with Turbo's own adapter. Anima 2.9B has no distilled model and previews on itself.
+
+Krea 2 previews on the model you train, with its turbo LoRA. To preview on Krea 2 Turbo, set `krea/Krea-2-Turbo` here yourself.
 
 ## Limits
 

@@ -28,7 +28,7 @@ from .model import Flux2KleinTransformer
 log = logging.getLogger("rulztrainer")
 
 DIT_PREFIXES = ("model.diffusion_model.", "diffusion_model.")
-MARKER = "double_stream_modulation_img.lin.weight"  # Flux 1 has no such key; FLUX.2 dev has it too (see check_klein9b)
+MARKER = "double_stream_modulation_img.lin.weight"  # Flux 1 has no such key; FLUX.2 dev has it too (see klein_size)
 DIFFUSERS_MARKER = "double_stream_modulation_img.linear.weight"
 TEXT_DIM_9B = 12288  # Qwen3-8B's three stacked layers; FLUX.2 dev reads Mistral (15360), Klein 4B Qwen3-4B (7680)
 TEXT_DIM_4B = 7680  # Qwen3-4B's three stacked layers (3 x 2560)
@@ -142,11 +142,6 @@ def check_klein_size(state: dict, size: str | None = "9b") -> dict:
     return state
 
 
-def check_klein9b(state: dict) -> dict:
-    """The state dict when it is Klein 9B (kept for callers that name the size)."""
-    return check_klein_size(state, "9b")
-
-
 def _count(state: dict, pattern: str) -> int:
     n = 0
     while pattern.format(n) in state:
@@ -185,7 +180,7 @@ def load_transformer_file(path: str | Path, device, quant: str = "auto", dtype=t
         raise ValueError(f"{Path(path).name}: {e}") from e
     config = transformer_config_from_state(state)
     if quant == "auto" and not any(isinstance(v, Q.QuantWeight) for v in state.values()):
-        quant = resolve_quant("auto", quant_devices or device)
+        quant = resolve_quant("auto", quant_devices or device, size or klein_size(state))
     with torch.device("meta"):
         model = Flux2KleinTransformer.from_config(config)
     sf.install_state(model, state, quant, dtype, quant_filter=QUANT_FILTER, **sf.quant_target(device, quant_devices))
@@ -278,7 +273,7 @@ def resolve_tokenizer(tokenizer_path: str, models_dir: str = "models", size: str
             return cand.parent
     repo = TOKENIZER_REPO_4B if size == "4b" else TOKENIZER_REPO
     local = Path(models_dir) / f"tokenizer__{repo.split('/')[-1]}"
-    if not (local / "tokenizer_config.json").is_file():
+    if not sf.has_tokenizer(local):
         from ..downloads import hf_snapshot
 
         log.info("Downloading the %s tokenizer to %s", repo.split("/")[-1], local)

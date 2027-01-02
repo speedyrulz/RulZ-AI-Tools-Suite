@@ -78,6 +78,7 @@ Wan 2.2 models, LTX-2.3 and LTX-2.5.
 | The sampling **Shift** and skip-layer guidance | every model but MOSS-Image, the only one that reads them |
 | SDXL's prediction and zero-terminal-SNR options | other models |
 | Z-Image's Base / Turbo choice | other models |
+| Ideogram 4's guidance LoRA (`guidance_lora`) | other models |
 | Ostris MGIT's own settings (`mgit_*`) | other models |
 | The clip mode and the photo layers (`still_lora_targets`, `still_lora_blocks`) | still-image models |
 | Feed-forward chunk tokens (`ffn_chunk_rows`) | models other than MiniMax H3, P-H3-Image and MiniMax-H3-Image |
@@ -302,7 +303,7 @@ other kinds are for racing against it.
     trains at 1e-4, try 3e-6 to 1e-5, with alpha = rank. The run's log says so; no learning rate is changed for you.
   - Both are refused with other adapter kinds and with a fine-tune.
   - `nora` is also refused with the Keel optimizers and Hull, on the Wan 2.2 A14B expert pair, with `resume_from` and
-    with `weight_noise_mode: absolute`.
+    with `weight_noise_mode: absolute`. Ostris MGIT refuses both.
   - Continue a `nora` run from its training state (`resume_state`), only as a `nora` run.
   - In a race, set it per row, each with its own learning rate; in a relay race every row is `nora` or none is.
   - The evidence is from language models only. It has not been tested on real diffusion weights yet, so race it against
@@ -518,11 +519,13 @@ guesses them. There is no noise, so some settings have nothing to act on.
     about 1.5 GB of GPU memory and makes the steps that use it 70 to 80% longer, and 0 turns it off.
   - *Picture-feature cutoff* (`mgit_feature_cutoff`, 0.2) limits that to pictures with enough visible codes.
   - *Preview temperature* (`mgit_temperature` 1.0 to `mgit_temperature_end` 0.2) sets how freely previews pick codes.
-- **Greyed out.** LoRA Isolation's trigger-free pass, the identity and body losses, reward steps, the region prior,
-  region watch and steering, Band loss and the other loss weightings, region class weights, element boost, the EVA
-  start, the `keel5_fb`, `keel3_fb` and `hull` optimizers, the Keel face gain, parallel races, edit pairs, a full
-  fine-tune, and saving or stopping on the held-out score.
-  - The form says why at each one.
+- **Greyed out.** The form says why at each one:
+  - Losses: the identity and body losses, Band loss and the other loss weightings, signal correction noise, the Keel
+    face gain, LoRA Isolation's trigger-free pass.
+  - Regions: the region prior, region watch and steering, region class weights, element boost.
+  - Training: a full fine-tune, the EVA and NoRA starts, the `keel5_fb`, `keel3_fb` and `hull` optimizers, edit pairs,
+    reward steps, parallel races, saving or stopping on the held-out score.
+  - Previews: own sample noise levels, and the turbo and sampling LoRAs. There is no training adapter either.
 - **Still on.** Region weights, caption dropout, flips, the weight average, weight noise, likeness probes, samples,
   resume, block swap and races one after another.
 - **Training maps, region sweeps and held-out photos (since 4.123.0).** They work as for other models and only read;
@@ -754,6 +757,9 @@ training, picked greedily by the likeness probes at `soup_strengths` (1.0, 1.15,
 exact) as `<job>_soup.safetensors`. `scripts/soup.py` makes the plain average without the model. In the new UI, seed
 soup is also on the Compare page (**Average**). See [Character LoRAs](RulzTrainer-Character-LoRAs).
 
+A LoCon file (one that also trains convolutions larger than 1 x 1) is refused, here and in post-hoc EMA. A file that fits
+no layer of the run's model stops the run before anything renders.
+
 </details>
 
 ## Second stage: likeness reward fine-tuning
@@ -835,7 +841,7 @@ The everyday settings with their config names and defaults, for anyone who edits
 | `max_grad_norm` | 1.0 | Gradient clip (Hull has its own clip, `hull_clip`). |
 | `warmup_steps` | 50 | Steps of warm-up (`warmup_fraction` replaces it when above 0). |
 | `lora_rank`, `lora_alpha` | 16, 16 | LoRA size and scale (see [Adapter](#adapter)). |
-| `lora_dropout` | 0.0 | Dropout inside the LoRA. HRA refuses a value above 0. |
+| `lora_dropout` | 0.0 | Dropout inside the LoRA. It acts on LoRA, OFT + LoRA, LoRA + LoKr, OFT + LoRA + LoKr, DeLoRA and PSOFT. With LoKr, LoHa, GLoRA, OFT, BOFT and OFT + LoKr it does nothing, and the run says so. HRA refuses a value above 0. |
 | `module_dropout` | 0.0 | Skips whole LoRA layers at random on each batch, 0 to 0.9 (see [Module dropout](#module-dropout-41200)). |
 | `lora_targets`, `lora_blocks` | empty | Which layer groups and which blocks train (for example `0-41`, `21-41`, `10-31,40`, `even`, `odd`, `all` or `none`). Empty means the model's own default groups and all blocks. |
 | `train_text_embedder` | off | Also trains the small text projection inside the model. Refused on SDXL, Anima, LTX-2.3, LTX-2.5, Wan 2.2 A14B and Ostris MGIT. |
@@ -954,7 +960,7 @@ fill in Fizgig's values:
   - The mix of noise levels is the same as without buckets, with every sampler, shift and clean-end share. A training
     state remembers the order, so a resume continues it. The *reference* sampler is not bucketed. It is a race key.
   - Under *Advanced > Timesteps, loss weighting and gradients* on the Train tab.
-- **Smaller pictures on very noisy steps** (`high_noise_downscale`, 4.127.0, experimental; 0 = off): once the run is
+- **Smaller latents on high-noise steps** (`high_noise_downscale`, 4.127.0, experimental; 0 = off): once the run is
   past `high_noise_from` of its steps (0.25), a step whose noise levels are all above `high_noise_sigma` (0.5) trains
   on a smaller copy of the pictures (for example 0.875 of the width and height), cached once beside the full-size
   latents.
@@ -1002,7 +1008,7 @@ How often a checkpoint is saved and how many are kept. The final file and the be
 
 <details><summary>Checkpoints, training states and resuming</summary>
 
-- **Save every N steps** writes a checkpoint; **Checkpoints to keep** deletes the oldest beyond the newest N (0 keeps
+- **Save every N** (steps or epochs) writes a checkpoint; **Checkpoints to keep** deletes the oldest beyond the newest N (0 keeps
   all). The final file, the best-likeness file and a race's dropped files are never deleted. Since 3.18.0 it counts
   only this run's own checkpoints and states (and those it resumed from), so a job name used again neither deletes
   the new run's saves nor an earlier run's files.
@@ -1110,6 +1116,8 @@ two seeds; a later race on another set did not repeat it, one seed).
 - At half the rate, 5e-5 (v2.47.4, AdamW 8-bit), it held the face, was second only to Keel on likeness, and was the only run
   whose full-body test picture kept its framing and the outfit asked for.
 
+**Ideogram 4.** LoKr at factor 4, from community reports; not compared in RulZ AI Trainer.
+
 **Other models.** LoRA for a character: it reached likeness sooner than LoKr in RulZ AI Trainer's tests.
 
 </details>
@@ -1124,6 +1132,9 @@ Besides memory and speed settings, the Wizard starts a character from rank/alpha
 | Character on Ideogram 4.6 (since 4.147.0) | rank 128, plain AdamW, 1e-5 |
 | Character on Z-Image Base (since 4.147.0) | rank 16 at 2e-4 |
 | Character on Qwen-Image 2.1 | rank 8 at 2e-4 |
+| Character on Ideogram 4 | LoKr factor 4, Automagic 3 from 1e-5 (AdamW 8-bit at 5e-5 with LoRA Isolation on) |
+| Character on Anima | rank 16, Muon, 1e-4 |
+| Character on FLUX.2 Klein, Z-Image Turbo, the MiniMax H3 models or Ostris MGIT | rank 16 at 1e-4 |
 | Full fine-tune | Adafactor at 1e-5 |
 | Full fine-tune of FLUX.2 Klein 9B or 4B (since 4.148.0) | Adafactor at 2e-6 |
 | Full fine-tune of Z-Image or MiniMax-H3-Image | Adafactor at 5e-5 |
@@ -1152,8 +1163,8 @@ Besides memory and speed settings, the Wizard starts a character from rank/alpha
 
 ## Samples
 
-The preview pictures made during training. They use each model's fast turbo LoRA where there is one, so they render in
-a few steps.
+The preview pictures made during training. Most models that have a fast turbo LoRA use it, so they render in a few
+steps. A new setup on Ideogram 4 or SDXL starts without it.
 
 ### Preview recipe: Fizgig or Classic (5.32.0)
 
@@ -1185,7 +1196,8 @@ The files and values below are the Classic ones.
 
 Samples and probes use each model's own **turbo LoRA** by default, where it has one, so they render in 4 to 12 steps
 (see [Getting started](RulzTrainer-Getting-started#which-model)), at an aspect ratio and a resolution in megapixels
-that you choose. Turn the turbo LoRA off in the Samples settings to sample the plain model with its full steps and
+that you choose. Ideogram 4 is the exception: a new setup starts with its turbo LoRA off, because community reports say
+it spoils character LoRAs. Turn the turbo LoRA off in the Samples settings to sample the plain model with its full steps and
 guidance.
 
 When you train on a Turbo model (Krea 2 Turbo, Qwen-Image 2.1 Turbo) or sample with one, no turbo LoRA is added: the
@@ -1368,7 +1380,7 @@ The *Trigger word* map is coloured from its quietest area up (3.7.1). On some mo
 word's attention is spread almost evenly, and counted from zero the whole picture came out one colour. The map now
 shows where the word gets more attention than elsewhere, not how much it gets in all.
 
-To fetch a cloud run's maps: `rulz_remote.py pull JOB --what maps` (since 2.47.1).
+To fetch a cloud run's maps: `python scripts/vast/rulz_remote.py pull JOB --what maps` (since 2.47.1).
 
 The captures only watch: no gradients, the model's random state is put back afterwards, the weight average is used as
 for samples, and compiled blocks run uncompiled while capturing. If a capture fails, the maps switch off for the rest
@@ -1721,6 +1733,9 @@ picture is then compared with its own first sweep.
 **Why hold photos out.** A training picture getting better only shows that the model fits that picture. A photo the
 model never trained on getting better shows it has learned the person. The difference between the two is memorising.
 The log gives both, per part, after every sweep.
+
+**After a resume from an older step** the sweeps made after that step are dropped, with the best score and the patience
+they counted. The region watch drops its later epochs and steering weights in the same way. The log says how many.
 
 </details>
 
@@ -2510,7 +2525,7 @@ memory](RulzTrainer-Models-and-memory) explains which to use on which card.
 | `checkpoint_keep_blocks` | -1 | With checkpointing, blocks that keep their activations instead of recomputing: -1 as many as the free memory allows (measured), 0 none, N the last N. SDXL takes -1 or 0 only. |
 | `block_swap`, `block_swap_compile` | 0, off | Frozen blocks wait in RAM and stream to the GPU as they run; with `block_swap_compile` each block's forward is compiled too (experimental). One GPU only; not with a fine-tune; not on SDXL or Wan 2.2 A14B. |
 | `activation_offload` | off | Checkpointed blocks' saved inputs wait in pinned RAM until the backward (experimental). |
-| `checkpoint_save_attention` | off | Checkpointed blocks keep their attention outputs so the backward skips recomputing attention: same gradients, more memory per block (experimental, untested). |
+| `checkpoint_save_attention` | off | Checkpointed blocks keep their attention outputs so the backward skips recomputing attention: same gradients, more memory per block (experimental; 2.5 to 5.8% faster on an RTX 5090 with every block checkpointed, see [Models and memory](RulzTrainer-Models-and-memory)). |
 | `ffn_chunk_rows` | 0 | MiniMax H3 models only: each block's feed-forward runs this many tokens at a time (256 to 65536; 2048 is a start), each piece recomputed in the backward, for less VRAM on long clips and large pictures. Same results, one more pass of the feed-forward; not in compiled or block-swapped blocks (4.158.0, experimental, not measured on a GPU). |
 | `oom_retries` | 3 | See [Saving](#saving). |
 | `text_encoder_device` | `auto` | Where the text encoder runs: `auto` (split across GPUs and CPU), `cuda:0`, `cuda:1` or `cpu`. |
@@ -2771,6 +2786,8 @@ When you have a config ready, the check run cases `ltx23_stills` and `ltx23_clip
   - The text encoder is Gemma 3 12B from Comfy-Org/ltx-2: fp8_scaled 13.2 GB (default), bf16 24.4 GB or fp4_mixed 9.4
     GB; the tokenizer is rebuilt from that file.
   - The nvfp4 file and LTX-2.0 are refused.
+  - `model_path` and `sample_model_path` take a local file or folder, `Lightricks/LTX-2.3` or `Lightricks/LTX-2.3-fp8`.
+    Anything else is an error that names the setting.
 - **LTX-2.5 files.** Only the gated diffusers repo Lightricks/LTX-2.5-Diffusers (`model_source: hf`).
   - Accept the licence on Hugging Face and run `hf auth login` before the first download. Choosing LTX-2.5 in the
     WebUI switches to Hugging Face and hides the single-file fields.
@@ -2813,8 +2830,6 @@ When you have a config ready, the check run cases `ltx23_stills` and `ltx23_clip
 Teaches FIBO 2.0 an edit from before-and-after picture pairs. Not yet tested on the real model.
 
 <details><summary>Folder layout, pairing and what an edit run refuses</summary>
-
-FIBO 2.0 can train edit LoRAs from before / after picture pairs. Not yet tested on the real model.
 
 - **Folder layout.** The training picture is the result after the edit (`dataset/photo.png`). Its control picture,
   the picture before the edit, sits in a subfolder of the dataset with the same relative path and file name

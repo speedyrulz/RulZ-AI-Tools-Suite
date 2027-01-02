@@ -32,6 +32,7 @@ from . import capabilities
 from . import cep
 from . import checkpointing as ckpt
 from . import clarity as clarity_mod
+from .combined import has_part
 from . import compiling
 from . import delora as delora_mod
 from . import eva
@@ -550,6 +551,27 @@ class Status:
             log.debug("status write skipped: %s", e)
 
 
+def side_job_kind(what: str) -> str:
+    """The job a side job's name ("Saving at step 500") stands for, whatever its step: what its error is kept and taken
+    away under. Every way to save, and to render samples or a probe, is one job each."""
+    for word, kind in (("state", "state"), ("sav", "save"), ("sampl", "samples"), ("probe", "probe")):
+        if word in what.lower():
+            return kind
+    return re.sub(r" (?:at|of) step \d+", "", what)
+
+
+# These can be out on another GPU or PC: their side job also succeeds when it only starts one or finds none in yet, so
+# what takes the result in clears the error (_side_job_worked), not the side job
+SIDE_JOBS_ELSEWHERE = ("samples", "probe", "The sweep and maps results")
+
+
+def dropout_unused(cfg) -> bool:
+    """lora_dropout is set but the adapter has no part that it acts on: only a LoRA pair (alone or in a combined kind),
+    DeLoRA and PSOFT drop their input (lora.LoRALinear._added)."""
+    return (cfg.lora_dropout > 0 and not cfg.finetune and cfg.network_type not in ("lora", "delora", "psoft")
+            and not has_part(cfg.network_type, "lora"))
+
+
 def network_metadata(kind: str, rank: int, alpha: float, factor: int, block: int, constraint: float) -> dict:
     """ss_network_dim / ss_network_alpha of a saved adapter: a LoKr's factor, an OFT's or BOFT's block size and
     constraint, else the rank and alpha. A DeLoRA, PSOFT or HRA file is a plain LoRA at scale 1: alpha = rank."""
@@ -888,10 +910,11 @@ def _adam_betas(cfg: TrainConfig) -> tuple[float, float]:
     return (float(cfg.adam_beta1), float(cfg.adam_beta2))
 
 
-def build_optimizer(cfg: TrainConfig, params, pairs=None, ref_norms=None, scales=None):
+def build_optimizer(cfg: TrainConfig, params, pairs=None, ref_norms=None, scales=None, start_lr: float | None = None):
     """`params` may be a list of tensors or a list of param-group dicts (LoRA+). `pairs`: the (lora_down, lora_up)
     pairs among them (lora.lora_pairs), which Keel preconditions; the other optimizers ignore them. `ref_norms` and
-    `scales`: each pair's frozen-weight norm and alpha / rank, for Hull."""
+    `scales`: each pair's frozen-weight norm and alpha / rank, for Hull. `start_lr`: the rate Automagic and Keel start
+    at when it is not the run's learning_rate (a fine-tune's next window); their floor stays the run's."""
     name, lr, wd = trained_optimizer(cfg)  # (the optimizer effective_optimizer picks, with lr_alpha_scale applied)
     if name not in ("adamw", "adamw8bit") and (cfg.adam_beta1, cfg.adam_beta2, cfg.adam_eps) != (0.9, 0.99, 1e-8):
         log.info("adam_beta1 / adam_beta2 / adam_eps are ignored with %s (they set adamw and adamw8bit only)", name)
@@ -980,7 +1003,7 @@ def build_optimizer(cfg: TrainConfig, params, pairs=None, ref_norms=None, scales
                 log.warning("automagic_lr_reset: reset value %g is below the floor (Min lr %g); the reset will land "
                             "on %g (lower automagic_min_lr to allow a lower reset)", reset_target, floor, floor)
         on_a5 = name in ON_A5
-        kw = dict(lr=cfg.learning_rate, min_lr=floor, max_lr=cfg.automagic_max_lr,
+        kw = dict(lr=cfg.learning_rate if start_lr is None else start_lr, min_lr=floor, max_lr=cfg.automagic_max_lr,
                   weight_decay=cfg.weight_decay, fused=False)
         if not on_a5:  # Automagic 3's sign history and trust region (Automagic 5 has neither)
             kw.update(polarity_history=cfg.automagic_polarity_history, clip_threshold=cfg.automagic_clip_threshold)
@@ -1770,18 +1793,76 @@ class Trainer(RaceParallelMixin):
 
     def _likeness_notice(self, text: str, first: bool = False) -> None:
         """Add a sentence to the Monitor's likeness notice (status likeness_notice): which scoring is off in this run,
-        why and what to do. Keeps what is there, never the same sentence twice; no status, nothing to show. first: before
-        what is there (the Monitor shows one line until it is clicked, so the worst news leads)."""
+        why and what to do."""
+        self._add_notice("likeness_notice", text, first)
+
+    def _training_notice(self, text: str) -> None:
+        """Add a sentence to the Monitor's training notice (status training_notice): which settings of this run are off
+        or have no effect, why and what to do."""
+        self._add_notice("training_notice", text)
+
+    def _add_notice(self, key: str, text: str, first: bool = False) -> None:
+        """Add a sentence to a notice of the status. Keeps what is there, never the same sentence twice; no status,
+        nothing to show. first: before what is there (the Monitor shows one line until it is clicked, so the worst news
+        leads)."""
         status = getattr(self, "status", None)
         if status is None:
             return
         data = getattr(status, "data", None)
-        mine = self.__dict__.get("_likeness_notes", [])  # what a status without data (a test's) cannot give back
-        old = str(data.get("likeness_notice") or "") if isinstance(data, dict) else " ".join(mine)
+        notes = self.__dict__.setdefault("_notes", {})  # what a status without data (a test's) cannot give back
+        mine = notes.get(key, [])
+        old = str(data.get(key) or "") if isinstance(data, dict) else " ".join(mine)
         if text in old:
             return
-        self._likeness_notes = [text, *mine] if first else [*mine, text]
-        status.update(likeness_notice=" ".join(filter(None, [text, old] if first else [old, text])))
+        notes[key] = [text, *mine] if first else [*mine, text]
+        status.update(**{key: " ".join(filter(None, [text, old] if first else [old, text]))})
+
+    def _setting_off(self, names: list[str], why, fix: str = "", effect: str = "") -> None:
+        """The training notice for settings this run was asked for and goes on without. names: as in config.yaml;
+        why: the error, or a text; fix: what to do (default: what fits the error); effect: what follows from it."""
+        if not names:
+            return
+        reason, download = (why, False) if isinstance(why, str) else self._notice_why(why)
+        fix = fix or (RETRY_FIX if download else "fix this and start the run again")
+        effect = effect or "Training goes on without " + ("it" if len(names) == 1 else "them")
+        self._training_notice(f"Off in this run: {', '.join(names)} ({reason.rstrip('.')}). {effect}. To change that, "
+                              f"{fix}.")
+
+    def _row_configs(self) -> list:
+        """The configurations that train: a race's rows, else the run's own."""
+        return [r[1] for r in self.race_rows] if self.race_rows is not None else [self.cfg]
+
+    def _note_dropout(self) -> None:
+        """lora_dropout on an adapter that has nothing to drop: said, not refused (older configs hold it)."""
+        kinds = sorted({c.network_type for c in self._row_configs() if dropout_unused(c)})
+        if kinds:
+            text = (f"lora_dropout has no effect with network_type {', '.join(kinds)}: it acts only on a LoRA part, "
+                    "DeLoRA and PSOFT. Training goes on without dropout. Set lora_dropout to 0, or use module_dropout.")
+            log.warning("%s", text)
+            self._training_notice(text)
+
+    def _no_person_masks(self, why) -> None:
+        """No backend could make the person masks: name the settings that read them."""
+        rows, names = self._row_configs(), []
+        if any(c.region_weights for c in rows):
+            names += ["body_loss_weight", "background_loss_weight"]
+        names += [k for k in ("attn_localize", "body_align") if any(getattr(c, k) for c in rows)]
+        if any(c.keel_face_gain > 0 and c.keel_body_weight > 0 and effective_optimizer(c)[0] in KEEL_FB for c in rows):
+            names.append("keel_body_weight")
+        self._setting_off(names, why, effect=(
+            "There are no person masks, so these settings cannot tell the body from the background; only the face, "
+            "where one was found, still counts"))
+
+    def _no_parts_maps(self, why) -> None:
+        """The picture parser could not start: name the settings of this run that need it."""
+        rows = self._row_configs()
+        # (a race has no region watch and no steering anyway)
+        names = [k for k in (*(("region_watch", "region_steer") if self.race_rows is None else ()),
+                             "region_class_weights", "element_boost", "region_sweep_every", "holdout_images",
+                             "holdout_percent") if any(getattr(c, k) for c in rows)]
+        held = any(c.holds_out() for c in rows)
+        self._setting_off(names, why, effect="Training goes on without them" + (
+            ", and no photo is held out: every photo trains" if held else ""))
 
     @staticmethod
     def _notice_why(err) -> tuple[str, bool]:
@@ -1884,7 +1965,8 @@ class Trainer(RaceParallelMixin):
                 try:
                     from .bodysim import BodyScorer, available
 
-                    if available()[0]:
+                    ok, msg = available()
+                    if ok:
                         bs = BodyScorer(cfg.models_dir, progress=self._stage_progress)
                         holder.append(bs)
 
@@ -1895,10 +1977,12 @@ class Trainer(RaceParallelMixin):
                             return R.person_mask_from_landmarks(lm[0], lm[1], img.width, img.height)
                     else:
                         log.warning("No person-mask backend (mediapipe/SAM 3): body_loss_weight ignored")
+                        self._no_person_masks(msg)
                 except Exception as e:  # noqa: BLE001
                     log.warning("MediaPipe unavailable for person masks (%s); body_loss_weight ignored", e)
+                    self._no_person_masks(e)
             parts_fn = None
-            rows_cfg = [r[1] for r in self.race_rows] if self.race_rows is not None else [cfg]
+            rows_cfg = self._row_configs()
             if any(c.wants_parts() for c in rows_cfg):
                 parts_fn = R.PartsParser(cfg.models_dir, progress=self._stage_progress)
             elif any(c.wants_part_maps() for c in rows_cfg):  # the region watch, steering, fixed class weights
@@ -1909,6 +1993,7 @@ class Trainer(RaceParallelMixin):
                     log.warning("The region watch, region steering, region_class_weights and element boost are off: the "
                                 "picture parser could not start (%s); training goes on without them",
                                 self.region_watch_off)
+                    self._no_parts_maps(e)
             self.status.update(stage="building region weight maps")
             fns = None
             side = self.side_devices()
@@ -1929,6 +2014,11 @@ class Trainer(RaceParallelMixin):
                                                  progress=lambda i, n: self.status.update(step=i, total=n),
                                                  person_mask_fns=fns,
                                                  parts_fn=parts_fn if rcfg.wants_part_maps() else None)
+                    if counts.get("mask_failed"):
+                        self._training_notice(
+                            f"{counts['mask_failed']} of {len(ritems)} training pictures have no person mask, because "
+                            f"making it failed (train.log names them): in those the body counts as background. "
+                            f"Training goes on. To try them again, start the run again.")
                     if rcfg.wants_parts():  # region_weights is refused here: Hull's gains are the only weighting
                         log.info("Region maps ready (new this run): %s; Hull gains body %.2g / background %.2g",
                                  counts, rcfg.hull_gain_body, rcfg.hull_gain_background)
@@ -2540,6 +2630,7 @@ class Trainer(RaceParallelMixin):
                      "on" if cfg.int8_matmul else "off", cfg.int8_backward)
         if n_fp4:
             self._log_nvfp4(n_fp4)
+        self._note_dropout()
         blocks = lora_mod.parse_blocks(cfg.lora_blocks, self._n_blocks(model))
         if self.race_rows:  # wrappers over every configuration's modules
             blocks = self._race_lora_layout(model)
@@ -2893,6 +2984,10 @@ class Trainer(RaceParallelMixin):
             self.dp.sync_weights()
         if cfg.selftrain:
             self._selftrain_setup(step)
+        for path in (*cfg.soup_files, *cfg.noise_files):  # one that does not fit ends the run before anything renders
+            self.arch.check_lora_file(path, model=model)
+            with self._probe_lora(model, path):
+                pass
         if cfg.soup_files:  # a greedy soup of finished LoRAs instead of training
             self._soup_stage(model)
             return
@@ -3989,8 +4084,9 @@ class Trainer(RaceParallelMixin):
             lr = float(prev.get_avg_learning_rate())
             log.info("Fine-tune: the next window starts at the adapted lr %.2e", lr)
         # the optimizer's weight decay would shrink the model's weights toward zero: off (finetune_anchor instead)
-        optimizer = build_optimizer(dataclasses.replace(cfg, weight_decay=0.0, learning_rate=lr),
-                                    [{"params": params, "lr": lr, "name": "finetune"}])
+        # (the carried lr is no start rate of the run's: read as one, each window set its floor to a fifth of it)
+        optimizer = build_optimizer(dataclasses.replace(cfg, weight_decay=0.0),
+                                    [{"params": params, "lr": lr, "name": "finetune"}], start_lr=lr)
         scheduler = build_scheduler(cfg, optimizer, offset=step)
         self.status.update(finetune={"window": i + 1, "windows": len(self.ft.windows), "cycle": self.ft.cycles + 1,
                                      "layers": len(self.ft.windows[i]), "rotate_steps": self.ft_rotate_steps})
@@ -4077,7 +4173,8 @@ class Trainer(RaceParallelMixin):
             log.info("Saved the fine-tune's deltas %s (%.1f GB)", dpath, dpath.stat().st_size / 1e9)
             if str(dpath) not in self.status.data["saved"]:
                 self.status.data["saved"].append(str(dpath))
-        self.ft_pending_save = False
+        if not label:  # (a best file is no step checkpoint: one that waits for the end of the cycle still comes)
+            self.ft_pending_save = False
         self.status.write()
         return first
 
@@ -4431,13 +4528,41 @@ class Trainer(RaceParallelMixin):
     def _side_job(self, what: str, job, fallback=None):
         """Run a render between training steps (samples, a probe, a self-training round): when it fails, that round is
         lost and training goes on. The renders restore the model and the memory they took as they unwind."""
+        kind = side_job_kind(what)
         try:
-            return job()
+            result = job()
+            if kind not in SIDE_JOBS_ELSEWHERE:
+                self._side_job_worked(kind)
+            return result
         except Exception as e:  # noqa: BLE001
             log.exception("%s failed; training goes on without it", what)
-            self.status.update(stage="training", side_job_error=f"{what}: {type(e).__name__}: {e}")
+            self.status.update(stage="training",
+                               side_job_error=self._side_job_errors(kind, f"{what}: {type(e).__name__}: {e}"))
         free_cuda()  # (after the except block: inside it the error's traceback still held the failed render's tensors)
         return fallback
+
+    def _side_job_errors(self, kind: str, text: str) -> str:
+        """Keep a side job's last error and return what the Monitor shows: the last one of every job that has not worked
+        since, the newest last, so a failed save stays there when a probe fails after it."""
+        errors, key = self.__dict__.setdefault("_side_errors", {}), self._side_job_key(kind)
+        errors.pop(key, None)
+        errors[key] = text
+        return " | ".join(errors.values())
+
+    def _side_job_key(self, kind: str) -> tuple:
+        """A side job's own place among the errors: in a race each configuration's saves and probes are its own."""
+        return getattr(getattr(getattr(self, "race", None), "active", None), "name", ""), kind
+
+    def _side_job_worked(self, kind: str) -> None:
+        """A side job worked again: its error leaves the Monitor, the other jobs' stay."""
+        errors = self.__dict__.get("_side_errors")
+        if not errors or errors.pop(self._side_job_key(kind), None) is None:
+            return
+        if errors:
+            self.status.update(side_job_error=" | ".join(errors.values()))
+        else:
+            self.status.data.pop("side_job_error", None)  # (the pages show nothing for it then)
+            self.status.update()
 
     # ------------------------------------------------------------ Save now and Sample now (livereq.py)
     def _offer_requests(self, on: bool = True, final_samples: bool = True) -> None:
@@ -4505,6 +4630,7 @@ class Trainer(RaceParallelMixin):
 
         if self.save_fails >= SAVE_FAIL_LIMIT - 1:
             job()  # (raises when it fails again)
+            self._side_job_worked("save")
             return
         self._side_job(f"Saving at step {step}", job)
         if self.save_fails and getattr(self, "ft", None) is not None:
@@ -6855,17 +6981,22 @@ class Trainer(RaceParallelMixin):
             if not paths:
                 raise first
             self._samples_missing(jobs, paths, f"{type(first).__name__}: {first}")
+        else:
+            self._side_job_worked("samples")
         return paths
 
     def _samples_missing(self, jobs, paths, why: str) -> None:
-        """Say that a sample round came in without some of its pictures (nothing when they are all there)."""
+        """Say that a sample round came in without some of its pictures. When they are all there, an earlier round's
+        error is over."""
         if len(paths) >= len(jobs):
+            self._side_job_worked("samples")
             return
         there = set(paths)
         gone = [(j.shown or j.prompt)[:80] for j in jobs if str(j.out_path) not in there]
         log.warning("%d of %d samples did not render (%s); the others are kept. Missing: %s", len(gone), len(jobs), why,
                     " | ".join(gone))
-        self.status.update(side_job_error=f"{len(gone)} of {len(jobs)} samples did not render: {why}")
+        self.status.update(side_job_error=self._side_job_errors(
+            "samples", f"{len(gone)} of {len(jobs)} samples did not render: {why}"))
 
     def _save_sound_clip(self, slot, job, frames, sound) -> None:
         """The clip with its sound as an MP4 beside the animated WebP (the same name, .mp4). A sound or encoder
@@ -7045,7 +7176,7 @@ class Trainer(RaceParallelMixin):
         resume = bool(cfg.resume_state) and step > 0
         if not resume:  # (a plain run's sweep is fresh: no race configuration's files from an earlier run)
             self._clear_sweep_files(plain=False)
-        self.sweep = self._make_sweep(cfg, resume=resume)
+        self.sweep = self._make_sweep(cfg, resume=resume, resume_step=step if resume else None)
 
     def _sweep_pictures(self, train_items, cfg) -> tuple[list, list]:
         """(the training pictures, the held-out ones) a sweep reads: every photo once (not its crops or flips), the
@@ -7075,10 +7206,10 @@ class Trainer(RaceParallelMixin):
         return int(sides[-1]) if cfg.step_up_by_holdout() and sides else None
 
     def _make_sweep(self, cfg, resume: bool = False, tag: str = "", extra: dict | None = None, label: str = "",
-                    copies: int | None = None):
+                    copies: int | None = None, resume_step: int | None = None):
         """A RegionSweep over the batcher's training pictures and the held-out ones, or None when it cannot run
         (logged). tag / extra / label: a race configuration's own sweep (its files, its row keys, its name in the log);
-        copies: see _maps_epoch_steps."""
+        copies: see _maps_epoch_steps. resume_step: the step a resumed run goes on from."""
         from .regions import load_region_map
 
         reader = reader_of(getattr(self, "arch", None))  # (how this family's model is read: noise, or hidden codes)
@@ -7107,7 +7238,8 @@ class Trainer(RaceParallelMixin):
                                             resume=resume,
                                             patience=0 if tag or staged else cfg.holdout_patience, tag=tag,
                                             extra=extra, sigmas=levels, reader=reader,
-                                            side=self._sweep_side(cfg) if staged else None, stages=staged)
+                                            side=self._sweep_side(cfg) if staged else None, stages=staged,
+                                            resume_step=resume_step)
             missing = len(probes) - len(sweep.probes)
             log.info("Region sweep on%s: %d training pictures%s and %d held-out, every %d steps%s at %d fixed %ss%s%s",
                      f" for {label}" if label else "", len([p for p in sweep.probes if not p["held"]]),
@@ -7479,7 +7611,9 @@ class Trainer(RaceParallelMixin):
         if self.region_watch_off:
             return None
         steer = cfg.region_steer_settings()
-        watch = regionwatch.RegionWatch(items, self.job_dir, resume=bool(cfg.resume_state) and step > 0, steer=steer)
+        resume = bool(cfg.resume_state) and step > 0
+        watch = regionwatch.RegionWatch(items, self.job_dir, resume=resume, steer=steer,
+                                        resume_step=step if resume else None)
         rules = [] if not watch.steer else [text for text, on in (
             (f"cap {steer['cap']:g}", steer["cap"] > 0), (f"ahead {steer['ahead']:g}", steer["ahead"] > 0),
             (f"boost {steer['boost']:g}", steer["boost"] > 0), (f"prior {steer['prior']:g}", steer["prior"] > 0),
@@ -8296,6 +8430,7 @@ class Trainer(RaceParallelMixin):
         ok, msg = bodysim.available()
         if not ok:
             log.warning("%s; body alignment has no targets", msg)
+            self._setting_off(["body_align"], msg, "install the body libraries and start the run again")
             return
         self.status.update(stage="embedding the photos' bodies")
         scorer = bodysim.AppearanceScorer(self.cfg.models_dir, self.cfg.body_device,
@@ -9168,20 +9303,32 @@ class Trainer(RaceParallelMixin):
     def _soup_probe(self, model, path, tag: str, n_seeds: int | None = None):
         """Probe the model with a LoRA file attached as an extra (the training adapter is untouched and still
         zero), then take it off again. Returns the raw (face, body, per-seed scores); n_seeds overrides probe_seeds."""
-        from .lora import LoRALinear
-
-        models = [m for m, _, _ in self.replicas] or [model]
         self.arch.check_lora_file(path, model=model)
-        sizes = {id(mod): (len(mod.extras), len(mod.extra_biases)) for m in models for mod in m.modules()
-                 if isinstance(mod, LoRALinear)}
-        diffs = {id(m): len(m.__dict__.get("_rz_param_diffs", [])) for m in models}  # the file's norm offsets too
-        try:
-            for m in models:
-                lora_mod.attach_extra_lora(m, str(path), 1.0, rename=getattr(self.arch, "lora_module_name", None),
-                                           convert=getattr(self.arch, "extra_lora_converter", None))
+        with self._probe_lora(model, path):
             self._free_for_rendering()
             with lora_mod.frozen_adapters(), self._sampling_slots(model, 0) as slots:
                 face, body, _, seeds = self._probe_with(slots, 0, tag=tag, n_seeds=n_seeds)
+        return face, body, seeds
+
+    @contextlib.contextmanager
+    def _probe_lora(self, model, path):
+        """A finished LoRA on the model (and its copies) as an extra inside the block, off again after it. ValueError
+        when none of its layers is in this model: the base model would be scored under the file's name."""
+        from .lora import LoRALinear
+
+        models = [m for m, _, _ in self.replicas] or [model]
+        sizes = {id(mod): (len(mod.extras), len(mod.extra_biases)) for m in models for mod in m.modules()
+                 if isinstance(mod, LoRALinear)}
+        lists = ("_rz_param_diffs", "_rz_conv_extras")  # the file's norm offsets and Conv2d layers too
+        kept = {(id(m), k): len(m.__dict__.get(k, [])) for m in models for k in lists}
+        try:
+            for m in models:
+                n = lora_mod.attach_extra_lora(m, str(path), 1.0, rename=getattr(self.arch, "lora_module_name", None),
+                                               convert=getattr(self.arch, "extra_lora_converter", None))
+                if not n:
+                    raise ValueError(f"{Path(path).name} matches no layer of this {self.arch.label} model, so it "
+                                     f"cannot be scored: pick LoRAs made for it (soup_files / noise_files)")
+            yield
         finally:
             for m in models:
                 for mod in m.modules():
@@ -9189,9 +9336,9 @@ class Trainer(RaceParallelMixin):
                         n_e, n_b = sizes.get(id(mod), (0, 0))
                         del mod.extras[n_e:]
                         del mod.extra_biases[n_b:]
-                if "_rz_param_diffs" in m.__dict__:  # (_probe_with switched the extras off: the weights are back)
-                    del m.__dict__["_rz_param_diffs"][diffs.get(id(m), 0):]
-        return face, body, seeds
+                for k in lists:  # (_probe_with switched the extras off: the weights are back)
+                    if k in m.__dict__:
+                        del m.__dict__[k][kept[id(m), k]:]
 
     def _likeness_scale(self):
         """The scale the samples' scores are normalized on: the probe controller's (its floors from the step-0
@@ -9817,13 +9964,13 @@ class Trainer(RaceParallelMixin):
         log.info("Keel lookahead: timestep sampling %s -> %s at step %d (stage %d of %d, pull lr %s), %s", frm, to,
                  self.la_now, self.ts_stage + 1, len(switches) + 1, f"{lr:g}" if lr > 0 else "as set",
                  "after its step limit" if why == "limit" else "the score stalled")
+        self._la_hold_refresh()
         if not self._la_pending():  # the last type: the early stops count from here
             if self.controller is not None:
                 self.controller.since_improve = 0
                 self.controller.stage_since_improve = 0
             if self.sweep is not None:
                 self.sweep.restart_patience()
-        self._la_hold_refresh()
         self.status.update(timestep_stage=self._ts_status())
         self._save_switch_lora(self.ts_stage, frm, to)
         return frm, to
@@ -10051,6 +10198,7 @@ class Trainer(RaceParallelMixin):
         cfg = self.cfg
         now = step if now is None else now
         self.last_probe = (face, body, images, seeds)
+        self._side_job_worked("probe")
         rec, actions = self.controller.update(step, face, body, images, seeds)
         self.last_probe_rec, self.last_probe_step = rec, step  # (the reward stage's baseline may reuse them)
         if self.remote is not None:  # where these pictures were rendered (a line in the log when that changes)
@@ -10180,6 +10328,7 @@ class Trainer(RaceParallelMixin):
         now = step if now is None else now
         seeds = seeds or {}
         self.last_probe = (None, None, images, seeds)
+        self._side_job_worked("probe")
         res = pl.update(step, seeds.get("people") or {}, images, seeds.get("bleed"))
         flat, actions = res.flat, res.actions
         self.likeness_stale = bool(res.missing)  # the aggregate sat this round out: nothing may read it as fresh
@@ -10685,6 +10834,7 @@ class Trainer(RaceParallelMixin):
             return
         late = f", in at step {now}" if now != p.step else ""
         self._analysis_act(p, result, p.reply[2], f" (read on {w.device}{late})", late=late)
+        self._side_job_worked("The sweep and maps results")
 
     def _analysis_act(self, p, result, seconds: float, where: str, late: str = "") -> None:
         """Record a sweep / maps capture that was read away from training and follow it up. A sweep's best checkpoint
@@ -11130,6 +11280,7 @@ class Trainer(RaceParallelMixin):
         if r in self.remote_samples:
             self.remote_samples.remove(r)
         if got is not None:
+            self._side_job_worked("samples")
             paths = got.images
             for p in paths:
                 log.info("Sample saved %s", p)
@@ -11246,6 +11397,10 @@ class Trainer(RaceParallelMixin):
             checker._load()  # the probes need the model, also when every photo's descriptor was kept
         except Exception as e:  # noqa: BLE001
             log.warning("Could not load the copy check (%s); off", e)
+            self._setting_off(["copy_check"], e, effect=(
+                "Self-training goes on, and can keep pictures that are near copies of training photos"
+                if any(c.selftrain and c.copy_check_on() for c in cfgs) else
+                "The probes do not name their closest photo"))
             return None
         base = checker.baseline
         gate = any(c.selftrain and c.copy_check_on() for c in cfgs)
@@ -11464,6 +11619,12 @@ class Trainer(RaceParallelMixin):
         noise check runs), on the face scorer's device. One recognizer serves a whole race: the main configuration's,
         else the first row's that has one. Never FaceNet when a configuration trains on FaceNet itself."""
         cfgs = [self.cfg] + [c for _, c, _ in (getattr(self, "race_rows", None) or [])]
+
+        def off(why, fix: str = "") -> None:
+            self._setting_off(["face_gold", *(["face_gold_select"] if self.cfg.face_gold_select else [])], why, fix,
+                              effect="ArcFace alone scores the faces" + (
+                                  " and picks the best checkpoint" if self.cfg.face_gold_select else ""))
+
         backend = next((c.gold_backend() for c in cfgs if c.gold_backend()), "")
         if not backend:
             scorer.gold = None
@@ -11474,6 +11635,7 @@ class Trainer(RaceParallelMixin):
         if backend == "facenet" and any(c.trains_on_facenet() for c in cfgs):
             log.warning("Gold face scorer off: a configuration trains on FaceNet (id_loss_backend facenet), so it is "
                         "no held-out judge; use face_gold adaface. The probes judge with ArcFace alone")
+            off("the run trains on FaceNet, so FaceNet cannot judge it", "set face_gold to adaface")
             scorer.gold = None
             return
         cfg = self.cfg
@@ -11485,10 +11647,13 @@ class Trainer(RaceParallelMixin):
             scorer.set_gold(emb.to(dev))
         except Exception as e:  # noqa: BLE001
             log.warning("Could not load the gold face scorer (%s); the probes judge with ArcFace alone", e)
+            off(e)
             scorer.gold = scorer.gold_refs = None
             return
         if scorer.gold_refs is None:
             log.warning("Gold face scorer: no reference face with landmarks; the probes judge with ArcFace alone")
+            off("no face with landmarks was found in the face reference pictures",
+                "pick other reference pictures (a clear, front-facing face) and start the run again")
             scorer.gold = None
             return
         why = ("the run trains against ArcFace" if any(c.trains_on_arcface() for c in cfgs)
@@ -11509,6 +11674,10 @@ class Trainer(RaceParallelMixin):
         refuse_without_velocity(getattr(self, "arch", None), "id_loss_weight")
         if self.face_scorer is None:
             log.warning("Identity loss needs face_refs (and insightface) for the reference identity; disabled")
+            self._setting_off(["id_loss_weight"], *(
+                ("face scoring, which it reads the reference face with, could not start",
+                 "see the notice on likeness scores") if cfg.face_refs else
+                ("it needs face reference pictures, and none are set", "set face_refs and start the run again")))
             return None
         from . import idloss
 
@@ -11524,6 +11693,7 @@ class Trainer(RaceParallelMixin):
                                 detector=self._buffalo_detector() if other_pack else None)
         except Exception as e:  # noqa: BLE001
             log.warning("Could not initialise the identity loss (%s); disabled", e)
+            self._setting_off(["id_loss_weight"], e)
             return None
         self.id_vae_own = own  # (_park_vae)
         self.id_ref = loss.pick_ref()

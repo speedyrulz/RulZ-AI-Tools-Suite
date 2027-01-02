@@ -35,7 +35,7 @@ class FakeQueue:
     def __init__(self, waiting=(), error=None):
         self.waiting, self.error = list(waiting), error
 
-    def snapshot(self):
+    def snapshot(self, strict=False):
         if self.error:
             raise self.error
         return {"waiting": self.waiting, "paused": False, "recent": []}
@@ -225,7 +225,7 @@ def test_fleet_users_read_the_fleets_queue_pushes(root, monkeypatch):
     state = {"queue": {"waiting": [{"job": "w", "push": [str(ds)]}, {"job": "n", "push": [str(other)]}],
                        "active": [{"job": "a", "push": [str(ds / "sub")]}]}}
     monkeypatch.undo()  # the fixture's stub for dataset_fleet_users is not wanted here
-    monkeypatch.setattr(webui, "fleet", lambda: type("F", (), {"read": staticmethod(lambda: state)})())
+    monkeypatch.setattr(webui, "fleet", lambda: SimpleNamespace(check_state=lambda: None, read=lambda: state))
     monkeypatch.setattr(webui, "vastui", None)
     assert sorted(webui.dataset_fleet_users(ds)) == ["a", "w"]
     assert webui.dataset_fleet_users(root / "none") == []

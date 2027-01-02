@@ -33,6 +33,12 @@ def _has_model(cfg: TrainConfig) -> bool:
     return bool(cfg.transformer_file or getattr(cfg, "transformer_link", ""))
 
 
+def _no_download(cfg: TrainConfig) -> str:
+    """The refusal of a model_path that names no single file to fetch."""
+    return (f"No single-file download for {cfg.model_path}: pick one of the listed models, set the diffusion model file, "
+            "or use the Hugging Face source")
+
+
 def _ltx2_downloads(cfg: TrainConfig) -> list[tuple[str, str, str]]:
     """LTX-2.3's files: Lightricks' all-in-one model file (bf16 or fp8; it holds both VAEs and the vocoder, so
     vae_file stays empty and means the same file) and Comfy-Org's Gemma 3 12B. The defaults (int8_convrot) name no
@@ -42,6 +48,16 @@ def _ltx2_downloads(cfg: TrainConfig) -> list[tuple[str, str, str]]:
     out = []
     if not _has_model(cfg):
         quant = cfg.model_file_quant
+        # model_path names one of Lightricks' two repos, or nothing (TrainConfig's default is another family's repo id).
+        # Any other path is refused, as for the other families: the dev model in its place would be another model
+        named = (cfg.model_path or "").strip().rstrip("/").lower()
+        dev, fp8 = LTX2_MODEL_FILES["bf16"][0], LTX2_MODEL_FILES["fp8"][0]
+        if named == fp8.lower():
+            if quant == "bf16":
+                raise ValueError(f"model_file_quant 'bf16': {fp8} has fp8 only. Set model_path {dev} for the bf16 file")
+            quant = "fp8" if quant == "int8_convrot" else quant
+        elif named not in ("", dev.lower(), TrainConfig.model_path.lower()):
+            raise ValueError(_no_download(cfg))
         quant = LTX2_DEFAULT_QUANTS["model"] if quant == "int8_convrot" else "fp8" if quant == "fp8_scaled" else quant
         if quant not in LTX2_MODEL_FILES:
             raise ValueError(f"model_file_quant {cfg.model_file_quant!r}: LTX-2.3 has {', '.join(LTX2_MODEL_FILES)} "
@@ -175,8 +191,7 @@ def planned_downloads(cfg: TrainConfig) -> list[tuple[str, str, str]]:
         if not _has_model(cfg):
             pattern = COMFY_DIFFUSION_FILES.get(cfg.model_path)
             if pattern is None:
-                raise ValueError(f"No single-file download for {cfg.model_path}: pick one of the listed models, set the "
-                                 "diffusion model file, or use the Hugging Face source")
+                raise ValueError(_no_download(cfg))
             model_quant = _file_quant(fam, cfg.model_file_quant)
             if model_quant not in COMFY_DIFFUSION_QUANTS[fam]:
                 raise ValueError(f"model_file_quant {cfg.model_file_quant!r}: {COMFY_REPOS[fam]} has "

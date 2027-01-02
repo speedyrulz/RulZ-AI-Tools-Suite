@@ -3,7 +3,7 @@
 // Start flag at the end. A node moves to its step's card; nothing here writes a setting.
 import { useEffect, useState, type CSSProperties, type RefObject } from 'react'
 import * as I from './icons'
-import { pathSteps } from './trainParts'
+import { filledDraft, pathSteps } from './trainParts'
 import { useTrain } from './trainCtx'
 import type { GuideCatalog } from './trainTypes'
 
@@ -40,8 +40,8 @@ export function GuidedPath({ cat, scroller, start, onStart }: {
   start: StartState
   onStart: () => void
 }) {
-  const { draft, layout, counts } = useTrain()
-  const steps = pathSteps(draft, layout, counts ?? {}, cat)
+  const { draft, layout, counts, schema } = useTrain()
+  const steps = pathSteps(filledDraft(draft, schema), layout, counts ?? {}, cat)
   const ids = steps.map((s) => s.id).join(' ')
   const [cur, setCur] = useState(steps[0].id)
   useEffect(() => {

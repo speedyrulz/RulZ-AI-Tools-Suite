@@ -121,6 +121,14 @@ function SaveLine({ saver, onReload }: { saver: CaptionSaver; onReload?: () => v
   }
   if (v.state === 'saving') return <div className="ds-cap__line" role="status"><span className="ds-cap__state"><I.Clock className="rz-icon" aria-hidden />Saving</span></div>
   if (v.state === 'dirty') return <div className="ds-cap__line" role="status"><span className="ds-cap__state"><I.Clock className="rz-icon" aria-hidden />Saving soon</span></div>
+  if (!v.text.trim()) {
+    return (
+      <div className="ds-cap__line ds-cap__line--warn" role="status">
+        <span className="ds-cap__state"><I.Warn className="rz-icon" aria-hidden />No caption</span>
+        {v.warning && <span className="ds-cap__warn"><I.Warn className="rz-icon" aria-hidden />{v.warning}</span>}
+      </div>
+    )
+  }
   return (
     <div className="ds-cap__line" role="status">
       <span className="ds-cap__state ds-cap__state--ok"><I.Check className="rz-icon" aria-hidden />Saved</span>

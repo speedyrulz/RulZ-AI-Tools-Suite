@@ -1,7 +1,7 @@
 // The Test LoRAs panel of the Compare page (phase 4, release 4c): a side panel (a full-screen sheet on a phone) to set up
 // a test of the compared runs' files, check it live, and start it. Defaults fill everything, so Test LoRAs, Start is the
 // whole path. Earlier tests are listed at the bottom. docs/new-ui-contract.md, "Phase 4, release 4c: Test LoRAs".
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { ApiError, getJson } from './api'
 import { DASH_SVG, slotLook } from './compareModel'
 import { driveSnap, pickUpDriveStarts, pressDriveStart, startRunning, subscribeDrive, watchDriveStarts } from './driveTestStore'
@@ -127,6 +127,7 @@ export function TestLorasPanel({ runs, step, search, onClose }: { runs: PanelRun
   const sig = built ? draftSig(built.draft) : null
   const pressing = useRef(false)
   const earlier = useTestsList(40)
+  const uid = useId()
   const [presetPick, setPresetPick] = useState('')
 
   const update = (f: (s: PanelState) => PanelState) => setSt((s) => (s ? f(s) : s))
@@ -136,6 +137,7 @@ export function TestLorasPanel({ runs, step, search, onClose }: { runs: PanelRun
   const fromDrive = !!built && hasDrivePick(built.draft)
   // one start at a time fetches from Google Drive onto an instance
   const driveBusy = fromDrive && fetches.starts.some((s) => !s.gone && s.job.instance === target && startRunning(s.job))
+  const whyOff = built?.problems[0] ?? (check.error ? `The check failed: ${check.error}` : answer?.refusal)
   const canStart = ready && !!built && !built.problems.length && !!answer?.ok && !check.busy && !starting && !driveBusy
 
   const start = async () => {
@@ -323,19 +325,21 @@ export function TestLorasPanel({ runs, step, search, onClose }: { runs: PanelRun
               <section className="tl-sec tl-two" aria-label="Seeds and strengths">
                 <label className="bc-field">
                   <span>Seeds</span>
-                  <input className="rz-input" value={st.seeds} aria-label="Seeds" onChange={(e) => update((s) => setField(s, 'seeds', e.target.value))} />
+                  <input className="rz-input" value={st.seeds} aria-label="Seeds" aria-invalid={!!built?.wrong.seeds || undefined} aria-describedby={`${uid}-sep${built?.wrong.seeds ? ` ${uid}-seeds` : ''}`} onChange={(e) => update((s) => setField(s, 'seeds', e.target.value))} />
+                  {built?.wrong.seeds && <span id={`${uid}-seeds`} className="cp-err" role="alert">{built.wrong.seeds}</span>}
                 </label>
                 <label className="bc-field">
                   <span>Strengths</span>
-                  <input className="rz-input" value={st.strengths} aria-label="Strengths" onChange={(e) => update((s) => setField(s, 'strengths', e.target.value))} />
+                  <input className="rz-input" value={st.strengths} aria-label="Strengths" aria-invalid={!!built?.wrong.strengths || undefined} aria-describedby={`${uid}-sep${built?.wrong.strengths ? ` ${uid}-strengths` : ''}`} onChange={(e) => update((s) => setField(s, 'strengths', e.target.value))} />
+                  {built?.wrong.strengths && <span id={`${uid}-strengths`} className="cp-err" role="alert">{built.wrong.strengths}</span>}
                 </label>
-                <p className="cp-hint tl-wide">Separate the numbers with commas, semicolons or spaces.</p>
+                <p className="cp-hint tl-wide" id={`${uid}-sep`}>Separate the numbers with commas, semicolons or spaces.</p>
                 <label className="tl-gpu tl-base tl-wide">
                   <input type="checkbox" checked={st.base} onChange={() => update(toggleBase)} />
                   <span>Also render without the LoRA</span>
                 </label>
                 <p className="cp-hint tl-wide">Adds one shared column with no LoRA (strength 0), one more picture per prompt and seed. Framing, softness and the suggestion are judged against it. Files under Also load are on in this column too.</p>
-                {built?.problems.map((p) => <p key={p} className="cp-err tl-wide" role="alert">{p}</p>)}
+                {built?.problems.filter((p) => p !== built.wrong.seeds && p !== built.wrong.strengths).map((p) => <p key={p} className="cp-err tl-wide" role="alert">{p}</p>)}
               </section>
 
               <section className="tl-sec" aria-label="Also load">
@@ -412,7 +416,6 @@ export function TestLorasPanel({ runs, step, search, onClose }: { runs: PanelRun
                 {answer && (
                   <>
                     <p className="tl-count"><b>{answer.estimate || `${answer.pictures} picture${answer.pictures === 1 ? '' : 's'}`}</b></p>
-                    {answer.refusal && <p className="cp-err" role="alert">{answer.refusal}</p>}
                     {driverLines(answer.driver).map((l, i) => <p key={i} className="cp-hint tl-driver">{l}</p>)}
                   </>
                 )}
@@ -453,7 +456,9 @@ export function TestLorasPanel({ runs, step, search, onClose }: { runs: PanelRun
           )}
           {starting && <p className="bc-note" role="status">Starting the test. Wait for the answer: this panel stays open until it comes.</p>}
           {driveBusy && <p className="bc-note" role="status">A test is already on its way to this instance: wait until it has started, or cancel it.</p>}
-          <button type="button" className="rz-btn rz-btn--primary" disabled={!canStart} onClick={() => { void start() }}>
+          {/* why Start is off, beside it: the list above scrolls out of sight */}
+          {whyOff && <p className="cp-err" id="tl-why" role={answer?.refusal ? 'alert' : undefined}>{whyOff}</p>}
+          <button type="button" className="rz-btn rz-btn--primary" disabled={!canStart} aria-describedby={whyOff ? 'tl-why' : undefined} onClick={() => { void start() }}>
             <I.Play className="rz-icon" aria-hidden />{starting ? 'Starting...' : 'Start'}
           </button>
         </div>

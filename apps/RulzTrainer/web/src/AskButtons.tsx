@@ -2,7 +2,7 @@
 // step (rulztrainer/livereq.py). The trainer's status says which of them it takes now, and why not.
 import { useState } from 'react'
 import * as I from './icons'
-import { ApiError, runPath, sendJson } from './api'
+import { runPath, sendJson } from './api'
 import { saladRun, worded } from './remoteModel'
 import { toast } from './toast'
 import type { RunStatusData } from './runTypes'
@@ -45,7 +45,7 @@ export function AskButtons({ id, status, fleet, off, not = '', onAsked }: {
       toast(r?.message ?? `${LABEL[what]}: after the current step.`)
       onAsked?.()
     } catch (e) {
-      toast(e instanceof ApiError ? e.message : 'The request failed', 'error')
+      toast(e instanceof Error ? e.message : 'The request failed', 'error')
     } finally {
       setSending(null)
     }

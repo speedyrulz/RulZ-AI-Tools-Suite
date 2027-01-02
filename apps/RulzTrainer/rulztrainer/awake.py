@@ -62,12 +62,16 @@ def load(path) -> dict:
     return out
 
 
+def save_pc(path, changes: dict) -> None:
+    """Set these values under "pc" and keep what else is there (gpubusy.py's value too): read and written under the
+    file's lock, so of two saves at the same time neither is lost. Raises OSError when the file cannot be written."""
+    with notify._settings_lock:
+        old = notify.read_key(path, "pc")
+        notify.write_key(path, "pc", {**(old if isinstance(old, dict) else {}), **changes})
+
+
 def save(path, data: dict) -> dict:
     """Save the values given; what else is under "pc" (and every other key of the file) stays. Returns the settings as
     load() reads them now. Raises OSError when the file cannot be written."""
-    old = notify.read_key(path, "pc")
-    new = dict(old) if isinstance(old, dict) else {}
-    if isinstance(data.get("keep_awake"), bool):
-        new["keep_awake"] = data["keep_awake"]
-    notify.write_key(path, "pc", new)
+    save_pc(path, {k: data[k] for k in DEFAULTS if isinstance(data.get(k), bool)})
     return load(path)

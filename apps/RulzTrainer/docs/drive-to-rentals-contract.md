@@ -173,7 +173,7 @@ sees a plain folder and sends it as before, and never asks Hugging Face about a 
 
 - GPUs > Automation keeps the connection. A **Google Drive** page or panel lists what is there by kind, with size, date,
   and Remove, and says when a copy is lent right now.
-- Dataset page: Save to Google Drive, Save again, Save cache for reuse. Datasets: add **Zip to Google Drive**.
+- Dataset page: Save to Google Drive, Save again, Keep the prepared cache in Google Drive. Datasets: add **Zip to Google Drive**.
 - Train page, continue from a LoRA: **From Google Drive** beside the file button. Test images: Drive LoRAs in the list when
   an instance is the target.
 - Send dialog: a Drive dataset reads "Google Drive zip, downloaded by the instance"; nothing of it counts as an upload.

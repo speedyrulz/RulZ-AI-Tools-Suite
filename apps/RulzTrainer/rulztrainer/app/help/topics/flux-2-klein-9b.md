@@ -50,7 +50,7 @@ All 32 blocks are trainable. In Blocks, 0-7 are the double blocks and 8-31 the s
 
 ## Previews
 
-Samples and likeness probes render on the distilled `black-forest-labs/FLUX.2-klein-9b-fp8` at CFG 1, as in Fizgig. Samples take 4 steps. Probes keep their own step count (8, or 4 when the wizard sets it), and it does not follow the sampling model: if you clear that, raise the probes to 40 steps, CFG 4.5 as well. Picking the model sets it as the sampling model. It is a gated download of about 9 GB: accept its license once on Hugging Face. See [Sampling model](topic:sampling-model).
+Samples and likeness probes render on the distilled `black-forest-labs/FLUX.2-klein-9b-fp8` at CFG 1, as in Fizgig. Samples take 4 steps. In a new setup the probes do too, and if you clear the sampling model both go to 40 steps, CFG 4.5, unless you changed them. In a setup saved before 5.32 the probes keep their own step count: if you clear the sampling model there, raise the probes to 40 steps, CFG 4.5 yourself. Picking the model sets it as the sampling model. It is a gated download of about 9 GB: accept its license once on Hugging Face. See [Sampling model](topic:sampling-model).
 
 To preview on Base, clear the sampling model: 40 steps at CFG 4.5, with a negative prompt. Samples then take many times longer. The distilled model can look more polished than Base, so check a final LoRA on the model you will use it with.
 

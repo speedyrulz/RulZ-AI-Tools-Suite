@@ -13,7 +13,7 @@ import {
 } from './runsModel'
 import { fleetCalls, removePlanSummary, type RemovePlan as FleetRemovePlan } from './fleetQueueModel'
 
-const errText = (e: unknown): string => (e instanceof ApiError ? e.message : 'The request failed')
+const errText = (e: unknown): string => (e instanceof Error ? e.message : 'The request failed')
 
 /** Name one record ("" gives the job name and date back). */
 export function RenameDialog({ id, current, onClose, onDone }: { id: string; current: string; onClose: () => void; onDone: () => void }) {

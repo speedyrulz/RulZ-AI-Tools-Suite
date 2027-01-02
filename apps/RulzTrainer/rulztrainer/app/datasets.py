@@ -20,6 +20,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import threading
 import time
 from collections import OrderedDict
@@ -46,6 +47,9 @@ PREVIEW_ROWS = 20
 KNOWN_SECONDS = 2.0  # known()'s owned part is kept this long (and while the datasets folder's change time holds)
 UPLOADS_KEPT = 512
 MEDIA_KEPT = 4  # datasets whose media lists the pictures page keeps
+CAPTIONS_KEPT = 40_000  # caption texts the search keeps, and the bytes of their files together
+CAPTION_BYTES_KEPT = 32 * 1024 * 1024
+CAPTION_SETTLED = 2.0  # seconds: two writes this close can have one change time, so a newer file is read each time
 NETWORK_NOTE = "Network folder: add it to use it."
 NOT_ADDED = "Add this folder to the list first."
 NO_DATASET = "No such dataset."
@@ -431,6 +435,9 @@ class Datasets:
         # (key, control folder) -> [folder stamp, media lists, edit pairs or None until asked for], newest last
         self._media: OrderedDict = OrderedDict()
         self._media_lock = threading.Lock()
+        self._captions: OrderedDict = OrderedDict()  # caption file -> ((change time, size), its text), oldest first
+        self._caption_bytes = 0
+        self._captions_lock = threading.Lock()
         self._known: tuple | None = None  # (monotonic time, the datasets folder's change time, owned entries)
         self._known_lock = threading.Lock()
         self._masks: dict = {}  # a photo's and its mask's path, size and time -> ignored()'s answer
@@ -777,6 +784,47 @@ class Datasets:
         out.update(text=caption_text.decode_caption(raw) if raw is not None else "", stamp=stamp_of(raw))
         return out
 
+    def searched_text(self, img: Path, json_wins: bool, folder: str, root: str | None, dirs: dict) -> str | None:
+        """caption_of's text for a filter over the whole dataset, None where caption_of has an "error". It is asked for
+        at every key press, so a file is opened only when its change time or size is not the kept one's. dirs: a dict
+        for one pass: whether a folder lies inside the dataset (looked up once; a plain file in it does too)."""
+        file = str(self.api.caption_target(img, json_wins)[0])
+        parent = os.path.dirname(file)
+        if parent not in dirs:
+            dirs[parent] = inside(os.path.join(parent, "x"), folder, root)
+        at = None
+        if dirs[parent]:
+            try:
+                st = os.lstat(file)
+                if stat.S_ISREG(st.st_mode):  # (a link may lead anywhere: caption_of looks where)
+                    at = (st.st_mtime_ns, st.st_size)
+            except FileNotFoundError:
+                return ""
+            except OSError:
+                pass
+        with self._captions_lock:
+            kept = self._captions.get(file)
+            if kept is not None:
+                if kept[0] == at:
+                    return kept[1]
+                self._drop_caption(file)
+        cap = self.caption_of(img, json_wins, folder, root)
+        if cap.get("error"):
+            return None
+        if at is not None and at[1] <= CAPTION_BYTES_KEPT and time.time() - at[0] / 1e9 > CAPTION_SETTLED:
+            with self._captions_lock:
+                self._drop_caption(file)  # (another request may have kept it meanwhile)
+                self._captions[file] = (at, cap["text"])
+                self._caption_bytes += at[1]
+                while len(self._captions) > CAPTIONS_KEPT or self._caption_bytes > CAPTION_BYTES_KEPT:
+                    self._drop_caption(next(iter(self._captions)))
+        return cap["text"]
+
+    def _drop_caption(self, file: str) -> None:
+        kept = self._captions.pop(file, None)
+        if kept is not None:
+            self._caption_bytes -= kept[0][1]
+
     def json_wins(self, side: dict) -> bool:
         return side["family"] in self.api.json_archs
 
@@ -834,12 +882,12 @@ class Datasets:
         if show == "flagged":
             found = [(n, p) for n, p in found if n in flags]
         if q or show == "no_caption":
-            want, kept = q.casefold(), []
+            want, kept, dirs = q.casefold(), [], {}
             for n, p in found:
-                cap = self.caption_of(p, wins, folder, root)
-                if want and want not in cap["text"].casefold():
+                text = self.searched_text(p, wins, folder, root, dirs)
+                if want and want not in (text or "").casefold():
                     continue
-                if show == "no_caption" and (cap.get("error") or cap["text"].strip()):
+                if show == "no_caption" and (text is None or text.strip()):
                     continue
                 kept.append((n, p))
             found = kept

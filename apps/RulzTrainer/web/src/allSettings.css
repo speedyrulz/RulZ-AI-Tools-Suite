@@ -180,5 +180,8 @@
   .tf--row { padding: var(--space-4); }
   .tf--row.tf--inline { min-height: var(--control-lg); }
   .tbk__body { padding: var(--space-1) var(--space-2) var(--space-2); }
+  /* a long name wraps, and the short summary beside it goes: there is room for a letter or two of it */
+  .tbk__t { flex: 1 1 auto; min-width: 0; }
+  .tbk__s { display: none; }
   .tf-step__b { width: var(--control-lg); height: var(--control-lg); }
 }

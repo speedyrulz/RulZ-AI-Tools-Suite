@@ -1,8 +1,8 @@
 # RulZ AI Trainer likeness scoring for ComfyUI
 
-Score any images against a person's reference photos exactly as the RulZ AI Trainer trainer scores its likeness probes
-and samples: the same face model, the same held-out gold face (AdaFace, or FaceNet), the same body score, the same normalized
-scale and the same face / body weights.
+Score any images against a person's reference photos exactly as RulZ AI Trainer scores its likeness probes and samples:
+the same face model, the same held-out gold face (AdaFace, or FaceNet), the same body score, the same normalized scale
+and the same face / body weights.
 The nodes import the trainer's own scoring code from a RulZ AI Trainer checkout, so the numbers are the trainer's.
 
 ## Install

@@ -57,7 +57,7 @@ export function SaladSettings() {
     setSaid(null)
     if ((await load())?.ready) await check()
   })
-  const save = () => act(async () => {
+  const save = () => void (busy || unchanged || act(async () => {
     setSaid(null)
     let now: SaladAccount
     try {
@@ -69,7 +69,7 @@ export function SaladSettings() {
     setNames(null)
     toast('The organization and the project are saved.')
     if (now.ready) await check()
-  })
+  }))
   const showSsh = () => act(async () => {
     const r = await saladCalls.ssh()
     if (r.key) setSsh(r.key)
@@ -103,8 +103,8 @@ export function SaladSettings() {
             {field('project', 'Project')}
             <p className="cv-hint">Both names are in the address of your project in <a className="rz-link" href={a.portal} target="_blank" rel="noopener noreferrer">the SaladCloud Portal</a>: organizations/NAME/projects/NAME. The API key is there too, under your user name, API Access.</p>
             <div className="fv-btns">
-              <button type="button" className="rz-btn rz-btn--secondary" disabled={off || unchanged || !typed.organization.trim() || !typed.project.trim()} onClick={() => void save()}>Save the names</button>
-              <button type="button" className="rz-btn rz-btn--secondary" disabled={off || !a.ready} title={a.ready ? undefined : 'Set the key, the organization and the project first'} onClick={() => void act(check)}>Check the connection</button>
+              <button type="button" className="rz-btn rz-btn--secondary" disabled={!a.local || !typed.organization.trim() || !typed.project.trim()} aria-disabled={busy || unchanged || undefined} onClick={save}>Save the names</button>
+              <button type="button" className="rz-btn rz-btn--secondary" disabled={!a.local || !a.ready} aria-disabled={busy || undefined} title={a.ready ? undefined : 'Set the key, the organization and the project first'} onClick={() => { if (!busy) void act(check) }}>Check the connection</button>
             </div>
             {said && <p className={said.ok ? 'st-note' : 'st-err'} role={said.ok ? 'status' : 'alert'} data-salad-check>{said.ok ? <I.Check className="rz-icon" aria-hidden /> : <I.Error className="rz-icon" aria-hidden />}{said.text}</p>}
             {!ssh && <button type="button" className="rz-btn rz-btn--secondary" disabled={off} onClick={() => void showSsh()}>Show the ssh key</button>}

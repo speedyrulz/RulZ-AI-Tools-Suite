@@ -1774,8 +1774,6 @@ def _run(test_dir: Path, plan: Plan, h: Hooks, status: StatusWriter, started: fl
         pool_layer_check(plan, paths)
     for note in plan.notes:  # (merge_loras: a file trained on other merged LoRAs than this test renders on)
         log.warning("%s", note)
-    if plan.notes:
-        status.update(notes=list(plan.notes))
     cfg = dict(plan.files[0]["cfg"])
     settings = render_settings(plan)
     if (plan.spec.get("render") or {}).get("negative") is not None:
@@ -1792,6 +1790,12 @@ def _run(test_dir: Path, plan: Plan, h: Hooks, status: StatusWriter, started: fl
         return any((cid, strength_name(s), pi, seed) not in kept
                    for s in plan.strengths if wanted(cid, s) for pi, seed in pairs)
 
+    # a run again in the same folder (--keep-done) starts its warnings afresh: each file says its own again when it is
+    # loaded. A file whose pictures are all kept is not loaded, so what was said of it stays
+    notes = list(plan.notes) + [n for n in status.data.get("notes") or [] if n not in plan.notes
+                                and any(str(n).startswith(f"{cid}: ") and not todo(cid) for cid in order)]
+    if notes or status.data.get("notes"):
+        status.update(notes=notes)
     runner = None
     if any(todo(cid) for cid in order):  # (every picture kept: no model is loaded)
         cfg = h.fetch_models(cfg, lambda text, share=None: status.update(state="loading", current=str(text)))
@@ -1815,7 +1819,7 @@ def _run(test_dir: Path, plan: Plan, h: Hooks, status: StatusWriter, started: fl
         for text in warnings:
             log.warning("Also load: %s", text)
         if warnings:
-            status.update(notes=list(plan.notes) + warnings)
+            status.update(notes=notes + warnings)
         if runner is not None:
             drop_other_records(test_dir, companions)
         status.update(state="rendering")

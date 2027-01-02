@@ -271,7 +271,7 @@ class RZLikenessScore:
 
     @classmethod
     def IS_CHANGED(cls, image_paths="", baseline_paths="", trainer_run="", **kw):
-        run = Path(str(trainer_run).strip().strip('"')) / "likeness.jsonl" if str(trainer_run).strip() else None
+        run = core.likeness_file(trainer_run) if str(trainer_run).strip() else None
         stamp = run.stat().st_mtime_ns if run is not None and run.is_file() else 0
         return _files_signature(image_paths, baseline_paths) + f"|{stamp}"
 

@@ -1422,7 +1422,7 @@
   ]
  },
  "lora_dropout": {
-  "long": "Dropout inside the LoRA while training. Default 0, which is off. It has no control in the classic UI and is set only in a config file. HRA requires it to be 0.",
+  "long": "Dropout inside the LoRA while training. Default 0, which is off. It has no control in the classic UI and is set only in a config file. It acts only on a LoRA part (LoRA, OFT + LoRA, LoRA + LoKr, OFT + LoRA + LoKr), DeLoRA and PSOFT. With LoKr, LoHa, GLoRA, OFT, BOFT and OFT + LoKr it does nothing, and the run says so. HRA requires it to be 0.",
   "topics": [
    "adapters"
   ]

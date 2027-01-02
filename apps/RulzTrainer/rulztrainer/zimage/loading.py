@@ -200,7 +200,7 @@ def resolve_tokenizer(tokenizer_path: str, models_dir: str = "models") -> Path:
     for cand in sorted(Path(models_dir).glob("Tongyi-MAI__Z-Image*/tokenizer/tokenizer_config.json")):
         return cand.parent
     local = Path(models_dir) / f"tokenizer__{TE_REPO.split('/')[-1]}"
-    if not (local / "tokenizer" / "tokenizer_config.json").is_file():
+    if not sf.has_tokenizer(local / "tokenizer"):
         try:
             log.info("Downloading the Z-Image tokenizer to %s", local)
             hf_snapshot(TE_REPO, local_dir=str(local), allow_patterns=["tokenizer/*"])

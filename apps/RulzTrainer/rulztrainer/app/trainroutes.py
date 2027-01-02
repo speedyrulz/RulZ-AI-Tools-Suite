@@ -175,6 +175,9 @@ def register(api, ui, *, json_body, read_json, no_store: dict) -> None:
             kind, where, fail = "path", path, "Could not load config"
             try:
                 cfg, missing, unknown = TrainConfig.load_report(path)
+            except FileNotFoundError as e:
+                raise ApiError(400, "config", f"There is no file {path}. Check the path, or pick one from the "
+                                              "list.") from e
             except Exception as e:  # noqa: BLE001 - a file that cannot be read or is not a config: nothing changed
                 raise ApiError(400, "config", f"{fail}: {e}") from e
             run_as, run_note = configfiles.read_run_set(path)  # (the run-set file beside it: part of this one Load)
@@ -433,7 +436,8 @@ def register(api, ui, *, json_body, read_json, no_store: dict) -> None:
         goes wrong while working it out leaves that item open."""
         query = request.query_params
         ident_, rev = query.get("id"), query.get("rev")
-        if not ident_ or rev is None or not (rev.isascii() and rev.isdigit()):  # ("²".isdigit() is True)
+        if not ident_ or rev is None or not (rev.isascii() and rev.isdigit() and len(rev) <= 18):
+            # ("²".isdigit() is True, and int() refuses a text of thousands of digits)
             raise bad("id is the draft's id and rev its rev (a whole number, 0 or more), both in the query.")
         status, out = ui.draft().conflicts_checked(ident_, int(rev))
         return reply(out, status)
@@ -759,4 +763,6 @@ def register(api, ui, *, json_body, read_json, no_store: dict) -> None:
             recipes.delete(rid)
         except recipes.RecipeError as e:
             raise recipe_refused(e) from e
+        except OSError as e:
+            raise ApiError(400, "delete", f"The recipe could not be deleted: {e}") from e
         return reply({"deleted": rid})

@@ -547,12 +547,13 @@ describe('Import old runs on the Runs page', () => {
     const before = s.calls.filter((c) => c.path === '/api/v1/runs').length
     await click(importButton())
     expect(importButton().textContent).toBe('Importing')
-    expect(importButton().disabled).toBe(true)
+    expect(importButton().getAttribute('aria-disabled')).toBe('true') // (not `disabled`: the focus stays on it)
     await until(() => toasts.length > 0, 'the notice')
     expect(toasts[0][0]).toBe('Imported 3 earlier run(s) from the output folder and 2 from vast.ai')
     expect(s.posts('/api/v1/runs/import-old')).toHaveLength(1)
     await until(() => s.calls.filter((c) => c.path === '/api/v1/runs').length > before, 'the list read again')
     expect(importButton().disabled).toBe(false)
+    expect(importButton().getAttribute('aria-disabled')).toBeNull()
   })
 
   it('still settles under StrictMode\'s double mount (the alive flag is set again on the second mount)', async () => {

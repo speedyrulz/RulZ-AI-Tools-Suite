@@ -29,6 +29,8 @@ A rented machine belongs to a stranger. It gets no reusable credential, and noth
 - Client, refresh token and folder ids are in `~/.rulztrainer/google_drive.json`, written whole and owner-only where the
   system has file modes. Access tokens stay in memory. No value is logged, returned, put in an exception's text, or sent
   to an instance.
+- A damaged or unreadable `google_drive.json` is an error that names the file. It is never read as "not connected", and
+  never written over: the user deletes it and sets Google Drive up again. Uploads wait until then, as with `signed_out`.
 - Errors have a kind: `signed_out` (invalid_grant), `quota`, `rate`, `offline`, `gone`, `refused`. The first four are
   "Google could not take it now".
 - Folder: `RulZ AI Trainer` in My Drive, below it `<instance>/<job>/<path below the job>`. Folders are made under one
@@ -139,8 +141,8 @@ The probe uses small files of its own in the app's folder, removes them, and pri
 If 1 fails, the direct route does not work without a login on the rental. No access token is ever sent there instead: the
 user decides again.
 
-Not in this version: getting files back from Drive inside the app, the classic UI, and removing Drive files when a run is
-removed.
+Not in this version: the classic UI, and removing Drive files when a run is removed. Getting files back from Drive inside
+the app came later: see `drive-to-rentals-contract.md`.
 
 Result, 2026-12-26, a real account: all six passed (4 at the first look; 6 after 5 seconds).
 

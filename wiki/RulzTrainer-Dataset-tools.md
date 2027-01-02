@@ -84,6 +84,7 @@ regularisation set; that is set on the Train tab, not here
     stops the run, or its pair is left out with the switch on.
 - **Caption files** can be UTF-8, UTF-16 (PowerShell's `>`, Notepad's "Unicode") or Windows-1252.
 - **Pictures** with a colour profile other than sRGB are converted to sRGB (3.35.0).
+- **Large photos** train, also a phone's 200-megapixel ones. Only a picture of 420 megapixels or more is refused.
 - **Picture types** that train: PNG, JPEG (`.jpg`, `.jpeg`, `.jfif`, `.jpe`), WebP, BMP and AVIF.
   - HEIC, HEIF, TIFF, GIF and JPEG XL pictures are not read. They are left out, and the dataset page, the start warnings
     and the log say how many of each type and name a few.
@@ -316,6 +317,11 @@ trigger as written.
 With one dataset you can also say it in Isolation's own boxes, **Subject is a** (man, woman, dog) and **Kind**. They count
 where the dataset's row says nothing; with several datasets only the rows count. Before 5.29.0 these two boxes did nothing
 in a run started from the page. A run you resume keeps the joined word it was trained on: the log says so.
+
+A trigger that already ends in a class word, such as `gweltman`, is used as written. But `emmaroman` only happens to end in
+"man": when most captions open with another class (`emmaroman, a woman in red`), it trains as `emmaromanwoman`. One odd
+caption is not enough: they must be more than a third of the captions with the trigger. A class you set yourself wins over
+the captions.
 
 Measured by Fizgig; not yet measured on RulZ AI Trainer's own runs.
 

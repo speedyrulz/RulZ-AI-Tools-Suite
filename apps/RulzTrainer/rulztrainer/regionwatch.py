@@ -75,6 +75,7 @@ BOOST_MARGIN = 0.1  # a subject region is lagging when it is this far (as a shar
 SNAP = 0.02  # a weight this close to its target lands on it
 HOLDOUT_FLAT = 2  # sweeps without a better held-out reading before the holdout rule acts on a region
 MIN_PICTURES = 4  # the subject_ahead rule needs this many swept pictures with the region before it compares them
+PAST = 20  # epochs whose readings per picture stay in the state, for a resume from an older step
 STATE_FILE, LOG_FILE = "region_watch.json", "region_watch.jsonl"
 
 
@@ -258,9 +259,31 @@ def _move(g: float, target: float, step: float, lo: float, hi: float) -> float:
     return min(hi, max(lo, g))
 
 
+def drop_rows_after(path, step: int) -> None:
+    """A .jsonl of rows with a "step" without those after `step`: a run resumed from there writes that stretch again."""
+    from .atomic import writing  # here, not at the top: see RegionWatch._save
+
+    try:
+        lines = Path(path).read_text(encoding="utf-8").splitlines()
+        kept = []
+        for line in lines:
+            try:
+                if int(json.loads(line)["step"]) <= step:
+                    kept.append(line)
+            except (ValueError, KeyError, TypeError):
+                continue  # half a line, from a kill while it was written
+        if len(kept) < len(lines):
+            with writing(Path(path)) as tmp:
+                tmp.write_text("".join(f"{line}\n" for line in kept), encoding="utf-8")
+    except OSError:
+        pass
+
+
 class RegionWatch:
-    def __init__(self, items, job_dir, resume: bool = False, steer: dict | None = None):
-        """steer: None (observe only) or the steering settings {"regions": names from PROTECTED, "cap", "ahead",
+    def __init__(self, items, job_dir, resume: bool = False, steer: dict | None = None,
+                 resume_step: int | None = None):
+        """resume_step: the step the resumed training state is from; epochs saved after it belong to a stretch this run
+        trains again. steer: None (observe only) or the steering settings {"regions": names from PROTECTED, "cap", "ahead",
         "boost", "prior", "holdout", "signal", "min", "step", "strength"} (a rule at 0 is off)."""
         self.job_dir = Path(job_dir)
         self.steer = dict(steer) if steer else None
@@ -285,10 +308,12 @@ class RegionWatch:
         self.epoch_sum = {c: 0.0 for c in COLUMNS}
         self.epoch_n = {c: 0 for c in COLUMNS}
         self.history: list[dict] = []
+        self.past: list[dict] = []  # {"step", "pictures"} of the last PAST epochs, pictures as in the state file
+        self.log_end = resume_step if resume else None  # the log's rows after it go when the first new one is written
         self.unread = 0  # samples without a usable parts map this epoch
         self._lock = threading.Lock()
         if resume:
-            self.late = not self._load()
+            self.late = not self._load(resume_step)
             if self.late and self.steer:  # its baseline would be an already trained model's
                 self.steer, self.steer_off = None, "a resume without a saved region watch state"
         else:  # a fresh run of the same job starts its files again
@@ -299,7 +324,7 @@ class RegionWatch:
                     pass
 
     # ------------------------------------------------------------ persistence
-    def _load(self) -> bool:
+    def _load(self, resume_step: int | None = None) -> bool:
         try:
             data = json.loads((self.job_dir / STATE_FILE).read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -307,6 +332,10 @@ class RegionWatch:
         if not data.get("frozen"):
             return False
         try:
+            history = list(data.get("history") or [])
+            kept = [r for r in history if resume_step is None or int(r["step"]) <= int(resume_step)]
+            if history and not kept:
+                return False  # every epoch is from after that step: start again
             loss_curves = {c: Curve(**data["loss_curves"][c]) for c in COLUMNS}
             ratio_curves = {p: Curve(**data["ratio_curves"][p]) for p in PROTECTED}
             if any("sigmas" not in rec for rec in (*data["loss_curves"].values(), *data["ratio_curves"].values())):
@@ -319,16 +348,52 @@ class RegionWatch:
                                                   dict(rec.get("cells") or {}),
                                                   dict(rec.get("gain") or {}) if self.steer else {})
             self.epoch, self.late = int(data.get("epoch", 0)), bool(data.get("late"))
-            self.history = list(data.get("history") or [])
+            self.history, self.past = history, list(data.get("past") or [])
             self.learned_ema = {str(k): float(v) for k, v in (data.get("learned_ema") or {}).items()}
             if self.steer:
                 self.class_gain = {str(k): float(v) for k, v in (data.get("class_gain") or {}).items()}
                 self.prior_weight = float(data.get("prior_weight") or 0.0)
+            if len(kept) < len(history):
+                self._rewind(kept)
         except (KeyError, TypeError, ValueError):
             return False
         self.frozen = True
         self._flag()
         return True
+
+    def _rewind(self, kept: list[dict]) -> None:
+        """Back to how the watch stood at the last of `kept`, the epochs up to the step this run resumes from: the later
+        ones are dropped, with the weights and the readings they made."""
+        last = kept[-1]
+        log.info("Region watch: %d epoch(s) after step %d belong to the stretch this run trains again, so they are "
+                 "dropped", len(self.history) - len(kept), int(last["step"]))
+        self.history, self.epoch = kept, int(last["epoch"])
+        self.past = [p for p in self.past if int(p["step"]) <= int(last["step"])]
+        self.learned_ema = {}
+        for row in kept:
+            self._smooth(row["learned"])
+        if self.steer:
+            steer = last.get("steer") or {}
+            self.class_gain = {**(steer.get("boost") or {}), **(steer.get("held") or {})}
+            self.prior_weight = float(steer.get("prior") or 0.0)
+        then = self.past[-1]["pictures"] if self.past and self.past[-1]["step"] == last["step"] else None
+        for key, st in self.stats.items():
+            if then is None:  # too long ago to be kept: its own start stays, its weights and contrasts begin again
+                st.contrast_log, st.gain = {}, {}
+            else:
+                rec = then.get(key) or {}
+                self.stats[key] = PictureStat(key, **{**rec, "gain": rec.get("gain") or {} if self.steer else {}})
+
+    def _smooth(self, learned: dict) -> None:
+        for c, v in learned.items():
+            if v is not None:
+                prev = self.learned_ema.get(c)
+                self.learned_ema[c] = v if prev is None else LEARNED_BETA * prev + (1 - LEARNED_BETA) * v
+
+    def _pictures(self) -> dict:
+        return {k: {"seen": st.seen, "start_n": dict(st.start_n), "start_log": dict(st.start_log),
+                    "contrast_log": dict(st.contrast_log), "cells": dict(st.cells), "gain": dict(st.gain)}
+                for k, st in self.stats.items()}
 
     def _save(self) -> None:
         data = {"epoch": self.epoch, "frozen": self.frozen, "late": self.late, "history": self.history[-400:],
@@ -337,9 +402,7 @@ class RegionWatch:
                                 for c, v in self.loss_curves.items()},
                 "ratio_curves": {p: {"sums": v.sums, "counts": v.counts, "sigmas": v.sigmas}
                                  for p, v in self.ratio_curves.items()},
-                "pictures": {k: {"seen": st.seen, "start_n": st.start_n, "start_log": st.start_log,
-                                 "contrast_log": st.contrast_log, "cells": st.cells, "gain": st.gain}
-                             for k, st in self.stats.items()}}
+                "pictures": self._pictures(), "past": self.past}
         from .atomic import writing  # here, not at the top: the WebUI imports this module and atomic loads PyTorch
 
         try:  # written whole: a resumed run reads it, and a kill mid-write left a torn file that read as no state
@@ -432,14 +495,15 @@ class RegionWatch:
             learned = {c: (round(1.0 - self.epoch_sum[c] / self.epoch_n[c], 4) if self.epoch_n[c] else None)
                        for c in COLUMNS}
             self.epoch_sum, self.epoch_n = {c: 0.0 for c in COLUMNS}, {c: 0 for c in COLUMNS}
-            for c, v in learned.items():
-                if v is not None:
-                    prev = self.learned_ema.get(c)
-                    self.learned_ema[c] = v if prev is None else LEARNED_BETA * prev + (1 - LEARNED_BETA) * v
+            self._smooth(learned)
             row = {"epoch": self.epoch, "step": int(step), "learned": learned, "contrast": self.contrasts()}
             if self.steer:
                 row["steer"] = self._steer(self.contrasts(self._signal()))
             self.history.append(row)
+            self.past = [*self.past, {"step": int(step), "pictures": self._pictures()}][-PAST:]
+            if self.log_end is not None:
+                drop_rows_after(self.job_dir / LOG_FILE, self.log_end)
+                self.log_end = None
             try:
                 with open(self.job_dir / LOG_FILE, "a", encoding="utf-8") as f:
                     f.write(json.dumps(row) + "\n")

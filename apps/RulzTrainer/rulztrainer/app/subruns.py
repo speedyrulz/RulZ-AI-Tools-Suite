@@ -143,6 +143,18 @@ def probe_owner(rec: dict, names) -> str | None:
     return owners.pop() if len(owners) == 1 else None
 
 
+def owners(status: dict | None, job: str):
+    """(whose a probe record is, whose an adapter file is) for a run's status.json: two functions that answer a
+    configuration's name, "" for the run's own, None when it is not known. Of a plain run everything is its own."""
+    from rulztrainer.history import race_names
+
+    raw = race_names(status or {})
+    if not raw:
+        return (lambda rec: ""), (lambda filename: "")
+    names = clean_names(raw)
+    return (lambda rec: probe_owner(rec, names)), (lambda filename: adapter_owner(filename, job, names))
+
+
 # ---------------------------------------------------------------- what is known about a race
 
 

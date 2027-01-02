@@ -165,6 +165,10 @@ the same list:
 scores. On a screen 1640 px or wider its status tiles sit in a column on the right and the GPU, disk and memory tiles in
 one on the left, and both stay in view while you scroll.
 
+**Two notices above the charts.** One names the settings of this run that are off or have no effect, and why: for
+example a body loss without person masks. The other names a save, a probe or a sample round that failed while the
+training goes on. It goes away once the same job works again. The log has the details.
+
 **Save now and Sample now** (beside *Stop*) save the LoRA, or render your sample prompts, once after the current step.
 The run goes on and trains the same as without them. The files get the usual names, the samples their likeness scores,
 and a save counts for the limit on kept checkpoints.
@@ -187,6 +191,8 @@ to another tab and back does not reload the page.
 - Each queued run keeps a copy of the settings it was added with, so you can set up the next one right away.
 - Keep the WebUI running: it is what starts the next run (a WebUI restarted with runs waiting pauses the queue until you
   resume it).
+- If the queue's file (`output/_queue.json`) is damaged, a notice says so and a new queue starts. The runs that waited
+  are kept beside it in `_queue.unreadable-<time>.json`. Add them again, then move or delete that file.
 
 </details>
 
@@ -214,6 +220,8 @@ Both are only offered on a page opened on the PC the WebUI runs on, not over Tai
 - **Notifications** in the *Queue* section sends a message to ntfy, a Discord webhook or a webhook of your own when a run
   finishes, fails or is stopped, when the queue is empty, or when a vast.ai run needs you (lost, failed, a watch went
   off).
+  - It also tells you when the queue paused because a run could not start, and when a rented instance could not stop
+    itself after its runs. A channel you saved before these two existed keeps its own list: tick them there.
   - Job names, steps and instance numbers are sent, and nothing is sent until you add a channel.
   - **Send a test** checks it.
   - Each channel can also tick **Send pictures** (a small copy, without metadata, of the best probe or else the newest
@@ -331,25 +339,35 @@ A table of every model the trainer supports, its size and what to train and use 
 
 <details><summary>How many steps the previews take, per model</summary>
 
-Each model has its own sample defaults. Where a turbo LoRA exists, `turbo_lora: auto` downloads it, so previews take 4 to
-12 steps.
+Each model has its own sample defaults. Since 5.32.0 a new setup uses the *Fizgig* preview recipe (`preview_recipe`). A
+setup saved before that keeps the *Classic* one. Likeness scores made under different recipes are not comparable.
+
+These models differ between the two (CFG 1 unless noted):
+
+| Model | New setup (Fizgig) | Saved before 5.32.0 (Classic) |
+|---|---|---|
+| MOSS-Image | 8, CFG 2, turbo LoRA at strength 0.6 | 12, turbo LoRA |
+| Krea 2 | 10, turbo LoRA at strength 0.7 | 8, turbo LoRA |
+| MiniMax H3 | 6, another turbo LoRA at strength 0.75 | 8, turbo LoRA |
+| SDXL | 30, CFG 3, no turbo LoRA | 8, the DMD2 LoRA and an LCM sampler |
+| FLUX 3 Klein | 16, the distilled Klein as the sampling model | 50, CFG 3.5, on Base |
+| Z-Image Base | 8, Z-Image Turbo as the sampling model | 30, CFG 4, on Base |
+
+These are the same under both:
 
 | Model | Preview steps | Made with |
 |---|---|---|
-| Krea 2, Qwen-Image 2.1, MiniMax H3, LTX-2.3, LTX-2.5 | 8 | their turbo or distilled LoRA |
-| MOSS-Image | 12 | its turbo LoRA |
+| Qwen-Image 2.1, LTX-2.3, LTX-2.5 | 8 | their turbo or distilled LoRA |
 | FIBO 2.0 | 4 | its turbo LoRA |
 | Wan 2.2 T2V-A14B / I2V-A14B | 4 | the Lightning LoRA pair |
-| SDXL | 8 | the DMD2 LoRA and an LCM sampler |
 | Ideogram 4 | 20, CFG 7 | no turbo LoRA: picking the model turns it off. With it on: 8 |
 | Ideogram 4.6 | 12 | no turbo LoRA needed |
 | P-H3-Image | 8 | no turbo LoRA needed |
 | MiniMax-H3-Image | 6 | no turbo LoRA needed |
-| Anima | 10 | the Anima Turbo checkpoint |
-| FLUX.2 Klein 9B | 4, CFG 1 | the distilled Klein, set as the sampling model since 5.2.0. Clear it to preview on Base at 40 steps, CFG 4.5 |
+| Anima | 10 | Anima Turbo as the sampling model. Without it: 20 at CFG 4.5 |
+| FLUX.2 Klein 9B | 4 | the distilled Klein, set as the sampling model since 5.2.0. Clear it to preview on Base at 40 steps, CFG 4.5 |
 | FLUX.2 Klein 4B | 50, CFG 4 | no turbo LoRA |
-| FLUX 3 Klein | 50 | no turbo LoRA. 16 with the distilled Klein as the sampling model |
-| Z-Image | Turbo 8, Base 30 at CFG 4 | no turbo LoRA |
+| Z-Image Turbo | 8 | no turbo LoRA |
 | Ostris MGIT | 30, CFG 3.5 | no turbo LoRA |
 | Wan 2.2 TI2V-5B | 40, CFG 5 | no turbo LoRA |
 | PAN 2 | 50, CFG 2.5 | no turbo LoRA. Single frames, about 20 to 30 seconds each on an RTX 5090, or short video clips when you set *Frames per sample* above 1 |

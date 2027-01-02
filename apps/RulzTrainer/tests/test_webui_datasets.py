@@ -97,7 +97,7 @@ def test_cards_summary_and_review_line(tmp_path):
     (tmp_path / "empty").mkdir()
     counts = webui.dataset_counts([str(a), str(b), str(tmp_path / "missing")])
     assert counts == {str(a): (6, 3), str(b): (1, 1)}
-    cards = webui.dataset_cards([str(a), str(tmp_path / "empty")])
+    cards = webui.dataset_cards_counts([str(a), str(tmp_path / "empty")])[0]
     assert cards[0]["name"] == "a" and cards[0]["images"] == 6 and len(cards[0]["thumbs"]) == 4
     assert all(Path(t).parent == a / ".rulz_cache" / "thumbs" for t in cards[0]["thumbs"])
     assert cards[1]["images"] == 0 and cards[1]["thumbs"] == []

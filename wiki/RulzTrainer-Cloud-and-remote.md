@@ -124,6 +124,15 @@ itself.
 - A LoRA test or a *Score sample folders* run also keeps it running; the three minutes start when it ends (since 5.2.3).
 - It works with the browser closed, and the switch is switched off before the stop is sent, so a restarted instance
   does not stop again.
+- If the stop fails, it is tried again after 1, 2, 5 and 10 minutes, then every 10 minutes. The instance goes on
+  billing until one works.
+  - You are told once, if a notification channel has *A vast.ai instance could not stop itself after its runs* ticked.
+  - If the WebUI restarts in that time, it goes on trying. Only when it cannot read when the instance started do the
+    tries end. Stop the instance on vast.ai then.
+- If vast.ai accepts the stop but the instance is still on after a minute, the switch shows on again and counts down to
+  the next request: ten minutes after the last one, with nothing running or waiting.
+  - You are told once, through the same notification.
+  - Switching it off or **Kill** ends it. The next start of the instance never stops because of it.
 - **Stop the instance now** beside the switch does the same at once, after a confirmation. A running job ends without
   a final save.
 - Both use the key vast.ai gives every instance for itself (`CONTAINER_API_KEY`: start, stop and destroy of that one

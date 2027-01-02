@@ -121,18 +121,17 @@ class LossWatch:
         self._load_exclusions()
 
     # ------------------------------------------------------------ persistence
-    def _read_exclusions(self) -> dict:
-        """The excluded pictures on disk by key; {} without a readable file."""
-        try:
-            data = json.loads(self.excluded_file.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return {}
-        return data if isinstance(data, dict) else {}
-
     def _load_exclusions(self) -> None:
         if not self.excluded_file:
             return
-        data = self._read_exclusions()
+        from .train_queue import read_object
+
+        try:
+            data = read_object(self.excluded_file)
+        except (OSError, ValueError) as e:
+            log.warning("Loss watch: %s could not be read (%s: %s), so pictures an earlier run excluded train again in "
+                        "this one", self.excluded_file, type(e).__name__, e)
+            return
         n = 0
         for key, st in self.stats.items():
             rec = data.get(key)
@@ -145,14 +144,16 @@ class LossWatch:
     def _save_exclusions(self) -> None:
         if not self.excluded_file:
             return
-        # (the records of pictures this run does not have stay: another dataset or job of the same cache folder)
-        data = {k: rec for k, rec in self._read_exclusions().items() if k not in self.stats}
-        data.update({k: {"caption_hash": st.caption_hash, "epoch": self.epoch}
-                     for k, st in self.stats.items() if st.excluded})
         from .atomic import writing  # here, not at the top: the WebUI imports this module and atomic loads PyTorch
+        from .train_queue import read_for_write
 
         try:
             self.excluded_file.parent.mkdir(parents=True, exist_ok=True)
+            # (the records of pictures this run does not have stay: another dataset or job of the same cache folder. A
+            # damaged file is set aside first, and one that cannot be read now is not written over: an OSError)
+            data = {k: rec for k, rec in read_for_write(self.excluded_file)[0].items() if k not in self.stats}
+            data.update({k: {"caption_hash": st.caption_hash, "epoch": self.epoch}
+                         for k, st in self.stats.items() if st.excluded})
             with writing(self.excluded_file) as tmp:
                 tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
         except OSError as e:  # (as write_table: a full disk or a locked file must not end the run)

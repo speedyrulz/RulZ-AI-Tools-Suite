@@ -3,7 +3,7 @@
 import { createContext, useContext, useEffect, useRef, useState } from 'react'
 import * as I from './icons'
 import { draftStore, type EstimatesState } from './trainData'
-import { itemLabel, type Layout } from './trainModel'
+import { itemLabel, numText, readNumber, type Layout } from './trainModel'
 import type { Draft, Schema, TrainOptions } from './trainTypes'
 import type { Mark } from './draftStore'
 import type { Conflicts } from './conflictsModel'
@@ -114,11 +114,13 @@ export function TickBox({ on, onChange, label, disabled, describedBy }: { on: bo
 
 /**
  * A text, number or textarea box that keeps what is typed while it has the focus (a server answer never overwrites
- * it), tells the caller on every key, and asks the store to send what waits when it loses the focus.
+ * it), tells the caller on every key, and asks the store to send what waits when it loses the focus. A number box is a
+ * text box with the number keyboard: the browser's own number box drops a comma without a word ("2,5" became 25). The
+ * up and down arrows still step it.
  */
 export function BufferedBox(props: {
   value: string
-  onText: (text: string, badInput: boolean) => void
+  onText: (text: string) => void
   label: string
   type?: 'text' | 'number'
   area?: boolean
@@ -164,22 +166,40 @@ export function BufferedBox(props: {
       void draftStore.flush()
     }
   }
+  const type = (t: string) => {
+    setText(t)
+    props.onText(t)
+  }
+  const arrow = (dir: 1 | -1) => {
+    const step = typeof props.step === 'number' ? props.step : 1
+    const now = readNumber(text)
+    const from = 'value' in now ? now.value ?? (Number(props.placeholder) || 0) : null
+    if (from != null) type(numText(Number(Math.min(props.max ?? Infinity, Math.max(props.min ?? -Infinity, from + dir * step)).toPrecision(12))))
+  }
   const cls = `rz-input ${props.area ? 'tf-area' : 'tf-in'}${props.mono ? ' tf-mono' : ''}${props.invalid ? ' tf-in--bad' : ''}${props.className ? ` ${props.className}` : ''}`
   if (props.area) {
-    return <textarea className={cls} rows={props.rows ?? 3} {...common} onChange={(e) => { setText(e.target.value); props.onText(e.target.value, false) }} />
+    return <textarea className={cls} rows={props.rows ?? 3} {...common} onChange={(e) => type(e.target.value)} />
   }
   return (
     <input
       className={cls}
-      type={props.type ?? 'text'}
+      type="text"
       inputMode={props.type === 'number' ? 'decimal' : undefined}
       spellCheck={false}
       min={props.min}
       max={props.max}
       step={props.step}
       {...common}
-      onKeyDown={props.onEnter ? (e) => { if (e.key === 'Enter') { e.preventDefault(); props.onEnter?.() } } : undefined}
-      onChange={(e) => { setText(e.target.value); props.onText(e.target.value, e.target.validity.badInput) }}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' && props.onEnter) {
+          e.preventDefault()
+          props.onEnter()
+        } else if (props.type === 'number' && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+          e.preventDefault()
+          arrow(e.key === 'ArrowUp' ? 1 : -1)
+        }
+      }}
+      onChange={(e) => type(e.target.value)}
     />
   )
 }
