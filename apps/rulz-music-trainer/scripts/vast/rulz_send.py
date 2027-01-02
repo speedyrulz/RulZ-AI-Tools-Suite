@@ -845,6 +845,9 @@ class SendManager:
                 gone = row is None
             except MarketError:
                 row, gone = None, False
+            except Exception as e:  # noqa: BLE001  (as _rows: no answer, and the other stops are still followed)
+                row, gone = None, False
+                self.errors.append(f"page of {iid}: {e!r}")
             self._pages[iid] = (now, row, gone)
         return row, gone
 
@@ -2431,11 +2434,12 @@ class SendManager:
         if not in_queue and (found or line):  # sent to the instance: its own queue or already going
             self._advance(sid, "queue", "sent to the instance")
             return
-        # still waiting for its turn: the deadline counts only the time the instance is idle and free for it
+        # still waiting for its turn: the deadline counts only the time the instance is idle and free for it, and the
+        # time the Fleet has it as gone (it gets no run then, and this send keeps its watchdog quiet)
         inst = st["instances"].get(str(iid)) or {}
         last = s.get("queue_tick")
-        idle_for = s.get("queue_idle", 0.0) + (min(now - last, IDLE_STEP_CAP) if last and self.fleet.idle(inst, snap)
-                                                else 0.0)
+        counts = inst.get("gone") or self.fleet.idle(inst, snap)
+        idle_for = s.get("queue_idle", 0.0) + (min(now - last, IDLE_STEP_CAP) if last and counts else 0.0)
         self._mut(sid, lambda x: x.update(queue_tick=now, queue_idle=idle_for))
         if idle_for > DEADLINES["queue"]:
             if any(e["id"] == sid for e in q["waiting"]):
@@ -2885,6 +2889,8 @@ class SendManager:
                     for x in data["stops"]:
                         if x["instance"] == iid:
                             x.update(fields)
+            if not any(x["instance"] == iid and x["requested"] == stop["requested"] for x in self._read_stops()):
+                continue  # started on purpose while this looked (clear_stop)
             if stop.get("failed"):
                 try:
                     self.market.stop(iid)
@@ -2900,7 +2906,8 @@ class SendManager:
             row = self._row(iid, fresh=True)
             alert = not stop["alerted"] and now - stop["requested"] >= STOP_LIMIT
             if row is None and not self._confirmed_gone(iid):  # not listed: unclear, not proof
-                update(next=now + STOP_EVERY, alerted=stop["alerted"] or alert)
+                alert = alert and not stop.get("unclear")  # (said once; that it still runs is said all the same)
+                update(next=now + STOP_EVERY, unclear=bool(stop.get("unclear") or alert))
                 if alert:
                     self._stop_alert(stop, f"Instance {iid} was told to stop but vast.ai does not say whether it has, "
                                            f"{int(STOP_LIMIT // 60)} minutes later. It may still bill: look at it on "
