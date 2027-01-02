@@ -64,13 +64,13 @@ function tunnel(fake: FakeComfy): { client: ComfyClient; cut(): void; held: (() 
 }
 
 class FakeRental {
-  state: 'up' | 'wait' | 'gone' = 'up'
+  state: 'up' | 'wait' | 'down' | 'gone' = 'up'
   reason = GONE
   answer: RentalFiles = { state: 'ready' }
   asked: { id: string; refs: RentalFileRef[] }[] = []
   bytes: number | undefined = 8 * GIB
   changes = 0
-  unavailable = (id: string): { state: 'wait' | 'gone'; reason: string } | null =>
+  unavailable = (id: string): { state: 'wait' | 'down' | 'gone'; reason: string } | null =>
     id !== ID ? { state: 'gone', reason: 'That rental is gone.' } : this.state === 'up' ? null : { state: this.state, reason: this.reason }
   files = (id: string, refs: readonly RentalFileRef[]): RentalFiles => {
     this.asked.push({ id, refs: [...refs] })
@@ -656,6 +656,37 @@ describe('whole files', () => {
     new DataView(long.buffer).setBigUint64(8, 100n)
     expect(wholeFile(Buffer.concat([box('ftyp', 24), box('moov', 40), long]))).toBe(true)
     expect(wholeFile(makeMp4())).toBe(false)
+  })
+})
+
+describe('a rental that has been away for too long', () => {
+  it('ends its jobs; what was sent there counts as a result that may still be on it', async () => {
+    const r = rig()
+    const t = r.plug()
+    await r.scheduler.start()
+    const sent = await running(r)
+    const near = r.submit({}).jobIds[0]
+    t.cut()
+    r.rental.state = 'wait'
+    const waiting = r.submit({ gpu: ID }).jobIds[0]
+    await settled(r)
+    expect([sent, waiting].map((id) => r.job(id).state)).toEqual(['running', 'waiting'])
+    r.rental.state = 'down'
+    r.rental.reason = 'It could not be reached for 30 minutes.'
+    await settled(r)
+    for (const id of [sent, waiting]) expect(r.job(id)).toMatchObject({ state: 'failed', error: 'It could not be reached for 30 minutes. You can run it again on your own card.' })
+    expect(r.job(near).state).not.toBe('failed')
+    expect(r.scheduler.rentalJobs(ID)).toEqual({ open: 0, done: 1, missing: 1 })
+    // Nothing new goes into that hole, and everything does again once it is back.
+    expect(() => r.scheduler.retry({ jobIds: [waiting], gpu: ID })).toThrow('30 minutes')
+    const late = r.submit({ gpu: ID }).jobIds[0]
+    await settled(r)
+    expect(r.job(late).state).toBe('failed')
+    r.rental.state = 'up'
+    r.rented.pending.length = 0
+    r.plug()
+    const again = r.scheduler.retry({ jobIds: [waiting], gpu: ID }).jobIds[0]
+    await waitFor(() => r.job(again).state !== 'waiting', 4000, 'sent again')
   })
 })
 
