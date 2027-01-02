@@ -1614,11 +1614,14 @@ class SendManager:
         snap = self._look(iid)
         if snap.get("ok"):
             if s.get("unreach_since"):
-                self._mut(sid, lambda x: x.update(unreach_since=None))
+                self._mut(sid, lambda x: x.update(unreach_since=None, unreach_waits=False))
             return False
         since = s.get("unreach_since") or now
-        if not s.get("unreach_since"):
-            self._mut(sid, lambda x: x.update(unreach_since=since))
+        if s.get("unreach_waits") and row is not None and self._up(row):
+            since = now  # it is back from waiting for its GPU: it gets its 30 minutes to answer
+        waited = waits or bool(s.get("unreach_waits") and not (row is not None and self._up(row)))
+        if since != s.get("unreach_since") or waited != bool(s.get("unreach_waits")):
+            self._mut(sid, lambda x: x.update(unreach_since=since, unreach_waits=waited))
         if now - since >= 1800 and not (s.get("unreach_alerted") and s.get("unreach_stopped")):
             text = f"Instance {iid} is {'waiting to start again' if waits else 'running'} but has not answered for 30 minutes."
             rec = self._run_of(s)
@@ -2868,12 +2871,15 @@ class SendManager:
                     known["failed"] = failed and known.get("failed", True)
                     known["alerted"] = known["alerted"] or alerted
                     if not failed:
-                        known["sent_at"] = now
+                        known.update(sent_at=now, waited=False, taken=now)
         try:
             self.market.stop(iid)
         except MarketError as e:
             if e.kind == "gone" and self._rows_ok and iid not in self._rows(fresh=True):
-                return "already"
+                if self._confirmed_gone(iid):
+                    return "already"
+                keep(True, False)  # one answer is no proof: tick() asks again, and drops it once that is sure
+                return "requested"
             text = f"Stopping instance {iid} failed: {e.message} It still bills: stop it on vast.ai now."
             for sid in send_ids:
                 self._warn(sid, "stop", text)
