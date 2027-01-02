@@ -256,6 +256,10 @@ describe('files for a job', () => {
     })
 
     it('a model that waits for another download to end is not blamed for it', async () => {
+      const timedOut = (): void => {
+        w.pc.files.set(idOf(FILES.upscaler), { state: 'failed', bytes: 0, reason: 'The download timed out.' })
+        w.pc.downloading = false
+      }
       await w.ready()
       w.pc.downloads = () => 'running'
       ask()
@@ -264,8 +268,14 @@ describe('files for a job', () => {
       await w.run(40 * MINUTE)
       expect(ask()).toMatchObject({ state: 'refuse' })
       expect(ask(gated)).toMatchObject({ state: 'wait' })
-      w.pc.finish(FILES.upscaler, 'The download timed out.')
-      await w.run(25 * MINUTE)
+      // Its very first try fails as well: that is no reason to give up on it at once.
+      w.hfAnswer = () => ({ status: 503, location: null })
+      timedOut()
+      await w.run(MINUTE)
+      expect(ask(gated)).toMatchObject({ state: 'wait' })
+      w.hfAnswer = () => ({ status: 302, location: 'https://cdn-lfs.hf.co/x' })
+      timedOut()
+      await w.run(24 * MINUTE)
       expect([...w.pc.links.at(-1)!.keys()]).toContain(idOf(FILES.gated))
       expect(ask(gated)).toMatchObject({ state: 'wait' })
       await w.run(10 * MINUTE)

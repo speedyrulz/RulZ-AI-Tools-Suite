@@ -232,8 +232,8 @@ interface Link {
   lookedAt: number
   /** Why a file got no link, by file. */
   noLink: Map<string, string>
-  /** Files a worker on the rental was given. One that waits for the worker to end was not tried yet. */
-  sent: Set<string>
+  /** Files that were asked for at least once. One that waits for a running worker to end was not tried yet. */
+  tried: Set<string>
   /** Files that began again, with what was there before, until more of them arrives. */
   again: Map<string, number>
   diskFree: number | null
@@ -274,7 +274,7 @@ const newLink = (): Link => ({
   stalledMs: 0,
   lookedAt: 0,
   noLink: new Map(),
-  sent: new Set(),
+  tried: new Set(),
   again: new Map(),
   diskFree: null
 })
@@ -1641,7 +1641,7 @@ export class RentalManager implements RentalService, RentalDirectory {
   private drop(): void {
     const l = this.link
     // A connection that drops now and then must not start that wait again each time.
-    this.link = { ...newLink(), stalledMs: l.stalledMs, sent: l.sent }
+    this.link = { ...newLink(), stalledMs: l.stalledMs, tried: l.tried }
     this.openedPort = null
     l.abort.abort()
     l.tunnel?.stop()
@@ -1768,13 +1768,13 @@ export class RentalManager implements RentalService, RentalDirectory {
     link.installed = st.steps.every((s) => s.state === 'done')
     let moved = false
     let again = ''
-    if (rec.phase !== 'ready') link.sent.clear()
+    if (rec.phase !== 'ready') link.tried.clear()
     for (const f of st.files) {
       const k = keyOf(f)
       const was = link.files.get(k)
       if (f.state === 'done' && was && was.state !== 'done') moved = true
       link.files.set(k, f)
-      if (f.state === 'running' || f.state === 'failed') link.sent.add(k)
+      if (f.state === 'running' || f.state === 'failed') link.tried.add(k)
       // A file that starts again from nothing is paid for again, so what is new is added and never taken away.
       let before = rec.seenBytes[k] ?? 0
       // Just put in its place: a look in between saw no bytes, but nothing was fetched again.
@@ -1863,6 +1863,11 @@ export class RentalManager implements RentalService, RentalDirectory {
     const items: DownloadItem[] = []
     let needsUser = ''
     link.noLink.clear()
+    for (const k of open.map(keyOf)) {
+      // Its first try: the time before it was for other files.
+      if (!link.tried.has(k)) link.stalledMs = 0
+      link.tried.add(k)
+    }
     for (const f of open) {
       let url: string
       try {
@@ -1888,11 +1893,6 @@ export class RentalManager implements RentalService, RentalDirectory {
       if (needsUser) return giveUp(needsUser)
       link.nextDownloadAt = this.now() + 30 * SECOND
       return
-    }
-    for (const k of items.map(keyOf)) {
-      // Its first try: the time before it was for other files.
-      if (!link.sent.has(k)) link.stalledMs = 0
-      link.sent.add(k)
     }
     let script: string
     try {
@@ -2110,7 +2110,7 @@ export class RentalManager implements RentalService, RentalDirectory {
     const link = this.link
     const seen = link.files.get(keyOf(f))
     const own = link.noLink.get(keyOf(f)) ?? (seen?.state === 'failed' ? seen.reason : undefined)
-    if (link.stalledMs >= DOWNLOAD_HOPELESS_MS && (link.sent.has(keyOf(f)) || link.noLink.has(keyOf(f)))) {
+    if (link.stalledMs >= DOWNLOAD_HOPELESS_MS && link.tried.has(keyOf(f))) {
       return {
         state: 'refuse',
         reason: `${f.name} could not be downloaded to the rental for ${DOWNLOAD_HOPELESS_MS / MINUTE} minutes: ${own ?? (link.downloadWhy || 'nothing arrived.')} RulZ Render goes on trying while the rental runs. Start the job again once the model is there.`
