@@ -1021,3 +1021,13 @@ def test_a_template_that_is_not_on_the_account_is_still_refused(world):
     search(world)
     r = rent(world, template="gone")
     assert r.status_code == 409 and "not on your vast.ai account" in r.json()["message"]
+
+
+@pytest.mark.parametrize("actual, intended, stop", [("exited", "running", True), ("exited", "stopped", False),
+                                                    (None, "running", True)])
+def test_an_outbid_machine_can_be_stopped(world, actual, intended, stop):
+    """It is listed as exited, but it starts again by itself and then it bills."""
+    world.vast.instances = {9: inst_row(9, actual_status=actual, intended_status=intended)}
+    world.watch.poll()
+    row = world.client.get("/api/v1/vast/instances").json()["instances"][0]
+    assert row["actions"]["stop"] is stop

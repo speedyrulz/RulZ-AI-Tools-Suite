@@ -357,8 +357,9 @@ class Api:
                     return row
         return None
 
-    def show_instance(self, instance_id: int) -> dict | None:
-        """One instance's raw row (it carries the environment: parse it with parse_instance); None when gone."""
+    def show_instance(self, instance_id: int, strict: bool = False) -> dict | None:
+        """One instance's raw row (it carries the environment: parse it with parse_instance); None when gone. `strict`:
+        only a 404 and an empty `instances` mean that; any other answer without its row raises (`unreadable`)."""
         try:
             data = self.get(f"/api/v0/instances/{int(instance_id)}/")
         except MarketError as e:
@@ -367,9 +368,11 @@ class Api:
             raise
         rows = data.get("instances") if isinstance(data, dict) else None
         row = rows[0] if isinstance(rows, list) and rows else rows
-        if not isinstance(row, dict):
-            return None
-        return row if _pos_int(row.get("id")) == int(instance_id) else None
+        if isinstance(row, dict) and _pos_int(row.get("id")) == int(instance_id):
+            return row
+        if strict and not (isinstance(data, dict) and "instances" in data and (rows is None or rows == [])):
+            raise MarketError("vast.ai gave an answer about the instance that this app cannot read.", "unreadable", False)
+        return None
 
     def instances_raw(self) -> list[dict]:
         """Every instance of the account, raw (so with `extra_env`: in memory only), all pages of /api/v1/instances/
@@ -2041,6 +2044,21 @@ class Market:
             raise MarketError(f"Instance {iid} is not on your vast.ai account (any more).", "gone", True)
         return inst
 
+    def look(self, instance_id: int) -> dict | None:
+        """The instance as it is now (in the shape of instances()): from its own page, else from the whole list. None:
+        vast.ai does not have it. Raises MarketError when that is not clear."""
+        iid, problem, inst = int(instance_id), None, None
+        try:
+            inst = parse_instance(self.api.show_instance(iid, strict=True))
+        except MarketError as e:
+            if e.kind != "unreadable":
+                raise
+            problem = e
+        inst = inst or self._listed_rental(iid)
+        if inst is None and problem is not None:
+            raise problem
+        return inst
+
     def start(self, instance_id: int) -> dict:
         """Start a stopped instance (it bills again: only from a click showing the price). {"id", "started"}."""
         inst = self._instance(instance_id)
@@ -2064,7 +2082,8 @@ class Market:
         the instance is gone (neither its page nor the whole list has it). A look that failed, or an answer with no
         actual status, is unknown (not stopped)."""
         try:
-            inst = parse_instance(self.api.show_instance(int(instance_id))) or self._listed_rental(int(instance_id))
+            inst = parse_instance(self.api.show_instance(int(instance_id), strict=True)) or \
+                self._listed_rental(int(instance_id))
         except MarketError:
             return {"stopped": False, "status": "unknown", "known": False}
         if inst is None:

@@ -874,7 +874,14 @@ class Rentals:
                 rows = None
             row = next((x for x in rows or [] if (x["label"] == r["label"] if r["instance"] is None else
                                                   x["id"] == r["instance"])), None)
+            if row is None and rows is not None and r["instance"] is not None:
+                try:  # (a list of an odd shape reads as an empty one: its own page is asked too)
+                    row = self.market.look(r["instance"])
+                except self.v.market.MarketError as e:
+                    log(e.message)
+                    rows = None
             if row is not None:
+                self._absent.pop(row["id"], None)
                 look = self.market.stop_state(row["id"])  # (the list alone does not tell a machine that waits for its card)
                 rest = look["stopped"] and look["status"] != "gone"
                 if not rest and (asked is None or t - asked >= STOP_AGAIN):
@@ -890,7 +897,7 @@ class Rentals:
                     self.job.rental(key, state=state, instance=row["id"])
                 if rest:
                     return {}
-            if rows is not None and r["instance"] is not None and self.gone(r, rows):
+            if row is None and rows is not None and r["instance"] is not None and self.gone(r, rows):
                 self.job.rental(key, state="deleted")
                 return {}
             if r["instance"] is None and row is None and t - began >= SEARCH:

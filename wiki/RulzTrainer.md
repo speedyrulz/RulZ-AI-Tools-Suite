@@ -82,6 +82,7 @@ The newest versions in short. The boxes under the table hold the details and eve
 
 | Version | What changed |
 | --- | --- |
+| 5.38.3 | A rented machine counts as gone only when its own page on vast.ai says so too, so a stop is not given up too early. A machine that lost its bid can be stopped. |
 | 5.38.2 | Fixes from a full check of the app: rentals stop more reliably, resumed runs keep the right best LoRA, damaged files are reported, and menus and dialogs fit low windows and phones. |
 | 5.38.1 | Nothing new to see: a script for testing SaladCloud on real machines. |
 | 5.38.0 | Nothing new to see: a run on SaladCloud can now go on when its machine is taken away. SaladCloud still cannot be chosen. |
@@ -162,6 +163,13 @@ The newest versions in short. The boxes under the table hold the details and eve
 
 <details><summary>Details of 5.x and 4.170</summary>
 
+- **5.38.3: A rented machine is gone only with proof.** Two lists from vast.ai without a machine were enough to call it gone. Then a
+  stop was no longer followed, a send ended, or a workflow said its machine was deleted, although it could still run and bill. Now
+  the machine's own page is asked too. While that page shows the machine, it is treated like a listed one. If nobody can confirm a
+  stop for 10 minutes, a message says so. Tested with imitated answers only, not on a rented machine.
+  - **A machine that lost its bid** is listed as exited, but starts again by itself once it has a GPU, and then it bills. A stop that
+    had failed was dropped when that happened; it is sent again now. The Rent GPUs tab has a Stop button for such a machine, and it
+    is not stopped while a run in the queue waits for it.
 - **5.38.2: Fixes from a full check of the app.** Each fix has a test. None of them was tried on a real GPU or a rented machine.
   - **Rentals:** a machine with a full disk still stops itself when idle. A stop that fails, or that vast.ai accepts but does not carry out, is asked again, and you are told. A machine counts as destroyed only when vast.ai's whole list no longer has it. Sending many files works with Git for Windows' ssh.
   - **Training:** saving the best LoRA no longer cancels a checkpoint that was still waiting. Automagic and keel keep their lowest learning rate. Region sweep and region watch go back to the right step when a run is resumed from an older one. A LoRA that matches nothing in the model is refused instead of ignored. An LTX-2.3 run with a wrong model path stops with a message; before, it trained on the downloaded dev model. Scaled fp8 files of MiniMax H3 load.

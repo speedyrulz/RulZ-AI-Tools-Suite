@@ -874,7 +874,8 @@ One rule says whether a machine is **stopped** (`rulz_market.at_rest`, also for 
 status (`exited`, `stopped`, `offline`, `inactive`) and does not mean it to run. One that is down with `intended_status`
 `running` (a start that waits for a GPU, a lost bid) starts later and bills then: it is not stopped, so a stop is sent to it.
 One whose actual status is empty cannot be judged: a stop is sent to it once, and then it is only looked at until vast.ai says
-more, with one alert after 10 minutes.
+more, with one alert after 10 minutes
+(and one before it when vast.ai does not say whether the machine still runs).
 
 ### The hour limit on the machine (`rulz_boot.py`)
 
@@ -931,8 +932,8 @@ A fourth after-run choice, only for these sends: the machine stays up for the wo
 ### Gone
 
 vast.ai can answer about one machine with nothing although it runs, and one list can come back without it. So a workflow's
-machine is **gone** only when the account's list was read twice, at least 20 seconds apart, without it (one that no list
-ever showed: not before 10 minutes after the rent). Only then the rental is `deleted`, `rentals.json` says `destroyed` and
+machine is **gone** only when the account's list was read twice, at least 20 seconds apart, without it and its own
+page does not have it either (one that no list ever showed: not before 10 minutes after the rent). Only then the rental is `deleted`, `rentals.json` says `destroyed` and
 the send can be dismissed. An accepted delete is a request: while the machine is listed it is asked again, 5 times in all,
 then the machine is stopped. A `delete` is asked again only with a proof that still holds. A machine that runs is looked at,
 and proven, as before the first time. For one that rests by then the first proof does only when no list showed it running
