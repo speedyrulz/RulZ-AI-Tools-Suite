@@ -8794,7 +8794,9 @@ model; **FLUX-2-Klein-4B** is the 4-step distilled model, for samples.
 
 Unlike the 9B (non-commercial, gated), the 4B repos are Apache 2.0 and not gated: no login or license click is needed.
 
-**Not run yet:** a training run on real 4B weights, the real Qwen3-4B encoder, and a trained LoRA in ComfyUI.
+**Run so far:** short trainings on the real 4B weights and Qwen3-4B encoder, 6 pictures at 512 px: a LoRA (peak 13.1 GB
+on an A40) and a full fine-tune in windows of up to 12 GB (peak 13.6 GB on an L40S). They show that it runs and saves, and
+that the LoRA run resumes, not how good the result gets. **Not run yet:** a long training, and a trained LoRA in ComfyUI.
 
 <details><summary>Files, and how it is told apart from the 9B</summary>
 
@@ -10611,8 +10613,10 @@ python -m rulztrainer.checkrun queue --config my_ltx2.yaml --only ltx23_stills,l
   `max_token_length` is fixed at 1024. The nvfp4 file (`Lightricks/LTX-2.3-nvfp4`) is refused (unsupported format).
 
   `model_path` and `sample_model_path` take a local file or folder, `Lightricks/LTX-2.3` or `Lightricks/LTX-2.3-fp8`.
-  Anything else is an error that names the setting.
-- **Memory (estimates, not yet measured on hardware).** Transformer weights: bf16 38.0 GB, fp8 file 21.0 GB; quantized
+  Anything else is an error that names the setting. With the default source (`model_source: files`) your own file goes
+  in `transformer_file` instead: `model_path` is then one of the two repos, and a local path there is an error.
+- **Memory (estimates, apart from one figure).** Measured on an L40S (48 GB), int8, 512 px, batch 1, LoRA rank 8: 19.9 GB
+  on the card after loading. Transformer weights: bf16 38.0 GB, fp8 file 21.0 GB; quantized
   on load (`transformer_quant` int8 / nvfp4 as for other families): int8 about 19 GB, nvfp4 about 11 GB.
   - Gemma 3 12B text encoder (runs only during caption caching): fp8_scaled 13.2 GB (default), bf16 24.4 GB, fp4_mixed
     9.4 GB. `transformer_quant: auto` picks bf16 from 64 GB, int8 from 32 GB, else nvfp4 (estimates).
