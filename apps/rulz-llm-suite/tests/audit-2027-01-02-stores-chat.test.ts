@@ -16,6 +16,7 @@ let started: ChatRequest[] = []
 let saved: Conversation[] = []
 let saveGate: Promise<void> | null = null
 let saveError: string | null = null
+let exported: unknown[] = []
 /** What chat:flushDone said could not be saved. */
 let flushed: string[][] = []
 /** What is on disk, by chat id. */
@@ -40,6 +41,7 @@ vi.stubGlobal('window', {
       }
       if (channel === 'conversations:list' || channel === 'folders:list' || channel === 'presets:list' || channel === 're:poolChats') return []
       if (channel === 'chat:countTokens') return new Promise((r) => counts.push(r))
+      if (channel.startsWith('chatExport:')) exported.push(args[0])
       if (channel === 'chat:flushDone') flushed.push(args[0] as string[])
       if (channel === 'conversations:get') return structuredClone(disk.get(args[0] as string) ?? chat(args[0] as string))
       if (channel === 'models:modeDefaults') return {}
@@ -212,6 +214,22 @@ describe('chats and a disk that fails', () => {
     emit('chat:flush', undefined)
     await waitFor(() => flushed.length === 1)
     expect(flushed).toEqual([['My chat']])
+  })
+
+  it('an export stops only for a chat of its own that cannot be saved, and names it', async () => {
+    useChat.setState({ current: { ...withPair('Broken'), folder: 'A' } })
+    saveError = 'disk full'
+    useChat.getState().mutateCurrent((c) => ({ ...c, systemPrompt: 'new' }))
+    await pause(2000)
+    h.toast.error.mockClear()
+    exported = []
+    await useChat.getState().exportChats({ type: 'chat', id: 'Other' }, 'markdown')
+    await useChat.getState().exportChats({ type: 'folder', folder: 'B' }, 'markdown')
+    expect(exported).toHaveLength(2)
+    expect(h.toast.error).not.toHaveBeenCalled()
+    for (const scope of [{ type: 'chat', id: 'Broken' }, { type: 'folder', folder: 'A' }, { type: 'all' }] as const) await useChat.getState().exportTraining(scope)
+    expect(exported).toHaveLength(2)
+    expect(h.toast.error).toHaveBeenLastCalledWith(expect.stringMatching(/"Broken" could not be saved.*export was stopped/))
   })
 
   it('a branch that could not be saved is opened without a success message', async () => {

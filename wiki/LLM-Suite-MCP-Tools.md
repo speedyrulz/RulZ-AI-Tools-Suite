@@ -147,7 +147,7 @@ A path that goes through a link or a short 8.3 name is refused, and the answer n
 Two built-in tools let a model look things up on the internet. They are **off** until you switch on **Let models search the web and read pages** in **Settings ▸ Web tools** (and tools must be on in the chat).
 
 - `web_search` searches with **DuckDuckGo** (no key), the **Brave Search API** (your key, saved encrypted on this PC) or **your own SearXNG** (its JSON output must be switched on). **Test search** in Settings runs one search.
-- `fetch_url` reads a page as plain text, in parts for long pages (up to 3 MB).
+- `fetch_url` reads a page as plain text, in parts for long pages. A larger page than 3 MB is read up to there, and the last part says it was cut off (0.115.0).
 - `fetch_url` refuses addresses on this PC or the local network, also when a name resolves to one or a page redirects there, unless you switch on **Let fetch_url open addresses on this PC or the local network**.
 - `fetch_url` reads one page for at most 60 seconds; a page that is still sending then is cut off there (0.95.11).
 

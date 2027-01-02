@@ -125,7 +125,7 @@ Almost everything the app saves is in `%APPDATA%\RulZ LLM Suite` (usually `C:\Us
 | `folder-settings.json` | The [project settings](LLM-Suite-Chat#project-folders) of your chat folders (0.104.0+) |
 | `mcp.json` | MCP server configuration |
 | `re-data\` | Recorded [Reverse Engineering](LLM-Suite-Reverse-Engineering) sessions, one folder per chat (`api-<id>` for sessions from other apps) |
-| `re-triage\` | [Function triage](LLM-Suite-Reverse-Engineering#function-triage): every function of each ranked program as REA decompiled it, one folder per program (0.111.0+). Safe to delete; it is made again when needed |
+| `re-triage\` | [Function triage](LLM-Suite-Reverse-Engineering#function-triage): every function of each ranked program as REA decompiled it, one folder per program (0.111.0+). Folders of programs not ranked for 30 days are removed at start (0.115.0). Safe to delete; it is made again when needed |
 | `re-practice\` | Work copies of practice-task programs; folders older than 30 days are removed at start (0.38.0+) |
 | `re-batches.json` | [Batch runs](LLM-Suite-Reverse-Engineering#batch-runs) and their results (0.16.0+) |
 | `remote.json`, `remote-models.json` | The [vast.ai](LLM-Suite-vast-ai) rentals and remote models (0.29.0+) |
@@ -135,6 +135,7 @@ Almost everything the app saves is in `%APPDATA%\RulZ LLM Suite` (usually `C:\Us
 | `web-secrets.json` | The Brave Search key of the [web tools](LLM-Suite-MCP-Tools#web-search-and-fetch-0770), encrypted for your Windows account (0.77.0+) |
 | `ssh\` | The host keys of the rentals (0.29.0+) |
 | `gguf-cache.json` | Cached model metadata; safe to delete, it is rebuilt on the next scan |
+| `compile-cache\` | Compiled code of the app, so it starts faster (0.115.0+); safe to delete, it is made again at the next start |
 | `running-pids.json` | Which `llama-server` processes the app started, so it can clean up after a crash |
 
 </details>
@@ -151,8 +152,10 @@ Almost everything the app saves is in `%APPDATA%\RulZ LLM Suite` (usually `C:\Us
 <details>
 <summary>Deleted, damaged and locked files</summary>
 
-- Deleting a chat moves its file to the Recycle Bin, so a mistaken delete can be undone from Windows.
-- A file that is **damaged** (no longer valid JSON) is kept as `<name>.corrupt-<date and time>` next to it, and the app uses defaults in its place.
+- Deleting a chat moves its file to the Recycle Bin, so a mistaken delete can be undone from Windows. If Windows cannot move it, the chat is kept.
+- A file that is **damaged** (no longer valid JSON) is kept as `<name>.corrupt-<date and time>` next to it, and the app uses defaults in its place. Since 0.115.0 a message says so, with **Show file** to find the old one.
 - If a file is **locked** by another program when the app starts, the app starts on defaults but won't overwrite that file; restart the app once the other program lets go of it.
+  - The saved vast.ai and OpenRouter keys, the OpenRouter spending record, the list of where your models came from and chats are read again without a restart (0.115.0).
+- **When you close the app** it first saves every chat, the reply being written and open text. If something could not be saved, it asks **Some text could not be saved. Close anyway?** (0.115.0).
 
 </details>

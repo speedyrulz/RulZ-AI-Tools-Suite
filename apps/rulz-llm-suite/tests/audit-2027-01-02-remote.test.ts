@@ -120,6 +120,42 @@ describe('a rental that never gets past loading', () => {
   })
 })
 
+describe('a rental that starts again with a time limit that has passed', () => {
+  const saved = (rentalStatus: string, capAt: number) => ({ version: 1, settings: {}, intents: [], rentals: [{ inst: make('').inst, origin: 'app', rentalStatus, autoStop: AUTO, periodStart: capAt - 7_200_000, capAt, lastUsedAt: T0, spentAt: T0 }] })
+  /** It loads: nothing is stopped for three minutes, as the first look at it can change the limits. Then they count. */
+  const waits = async (h: ReturnType<typeof make>): Promise<void> => {
+    h.inst.status = 'loading'
+    for (let i = 0; i < 3; i++) await h.step(60_000)
+    expect(h.rental().rentalStatus).toBe('starting')
+    expect(h.calls).toEqual([])
+    for (let i = 0; i < 5; i++) await h.step(60_000)
+    expect(h.calls).toContain('stop')
+  }
+
+  it('waits for the first look at it, but not for ever, after a short stop', async () => {
+    const h = make(saved('running', T0 + 100_000))
+    h.inst.status = 'running'
+    await h.m.load()
+    await h.step(10_000)
+    await h.step(10_000)
+    expect(h.rental().rentalStatus).toBe('running')
+    h.inst.status = 'exited'
+    for (let i = 0; i < 3; i++) await h.step(20_000)
+    expect(h.rental().rentalStatus).toBe('stopped')
+    await waits(h)
+  })
+
+  it('does so too when the account had not listed it for a while', async () => {
+    const h = make(saved('stopped', T0 - 25_200_000))
+    h.listed = false
+    await h.m.load()
+    for (let i = 0; i < 3; i++) await h.step(60_000)
+    expect(h.rental().rentalStatus).toBe('gone')
+    h.listed = true
+    await waits(h)
+  })
+})
+
 describe('a damaged list of rentals', () => {
   it('is said, names the rental on the account, and is asked about at quit until it is attached', async () => {
     const h = make('{"version":1,"rentals":[{"inst":')
@@ -138,6 +174,29 @@ describe('a damaged list of rentals', () => {
     await again.attach(ID)
     expect(again.quitSummary()).toMatchObject({ running: [{ label: LABEL }], unsure: [] })
     expect(JSON.parse(readFileSync(h.statePath, 'utf8'))).not.toHaveProperty('lost')
+  })
+
+  it('a rental of the app that is attached again is stopped for being idle and at its time limit, both from now', async () => {
+    const h = make('{"version":1,"rentals":[{"inst":')
+    h.inst.status = 'running'
+    h.inst.startedAt = T0 - 30 * 3_600_000
+    await h.m.load()
+    await h.step(61_000)
+    await h.m.attach(ID)
+    expect(h.rental()).toMatchObject({ origin: 'app', autoStop: { enabled: true, idleMinutes: 30, capHours: 12 }, capAt: h.t + 12 * 3_600_000 })
+    for (let i = 0; i < 28; i++) await h.step(60_000)
+    expect(h.calls).toEqual([])
+    for (let i = 0; i < 6; i++) await h.step(60_000)
+    expect(h.calls).toContain('stop')
+  })
+
+  it('an instance that is not one of the app is attached without limits, as before', async () => {
+    const h = make('{"version":1,"rentals":[{"inst":')
+    h.inst.status = 'running'
+    h.inst.label = 'mine'
+    await h.m.load()
+    await h.m.attach(ID)
+    expect(h.rental()).toMatchObject({ origin: 'attached', autoStop: { enabled: false } })
   })
 
   it('asks nothing at quit once the account shows no missing rental', async () => {

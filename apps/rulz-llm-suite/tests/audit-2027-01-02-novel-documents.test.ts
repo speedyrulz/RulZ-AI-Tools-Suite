@@ -168,6 +168,9 @@ describe('a search of document folders', () => {
     model = 'model-b'
     expect(await ask([id], 'launch code', false, signal())).toMatchObject({ block: '', sources: [], note: expect.stringMatching(/"docs" was not searched.*another embedding model/) })
     expect(await ask([id], 'launch code', true, signal())).toMatchObject({ sources: [], note: expect.stringContaining('OpenRouter') })
+    // A folder that was removed is still ticked in the chats that used it.
+    await rag.remove(id)
+    for (const cloud of [false, true]) expect(await ask([id], 'launch code', cloud, signal())).toEqual({ block: '', sources: [] })
   })
 
   it('tells that it failed, but not when the reply was stopped', async () => {
@@ -220,6 +223,27 @@ describe('text read from documents', () => {
   it('keeps the non-breaking hyphens of a Word file', async () => {
     const r = await readOffice(docx('<w:p><w:r><w:t>Call 555</w:t></w:r><w:r><w:noBreakHyphen/><w:t>1234</w:t></w:r></w:p>'), {})
     expect(r.text).toContain('Call 555-1234')
+  })
+
+  it('leaves out what Track Changes deleted, hyphens and tabs too', async () => {
+    const r = await readOffice(docx('<w:p><w:r><w:t>Call</w:t></w:r><w:del><w:r><w:noBreakHyphen/><w:tab/><w:delText>me</w:delText></w:r></w:del><w:r><w:t> now</w:t></w:r></w:p>'), {})
+    expect(r.text.trim()).toBe('Call now')
+  })
+
+  it('a PDF that failed for an unknown reason is not taken for a damaged one, which would never be read again', async () => {
+    const codeFor = async (error: Error): Promise<string> => {
+      vi.resetModules()
+      vi.doMock('pdfjs-dist/legacy/build/pdf.mjs', () => ({ getDocument: () => ({ promise: Promise.reject(error), destroy: async () => undefined }) }))
+      const { runPdfJob } = await import('../src/main/pdf/extract')
+      return runPdfJob(strToU8('%PDF-1.7'), { type: 'text' } as never, {}).then(() => 'read', (e: PdfProblem) => e.code)
+    }
+    try {
+      expect(await codeFor(new RangeError('Array buffer allocation failed'))).toBe('crash')
+      expect(await codeFor(Object.assign(new Error('bad'), { name: 'InvalidPDFException' }))).toBe('damaged')
+    } finally {
+      vi.doUnmock('pdfjs-dist/legacy/build/pdf.mjs')
+      vi.resetModules()
+    }
   })
 
   it('has a paragraph moved with Track Changes once, at its new place', async () => {

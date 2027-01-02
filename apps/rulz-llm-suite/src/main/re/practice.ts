@@ -209,9 +209,17 @@ export class KitUnavailableError extends Error {}
  * and the prompt with {exe} filled in.
  */
 export async function preparePractice(kitDir: string, workRoot: string, taskId: string): Promise<{ target: string; prompt: string; task: KitTask }> {
-  const tasks = await readKitTasks(kitDir).catch((e: Error) => {
-    throw new KitUnavailableError(`The practice kit in ${kitDir} cannot be read: ${e.message}`)
-  })
+  let tasks: KitTask[] = []
+  for (let attempt = 0; ; attempt++) {
+    try {
+      tasks = await readKitTasks(kitDir)
+      break
+    } catch (e) {
+      // Antivirus or a backup can hold the file for a moment; that must not end a whole run.
+      if (attempt >= 2 || ['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException).code ?? '')) throw new KitUnavailableError(`The practice kit in ${kitDir} cannot be read: ${(e as Error).message}`)
+      await new Promise((r) => setTimeout(r, 300 * (attempt + 1)))
+    }
+  }
   const task = tasks.find((t) => t.id === taskId)
   if (!task) throw new Error(`Practice task ${taskId} is not in ${kitDir}.`)
   // A kit whose build outputs are gone (moved without them, cleaned) still lists its tasks. Without this check the

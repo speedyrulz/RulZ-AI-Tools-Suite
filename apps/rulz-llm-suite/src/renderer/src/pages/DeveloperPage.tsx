@@ -471,6 +471,8 @@ function RequestLog() {
   // Block body: scrollIntoView returns a Promise in current Chromium, which React would treat as a cleanup.
   const newest = log.at(-1)?.id
   useEffect(() => {
+    // Cleared: an empty list is at its end, and no scroll event says so.
+    if (newest === undefined) stick.current = true
     if (stick.current) bottom.current?.scrollIntoView({ block: 'end' })
   }, [newest])
   const sel = log.find((e) => e.id === selected)

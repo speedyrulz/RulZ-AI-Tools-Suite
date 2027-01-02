@@ -8,7 +8,7 @@ import type { Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_SAMPLING, DEFAULT_SETTINGS } from '@shared/defaults'
 import { RE_DEFAULT_MODEL_ID } from '@shared/re'
-import { miniDom, MiniNode } from './helpers/miniDom'
+import { focused, miniDom, MiniNode } from './helpers/miniDom'
 
 type Props = Record<string, any>
 const h = vi.hoisted(() => ({
@@ -248,6 +248,12 @@ describe('the model list', () => {
     await press(box.button('Save as default')!)
     expect(called('models:setDefaults')).toMatchObject([['alpha', { contextLength: 3000 }]])
     expect(box.textContent).not.toContain('Changes not saved')
+    await type(context(), '1024')
+    await act(async () => props(context()).onBlur?.({ target: { value: '1024' } }))
+    const discard = box.button('Discard changes')!
+    discard.focus()
+    await press(discard)
+    expect(focused()?.textContent).toBe('Save as default')
   })
 
   it('leads on from an empty folder, here and in the model picker', async () => {
@@ -333,6 +339,12 @@ describe('the Developer page', () => {
     await scroll(1490)
     await add('d')
     expect(jumps).toBe(2)
+    // Emptied while the end was out of view.
+    await scroll(100)
+    await act(async () => useServer.setState({ log: [] }))
+    jumps = 0
+    await add('e')
+    expect(jumps).toBe(1)
   })
 })
 

@@ -16,7 +16,7 @@ import { EstimateView, useEstimate } from '../components/models/EstimateView'
 import { LoadSettingsForm } from '../components/models/LoadSettingsForm'
 import { ColorDot, FilterSelect, LabelEditor, TagBadges } from '../components/models/ModelLabels'
 import { ModeDefaultsEditor, type ModeScope } from '../components/models/ModeDefaultsEditor'
-import { Badge, Button, Dialog, DropdownMenu, IconButton, Input, type MenuItem } from '../components/ui'
+import { Badge, Button, Dialog, DropdownMenu, IconButton, Input, useFocusAfter, type MenuItem } from '../components/ui'
 import { useGrowOnScroll } from '../hooks/useGrowOnScroll'
 import { usePageTarget } from '../hooks/usePageTarget'
 import { errorMessage, invoke, on } from '../lib/api'
@@ -537,6 +537,9 @@ function ModelDetails({ model, drafts, focusLabel, onLabelFocused, onClose, onBe
   /** As they are saved, to tell whether the form holds something new. */
   const [saved, setSaved] = useState<LoadConfig | null>(null)
   const dirty = !!config && !!saved && !sameSettings(config, saved)
+  const saveButton = useRef<HTMLButtonElement>(null)
+  // Discard changes goes away with the changes.
+  useFocusAfter(dirty, () => saveButton.current)
   const edit = (next: LoadConfig): void => {
     setShown(next)
     if (saved && sameSettings(next, saved)) drafts.delete(model.id)
@@ -732,6 +735,7 @@ function ModelDetails({ model, drafts, focusLabel, onLabelFocused, onClose, onBe
         )}
         {scope === 'all' && !cloud && (
           <Button
+            ref={saveButton}
             variant="primary"
             disabled={!config}
             onClick={async () => {

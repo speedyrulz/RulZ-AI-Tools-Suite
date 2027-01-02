@@ -1,10 +1,13 @@
 // The practice pool when a run is resumed, stopped early, or loses its kit.
-import { describe, expect, it } from 'vitest'
+import { mkdirSync, mkdtempSync, promises as fsp, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, expect, it, vi } from 'vitest'
 import { DEFAULT_BATCH_OPTIONS, summarize, type BatchRun } from '@shared/batch'
 import type { BatchStartRequest } from '@shared/ipc'
 import { DEFAULT_BATCH_TARGET } from '@shared/remote'
 import type { Conversation } from '@shared/types'
-import { preparePractice } from '../src/main/re/practice'
+import { KitUnavailableError, preparePractice } from '../src/main/re/practice'
 import { PracticePool, type PoolDeps } from '../src/main/re/pool'
 import type { SessionResult, SessionSpec } from '../src/main/re/session'
 
@@ -136,4 +139,24 @@ describe('a batch run', () => {
     await m.pool.whenIdle()
     expect(m.pool.lastRun!.items.map((i) => i.status)).toEqual(['solved', 'error', 'solved'])
   })
+})
+
+it('a practice kit that another program holds for a moment is read again, and one that is gone fails at once', async () => {
+  const kit = mkdtempSync(join(tmpdir(), 'rulz-kit-'))
+  try {
+    mkdirSync(join(kit, 'build', 'bin', 't1'), { recursive: true })
+    writeFileSync(join(kit, 'build', 'bin', 't1', 't1.exe'), 'MZ')
+    writeFileSync(join(kit, 'build', 'tasks.jsonl'), JSON.stringify({ id: 't1', binary: 't1.exe', prompt: 'Open {exe}', family: 'f', tier: 1 }))
+    const real = fsp.readFile
+    let held = 1
+    vi.spyOn(fsp, 'readFile').mockImplementation(((...a: unknown[]) => (String(a[0]).endsWith('tasks.jsonl') && held-- > 0 ? Promise.reject(Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' })) : (real as (...b: unknown[]) => unknown)(...a))) as never)
+    expect((await preparePractice(kit, join(kit, 'work'), 't1')).task.id).toBe('t1')
+    held = 100
+    await expect(preparePractice(kit, join(kit, 'work'), 't1')).rejects.toThrow(KitUnavailableError)
+    expect(held).toBe(97)
+    await expect(preparePractice(join(kit, 'gone'), join(kit, 'work'), 't1')).rejects.toThrow(KitUnavailableError)
+  } finally {
+    vi.restoreAllMocks()
+    rmSync(kit, { recursive: true, force: true })
+  }
 })

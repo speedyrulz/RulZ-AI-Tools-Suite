@@ -195,6 +195,9 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
   - Files are named `<name>-<TYPE>.gguf` and written next to the source (or a folder you pick).
   - Each file is built in a hidden folder and moved into place when done, so a stopped or failed run leaves nothing
     half-written in the library. An existing file is never replaced.
+  - Free disk space is checked for all the ticked types together before the job starts (0.115.0).
+  - An importance matrix it made, and a converted file you chose to keep, are moved next to the outputs as soon as they
+    are ready. They stay when a later type fails or you stop the job (0.115.0).
 
   </details>
 - **Measure quality** in Quantize (0.87.0, off at first) — measures how far each new file is from its source on a text
@@ -291,6 +294,10 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
   <details><summary>Messages, settings per chat and samplers for fiction</summary>
 
   - **Messages:** copy, edit, regenerate, continue, branch and delete (with undo).
+  - **Saving:** a reply is saved about every 2 seconds while it is written, so after a crash the part up to then is still
+    there. A chat that could not be saved is tried again by itself, and closing the app asks first while something is
+    unsaved (0.115.0).
+  - **Text files** are read as UTF-8, UTF-16 or Windows-1252.
   - **Versions of a reply** (0.98.0): a regenerated reply shows "2 of 3" with arrows to read the earlier versions. On the
     last reply, **Use this reply** makes the version you are reading the chat's reply: the model sees it next, and the
     export treats it as kept.
@@ -338,6 +345,9 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
   <details><summary>Indexing and what is sent</summary>
 
   - A message gets 6 parts by default, within a token budget. The reply lists the files and lines (or PDF pages and slides).
+    For a web page (`.html`, `.htm`) it shows only the file name.
+  - When a folder could not be searched, a note under the reply says why, for example that it is not indexed yet
+    (0.115.0).
   - The folders are indexed with a small GGUF embedding model you choose (nomic-embed-text, bge-small,
     multilingual-e5...). It runs in its own `llama-server`, on the CPU by default so the chat model keeps the GPUs.
   - The index lives in the app's data and is updated when files change. Your files are only read.
@@ -608,6 +618,7 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
 
   - Search goes through DuckDuckGo (no key), the Brave Search API (your key, saved encrypted) or your own SearXNG.
   - `fetch_url` reads a page as text, in parts for long pages.
+    Of a page larger than 3 MB it reads the first 3 MB and says that the rest was cut off.
   - It refuses addresses on this PC or the local network (also when a name resolves to one, or a page redirects there)
     unless you allow them.
   - RE auto-approve never covers these tools, and practice runs never get them.
@@ -642,6 +653,8 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
   - Models the server loaded are unloaded after an idle timeout (10 minutes by default).
   - Optional API key, CORS, localhost-only or LAN, and a live request log with token counts.
   - Web pages can chat, but can't change load settings, unload models or read reverse-engineering data (0.95.11).
+  - A web page or another computer can name a picture, video or sound only at a public web address. For one on this PC or
+    the local network it gets a `403` and has to send the file itself as a `data:` URL or base64 (0.115.0).
 
   </details>
 
@@ -820,7 +833,8 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
   - **Your text is kept safe**: atomic saves; an unsaved-text journal every few hundred milliseconds that is offered
     back after a crash; a conflict banner when another program changed the file; snapshots in **History**; deleted
     scenes, chapters and entries in **Trash**; a project whose `project.json` or `outline.json` can't be read is
-    opened read-only instead of being reset. Closing the window first saves or journals open text.
+    opened read-only instead of being reset. Closing the window first saves or journals open text, and asks before it
+    closes when something could not be saved.
 
   </details>
 
@@ -900,8 +914,8 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
   - **Playing**: the model writes a passage in the second person and offers choices; pick one (keys 1 to 4) or type
     what you do.
   - **Paths**: every step is kept as a tree. **Go back here** on any passage, take another path, and switch between paths
-    with **Other paths** or the **Map**. A choice you already took shows as visited and goes to that path; Shift+click
-    writes it again.
+    with **Other paths** or the **Map**. A choice you already took shows as visited and goes to that path; Shift+click,
+    or Shift with the number key, writes it again.
   - **Changing a passage**: **Try again** writes the latest passage again as another path, **New choices** replaces its
     choices, **Edit** changes the text, choices or state by hand, **Delete branch** removes a passage and everything
     after it.
@@ -922,6 +936,8 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
 
   **You need** a vast.ai API key (typed in the app and kept encrypted, or taken from `VAST_API_KEY` or the `vastai` CLI)
   and an ssh key in `~/.ssh` that is on the vast.ai account (the app can add it).
+  While a saved key cannot be read, the app says so and does not use the other two in its place: paste the key again or
+  press **Forget saved**.
 
   **Costs:** nothing is rented or started without your click. An app rental stops by itself after 30 idle minutes and at
   the latest after 12 hours (both can be changed), but a stopped rental keeps its disk, which is still billed. The app has
@@ -934,10 +950,12 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
   - You see the price, disk and traffic costs and your balance, and confirm. Loading a model, a batch run, an API
     request or a phone never rents or starts anything.
   - A rent request whose answer is lost is never repeated: the app looks for the instance by its label first.
+    If you attach that instance yourself, it becomes the app's own rental with the limits you chose when renting.
   - **Attach** uses an instance rented elsewhere. The app never destroys it and leaves it alone while something else
     uses its GPU.
   - **Auto-stop** comes after a 60-second countdown with **Keep running**; **Extend cap** adds hours. A small watchdog on
     the instance enforces the same limits when the app or the PC is off.
+  - The hard cap also stops a rental made in the app that never gets past starting (0.115.0).
   - The top bar shows what the rentals cost. Quitting asks what to do with running ones.
 
   </details>
@@ -1035,6 +1053,8 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
       `%APPDATA%\RulZ LLM Suite\re-triage\`); later calls answer at once. A call that takes longer than 4 minutes
       ranks what is done and goes on at the next call. It needs REA 6.8.0 or newer, the first with `decompile_all`;
       an older REA gets a message that says so.
+    - When an REA call times out or the connection is lost, the tool ranks the functions it already has, and the next
+      call goes on from there. Programs not ranked for 30 days are removed from the folder at start (0.115.0).
     - Strings that Ghidra shows only as an address (`FUN_140004770(0x140017368)`, common when the C runtime is
       linked in) are looked up once in REA's `list_strings` (0.112.0+), page by page for a long list (0.113.0+: REA 7.2
       answers a list over 32 KB in another form, which 0.112.0 read as empty).
@@ -1086,7 +1106,10 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
     - A set whose programs are missing is repaired from its own sources, not by running its seed again: run
       `python -m kit.generate --rebuild <set folder>` in the kit folder. The error message has the full command.
     - The id is the label's slug plus four random characters. A failed or cancelled run removes its partial folder.
+    - The progress and **Cancel** stay when you leave the page and come back, and also show for a set that another app
+      started over the API (0.115.0).
   - **Remove set** moves a generated set to the Recycle Bin (never the original); results recorded for its tasks stay.
+    It is greyed out while a batch run is going.
   - **Results per model** (0.34.0): the practice tiles show what the model chosen under New session has solved and
     failed; click a family to see each task. **Start next task** and a batch run's **Only unsolved** go by that model
     too, so a new model gets every task. A model on this PC and its copy on a rental count as one (same name), and
@@ -1109,6 +1132,9 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
   - So is one whose reply with a tool call was cut off at the token limit (the context was full, or the reply limit was
     reached). It is shown as **Cut off** and counts in the score like the other two.
   - **Stop after these tasks** and **Stop now** end a run; the play button on its row runs the tasks not run yet.
+  - A run stops by itself when the kit folder cannot be read (a drive that was unplugged, say). Carry on with the play
+    button once the folder is back (0.115.0).
+  - Every task gets the tool round limit the run started with, also when you change the setting or carry on later.
 
   </details>
 
@@ -1239,6 +1265,7 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
 
   - The routes are refused for a request with an `Origin` header or a foreign `Host`, so a web page cannot start them.
   - A POST is refused with a 403 when the server listens on the network (LAN bind) without an API key.
+    The other RE POST calls (kit folder, practice tasks, sessions) are then refused only from another computer (0.115.0).
   - Bodies must be JSON.
 
   </details>
@@ -1264,6 +1291,24 @@ The next features are planned in [docs/feature-plan-2-2026-12.md](docs/feature-p
   - **Stories**: Esc also stops a Writing action or an adventure passage. 1 to 4 pick an adventure choice (written under
     the choices).
   - **Screen readers**: every setting is named by its label.
+
+  </details>
+- **Fixes from an audit** (0.115.0) — rentals, saving chats, memory estimates, function triage, speed and the API server.
+
+  <details><summary>What changed</summary>
+
+  - **[Rentals](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/LLM-Suite-vast-ai#auto-stop)**: the hard cap also stops a rental stuck in starting. The app says when vast.ai
+    ignored a stop, and when its list of rentals or the saved key cannot be read.
+  - **[Chats](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/LLM-Suite-Chat#chats)**: a reply is saved about every 2 seconds while it is written. Closing the app saves chats
+    and the reply being written, and asks first when something could not be saved.
+  - **[Memory estimates](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/LLM-Suite-Loading-Models#memory-estimate)**: right for sliding-window models with
+    several parallel requests, and a projector or draft model on the CPU counts as RAM.
+  - **[Function triage](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/LLM-Suite-Reverse-Engineering#function-triage)**: a call that fails part way keeps what is done and the
+    next one goes on from there. Programs not ranked for 30 days are removed.
+  - **Speed**: the chat list, **[My Models](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/LLM-Suite-Model-Library)** and the sessions on the Reverse Engineering page build
+    their rows as you scroll, and the window opens a little sooner from the second start on.
+  - **[API server](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/LLM-Suite-Local-API-Server#access-and-security)**: with no API key, other computers can no longer change RE
+    settings or sessions. Web pages and other computers cannot make it open addresses on this PC or the local network.
 
   </details>
 - **System tray** — optional minimize-to-tray and close-to-tray (Settings ▸ Appearance), so loaded models and the API
@@ -1315,6 +1360,8 @@ the next rental installs.
 - It then builds `llama-server` into a new folder `build-cuda-b<N>` with the same CMake options as the build in use (shown
   before you confirm), and tests the new `llama-server.exe` (`--version`, `--list-devices`). The build uses the CPU and
   the CUDA compiler.
+- It also builds `llama-quantize`, `llama-imatrix` and `llama-perplexity` when they are next to the `llama-server` in use
+  (0.115.0). If one of these fails, you get a warning and the new build can still be used.
 - **Switch now** moves the app to the new build. Models must be unloaded first; the dialog offers to do it.
 - **Switch back** returns to the previous build in one click.
 - **Clean up old builds** sends older updater builds to the Recycle Bin after you confirm.

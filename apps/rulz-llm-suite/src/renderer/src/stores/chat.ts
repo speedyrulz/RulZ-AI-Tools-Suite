@@ -338,9 +338,12 @@ export async function flushChats(): Promise<string[]> {
   return todo.filter((c) => !settled.has(c.id)).map((c) => c.title)
 }
 
-/** Saves every chat whose save is still waiting, so an export reads what the window shows. */
-async function flushUnsaved(): Promise<void> {
-  if (!(await saveWaiting())) throw new Error('A chat could not be saved, so the export was stopped. Try again once the chat saves.')
+/** Saves the chats of an export whose save is still waiting, so it reads what the window shows. */
+async function flushUnsaved(scope: ChatExportScope): Promise<void> {
+  const todo = [...unsaved.values()].filter((c) => (scope.type === 'chat' ? c.id === scope.id : scope.type === 'folder' ? c.folder === scope.folder : true))
+  const saved = await Promise.all(todo.map((c) => persistNow(c)))
+  const failed = todo.find((_, i) => !saved[i])
+  if (failed) throw new Error(`The chat "${failed.title}" could not be saved, so the export was stopped. Try again once it saves.`)
 }
 
 // ---- Persistence (debounced per conversation) ----
@@ -1736,7 +1739,7 @@ export const useChat = create<ChatState>((set, get) => {
 
     exportChats: async (scope, format) => {
       try {
-        await flushUnsaved()
+        await flushUnsaved(scope)
         const r = await invoke('chatExport:docs', { scope, format })
         if (!r) return
         const dir = r.outDir
@@ -1749,7 +1752,7 @@ export const useChat = create<ChatState>((set, get) => {
 
     exportTraining: async (scope) => {
       try {
-        await flushUnsaved()
+        await flushUnsaved(scope)
         const r = await invoke('chatExport:training', { scope })
         if (!r) return
         const dir = r.outDir

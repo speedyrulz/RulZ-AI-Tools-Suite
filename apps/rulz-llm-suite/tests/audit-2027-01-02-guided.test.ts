@@ -33,7 +33,7 @@ describe('bible entry files', () => {
   }
 
   it('a [ list over more than one line keeps every item when the entry is written again', () => {
-    for (const list of ['aliases: [Mar,\n  the ferrywoman]', 'aliases: [Mar, # short\n\n  "the ferrywoman" # long\n  ]', 'aliases:\n  [Mar,\n  the ferrywoman]']) {
+    for (const list of ['aliases: [Mar,\n  the ferrywoman]', 'aliases: [Mar, # short\n\n  "the ferrywoman" # long\n  ]', 'aliases:\n  [Mar,\n  the ferrywoman]', 'aliases: [\nMar,\nthe ferrywoman\n]', 'aliases: [Mar,\nthe ferrywoman]']) {
       const file = entry(list)
       expect(parseEntry('mara', file).problems, list).toEqual([])
       const r = rewritten(file)

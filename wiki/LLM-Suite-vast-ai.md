@@ -12,7 +12,7 @@ The connection is an ssh tunnel that reconnects by itself; the server on the ren
 
 ## What you need
 
-- A **vast.ai account** with credit, and an **API key**. Type it under **Account**, or let the app use `VAST_API_KEY` or the key of the `vastai` command-line tool. A key typed in the app is stored encrypted for your Windows account.
+- A **vast.ai account** with credit, and an **API key**. Type it under **Account**, or let the app use `VAST_API_KEY` or the key of the `vastai` command-line tool. A key typed in the app is stored encrypted for your Windows account. While that saved key cannot be read, the app says so and uses no other key in its place: paste it again, or press **Forget saved** (0.115.0).
 - An **ssh key** in `.ssh` in your user folder that is on your vast.ai account. The Account card shows whether it is, and can add it. Windows' OpenSSH Client must be installed (Settings → System → Optional features).
 - A **Hugging Face token**, only for gated or private repositories. It is used on this PC only: the instance gets a short-lived download address instead of the token. If Hugging Face gives none, download the file to this PC and add it from here.
 
@@ -50,7 +50,7 @@ Search vast.ai's offers, rent one, and start, stop or destroy it from the app. O
 - If the price rose between the search and your confirmation, the app refuses instead of paying more.
 - If vast.ai's answer to a rent request is lost, the request is not repeated: the app looks for the instance by its label first.
 
-**An instance rented elsewhere.** **Attach an instance** uses it: the app never destroys it, and leaves it alone while something else uses its GPU.
+**An instance rented elsewhere.** **Attach an instance** uses it: the app never destroys it, and leaves it alone while something else uses its GPU. The exception is an instance from a rent request of the app that got no clear answer: attaching it makes it the app's own rental, with the limits you chose when renting (0.115.0). The same goes for one missing after the [list of rentals was damaged](#if-something-goes-wrong).
 
 Several instances can run at once.
 
@@ -77,6 +77,7 @@ Mark a vast.ai machine as a favorite or ignore it. The lists are shared with eve
 Before either stop, a 60-second countdown with **Keep running** appears. The top bar shows what the rentals cost per hour and the next countdown.
 
 - An **attached** instance has no limits unless you switch them on.
+- The hard cap also stops a rental made in the app that never gets past starting (0.115.0). The idle limit counts only once it runs.
 - The app does not stop an idle instance while a GPU on it is busy with something else.
 - Quitting the app asks what to do with running instances. Since 0.95.11 it also warns when a rent request got no clear answer, or when vast.ai does not say whether a rental is running. The app can't stop those itself: **check vast.ai**, because they may cost money.
 
@@ -266,5 +267,8 @@ Fixes for the common problems, such as a model that the rental's llama.cpp build
 - **The connection is lost** — loaded models reconnect by themselves. If that fails for two minutes the model is unloaded; load it again, and a server that kept running is used again.
 - **The host key of the instance has changed** — the connection is refused because the instance answers with another key than before. If you expected that (vast.ai rebuilt the instance, for example), press **Forget host key** on the card (0.95.2); the app then connects and remembers the new key. Otherwise destroy the instance.
 - **An instance still shows after Destroy** — it stays in the list until vast.ai no longer reports it. Check the website if it does not go away.
+- **"It is still starting although a stop was sent"** (or *still running*) — vast.ai did not carry out the stop within two minutes. Press **Stop** or **Destroy** again, and check the website: it may still cost money (0.115.0).
+- **The list of rentals was damaged** — the app keeps the old file and names the rentals on your account that are missing from the list. Attach them here, or stop them on vast.ai. An attached one is the app's own rental again, with the usual limits counted from then: 12 hours, and 30 minutes idle (0.115.0).
+- **"vast.ai does not list this instance on the account of the key in use"** — it was probably destroyed. If it belongs to another vast.ai account, **it may still run and cost money**: check that account on the website. Remove it from the list once you are sure.
 
 </details>

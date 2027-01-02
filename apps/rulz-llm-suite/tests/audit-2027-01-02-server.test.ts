@@ -1,7 +1,8 @@
 // The API server: idle unload, reloads and load settings that overlap, and what a computer on the network may ask for.
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { afterEach, describe, expect, it } from 'vitest'
+import os from 'node:os'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_LOAD_CONFIG } from '@shared/defaults'
 import type { ApiServerSettings, LoadConfig, LoadedInstance, ModelEntry } from '@shared/types'
 import type { InstanceManager } from '../src/main/engine/instances'
@@ -14,6 +15,7 @@ const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
 const stops: (() => unknown)[] = []
 afterEach(async () => {
+  vi.restoreAllMocks()
   for (const stop of stops.splice(0)) await stop()
 })
 
@@ -255,6 +257,16 @@ describe('a picture named by a web address', () => {
     expect(await ask(image('https://8.8.8.8/a.png'))).toBe(200)
     expect(await ask(image('data:image/png;base64,AAAA'))).toBe(200)
     expect(await ask([{ type: 'text', text: LOCAL[0] }])).toBe(200)
+  })
+
+  it('at an address of this PC that looks public, or beside it in the same IPv6 network, is refused too', async () => {
+    const { ask, fromNetwork } = await run()
+    fromNetwork()
+    vi.spyOn(os, 'networkInterfaces').mockReturnValue({
+      wan: [{ address: '8.8.4.4', family: 'IPv4' }, { address: '2600:1700:1:2::10', family: 'IPv6' }]
+    } as never)
+    for (const host of ['8.8.4.4', '[2600:1700:1:2::10]', '[2600:1700:1:2:aaaa::1]']) expect(await ask(image(`http://${host}/a.png`)), host).toBe(403)
+    for (const host of ['8.8.8.8', '[2600:1700:1:3::1]']) expect(await ask(image(`http://${host}/a.png`)), host).toBe(200)
   })
 
   it('on this PC is refused to a web page and opened for a program here', async () => {

@@ -385,7 +385,10 @@ describe('routing per job kind', () => {
     const v2 = await seedVersion(again.p, again.p.A.id, 'Mara rowed out at dawn. Oskar waited at the light.')
     const j2 = jobOf((await again.p.w.call('guided:approve', { folder: again.p.folder, sceneId: again.p.A.id, versionId: v2.versionId, textHash: v2.textHash })) as never)
     expect((await jobEnd(again.p.w, j2.id)).status).toBe('done')
-    expect(again.p.w.script.requests.every((q) => q.modelId === 'write1' && JSON.stringify(q.adapters) === JSON.stringify(LORA))).toBe(true)
+    // The story so far is updated in the background afterwards, by the Planning model: another job, which may have begun.
+    const own = again.p.w.script.requests.filter((q) => !String(q.messages.at(-1)?.content).startsWith('## Story so far'))
+    expect(own).toHaveLength(3)
+    expect(own.every((q) => q.modelId === 'write1' && JSON.stringify(q.adapters) === JSON.stringify(LORA))).toBe(true)
   })
 
   it('with no Planning model every job runs on the project model with its adapters, as in 0.60.0', async () => {

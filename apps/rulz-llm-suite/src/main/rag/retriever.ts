@@ -4,8 +4,12 @@ import { ragBlock, withinBudget, type RagSettings } from '@shared/rag'
 import type { RagRetriever } from '../chat/service'
 import type { RagService } from './service'
 
-export function documentRetriever(rag: Pick<RagService, 'find'>, settings: () => RagSettings): RagRetriever {
-  return async (folderIds, query, cloud, signal) => {
+export function documentRetriever(rag: Pick<RagService, 'find' | 'list'>, settings: () => RagSettings): RagRetriever {
+  return async (ticked, query, cloud, signal) => {
+    // A chat keeps the ids of folders that were removed since. They are no reason for a note under every reply.
+    const known = new Set(rag.list().map((f) => f.id))
+    const folderIds = ticked.filter((id) => known.has(id))
+    if (!folderIds.length) return { block: '', sources: [] }
     const s = settings()
     if (cloud && !s.allowCloud) {
       return { block: '', sources: [], note: 'The document folders were not searched: OpenRouter models get no document parts unless you allow it in Settings ▸ Document folders.' }

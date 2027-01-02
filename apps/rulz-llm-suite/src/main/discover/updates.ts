@@ -190,7 +190,9 @@ export class ModelUpdates {
       if (!m.files.some((f) => relKey(f.localPath) === key)) return m
       touched = true
       const files = m.files.map((f) => (relKey(f.localPath) === key ? { ...f, state: 'same' as const, localBytes: file.size, remoteBytes: file.size, by: file.sha256 ? ('sha256' as const) : f.by } : f))
-      return { ...m, files, state: m.state === 'unknown' ? m.state : overallState(files) }
+      const next = overallState(files)
+      // With an error, another of its repositories could not be read: nothing says that file is current.
+      return { ...m, files, state: m.state === 'unknown' || (m.error && next === 'current') ? 'unknown' : next }
     })
     this.save(true, touched)
     if (touched) this.deps.onChange(this.get())

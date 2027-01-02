@@ -5,6 +5,7 @@ import { randomBytes } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import {
   ATTACHED_AUTO_STOP,
+  DEFAULT_AUTO_STOP,
   DEFAULT_ENGINE_TAG,
   DEFAULT_REMOTE_SETTINGS,
   NINFER_TAG,
@@ -888,8 +889,10 @@ export class RentalManager implements RentalDirectory {
       if (!flap) {
         this.beginPeriod(rec, now)
         rec.unseenSince = now
-      }
+      } else rec.unseenSince ??= now
     }
+    // It may have been restarted meanwhile. Its old limits wait for the first look at it, which tells.
+    if (isBilling(next) && prev === 'gone') rec.unseenSince ??= now
     if (rec.gap > 0 && next !== 'unknown') {
       // It can only have cost money all along if it is still the same running period.
       if (isBilling(next) && isBilling(prev)) rec.spent += (price * rec.gap) / HOUR
@@ -1318,11 +1321,25 @@ export class RentalManager implements RentalDirectory {
       this.emit()
       return this.state()
     }
-    const rec = this.blankRec({ ...inst }, 'attached', { ...ATTACHED_AUTO_STOP })
+    // One the damaged list lost is the app's own. As an attached one it would lose the limits it still has on the instance.
+    const own = this.lost !== null && APP_LABEL.test(inst.label)
+    const rec = this.blankRec({ ...inst }, own ? 'app' : 'attached', { ...(own ? DEFAULT_AUTO_STOP : ATTACHED_AUTO_STOP) })
     this.recs.set(instanceId, rec)
     this.applyInstance(rec, inst)
+    if (own) {
+      // When it was started is no guide to the limits it had, so these count from now.
+      const now = this.now()
+      rec.periodStart ??= now
+      rec.lastUsedAt = now
+      if (rec.autoStop.capHours !== null) rec.capAt = now + rec.autoStop.capHours * HOUR
+    }
     this.lookForLost(list)
-    this.note(instanceId, 'Attached. The app changes nothing on it except its own folder and, when auto-stop is switched on, the watchdog.')
+    this.note(
+      instanceId,
+      own
+        ? `Taken back into the list after it was damaged, with the usual limits from now: ${rec.autoStop.capHours} hours, and ${rec.autoStop.idleMinutes} minutes idle.`
+        : 'Attached. The app changes nothing on it except its own folder and, when auto-stop is switched on, the watchdog.'
+    )
     await this.saveNow()
     this.emit()
     return this.state()

@@ -74,6 +74,11 @@ describe('model updates', () => {
     await u.init()
     u.record({ target: projector, repo: 'other/gone', revision: REV, path: 'mmproj.gguf', size: 50, sha256: null })
     expect((await u.check()).models[0]).toMatchObject({ state: 'unknown', error: expect.stringContaining('no such repository') })
+    // Nor once the file that had an update was downloaded.
+    writeFileSync(join(e.models, REPO, 'm.gguf'), bytesOf(90))
+    expect((await u.check()).models[0]).toMatchObject({ state: 'updated', error: expect.any(String) })
+    u.record({ target: join(e.models, REPO, 'm.gguf'), repo: REPO, revision: REV, path: 'm.gguf', size: 100, sha256: null })
+    expect(u.get().models[0].state).toBe('unknown')
   })
 
   it('keeps the saved sources when their file was locked at the start', async () => {

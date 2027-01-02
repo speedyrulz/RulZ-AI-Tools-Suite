@@ -243,8 +243,8 @@ function clean(text: string): string {
 function docxText(xml: string, out: Lines): void {
   let inBody = false
   /**
-   * Inside text that is there a second time: mc:Fallback repeats a text box for programs that cannot draw it, and
-   * w:moveFrom holds what Track Changes moved to another place (its new place has it too).
+   * Inside text that is there a second time or was deleted: mc:Fallback repeats a text box for programs that cannot draw
+   * it, w:moveFrom holds what Track Changes moved to another place (its new place has it too), and w:del what it deleted.
    */
   let repeated = 0
   let inText = 0
@@ -257,7 +257,7 @@ function docxText(xml: string, out: Lines): void {
     open(name) {
       if (name === 'body') inBody = true
       if (!inBody) return
-      if (name === 'Fallback' || name === 'moveFrom') repeated++
+      if (name === 'Fallback' || name === 'moveFrom' || name === 'del') repeated++
       if (repeated) return
       if (name === 'p') paras.push('')
       else if (name === 't') inText++
@@ -272,7 +272,7 @@ function docxText(xml: string, out: Lines): void {
     close(name) {
       if (name === 'body') inBody = false
       if (!inBody) return
-      if (name === 'Fallback' || name === 'moveFrom') {
+      if (name === 'Fallback' || name === 'moveFrom' || name === 'del') {
         repeated = Math.max(0, repeated - 1)
         return
       }
