@@ -179,8 +179,13 @@ class FleetNotes:
         while True:
             try:
                 data = json.loads((self.home / "state.json").read_text(encoding="utf-8"))
-            except (OSError, ValueError):
+            except FileNotFoundError:
                 return {}
+            except (OSError, ValueError):  # Windows refuses a read while the Fleet replaces the file
+                if time.monotonic() >= end:
+                    return {}
+                time.sleep(0.05)
+                continue
             at = data.get("seq") if isinstance(data, dict) else None
             if not isinstance(at, int) or at >= seq or time.monotonic() >= end:
                 break
