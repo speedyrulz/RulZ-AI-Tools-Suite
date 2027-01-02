@@ -71,7 +71,7 @@ export interface SchedulerExtras {
   /** Builds and measures the jobs of workflow forms. Without it no such job can run. */
   workflows?: WorkflowRunner
   /** The rented card. Its unavailable() must say 'wait', never 'gone', until it has read its own state after a start:
-   *  'gone' fails the jobs. Without it, jobs of a rental wait. */
+   *  'gone' and 'down' fail the jobs. Without it, jobs of a rental wait. */
   rental?: Pick<RentalService, 'unavailable' | 'files' | 'fileSize' | 'jobsChanged'>
   /** Reads the LoRAs of a server (for a rental: those of this PC), so that loraInfo knows them. Asked before a job with a
    *  LoRA nobody has listed in this run is built: the kind of LoRA decides which node loads it. */
@@ -999,16 +999,18 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
 
   const goneText = (reason: string): string => (/own card/i.test(reason) ? reason : `${reason.trim().replace(/([^.!?])$/, '$1.')} ${ON_OWN_CARD}`)
 
-  /** Ends the jobs of a rental that cannot come back. They are never moved to a card of this PC. Nothing is ended while
+  /** Ends the jobs of a rental that cannot come back, or has been away for too long. They are never moved to a card of this PC. Nothing is ended while
    *  the rental is only away. */
   function failGone(): void {
     const { rental } = deps
     if (!rental || stopped) return
     const asked = new Map<string, string | undefined>()
+    const down = new Set<string>()
     const gone = (id: string): string | undefined => {
       if (!asked.has(id)) {
         const u = rental.unavailable(id)
-        asked.set(id, u?.state === 'gone' ? goneText(u.reason) : undefined)
+        asked.set(id, u && u.state !== 'wait' ? goneText(u.reason) : undefined)
+        if (u?.state === 'down') down.add(id)
       }
       return asked.get(id)
     }
@@ -1025,10 +1027,12 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
           job.resultIds = [have.id]
           finish(job, 'done')
         } else if (job.state === 'collecting') finishMissing(job, why)
+        // Nobody could look: it may have been rendered there meanwhile, so the rental is not destroyed for having no results.
+        else if (down.has(id!) && job.promptId) finishMissing(job, why)
         else finish(job, 'failed', why)
       }
     })
-    const left = stops.filter((st) => !isRentalServerId(st.serverId) || gone(st.serverId) === undefined)
+    const left = stops.filter((st) => !isRentalServerId(st.serverId) || gone(st.serverId) === undefined || down.has(st.serverId))
     if (left.length === stops.length) return
     stops.splice(0, stops.length, ...left)
     writeNow()
@@ -1045,7 +1049,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     const { rental } = deps
     if (!rental) return { fail: false, reason: RENTAL_AWAY }
     const u = rental.unavailable(id)
-    if (u) return u.state === 'gone' ? { fail: true, reason: goneText(u.reason) } : { fail: false, reason: u.reason }
+    if (u) return u.state !== 'wait' ? { fail: true, reason: goneText(u.reason) } : { fail: false, reason: u.reason }
     if (!rts.has(id)) return { fail: false, reason: RENTAL_AWAY }
     const files = refs ? rental.files(id, refs) : { state: 'ready' as const }
     return files.state === 'ready' ? undefined : { fail: files.state === 'refuse', reason: files.reason }
@@ -2871,7 +2875,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     if (gpu === 'both') return undefined
     if (isRentalServerId(gpu)) {
       const off = deps.rental ? deps.rental.unavailable(gpu) : { state: 'gone', reason: 'This rental is gone.' }
-      return off?.state === 'gone' ? goneText(off.reason) : undefined
+      return off && off.state !== 'wait' ? goneText(off.reason) : undefined
     }
     return deps.servers().some((h) => h.config.id === gpu) ? undefined : 'That card is switched off or not in the server list any more. Choose another one.'
   }

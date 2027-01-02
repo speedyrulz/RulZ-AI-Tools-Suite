@@ -1,6 +1,7 @@
 // How a rental ends: its limits (held by the rental itself and by Studio), the question after the work, stop and destroy,
 // and what vast.ai says in between. What must never happen: it bills on unseen, or it is destroyed with results on it.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { SshError } from '../src/main/rental/ssh'
 import { FILES, GATED, HOUR, MINUTE, REQUEST, SECOND, World } from './rental-manager-world'
 import { VastApiError } from '../src/main/rental/vastApi'
 
@@ -246,6 +247,105 @@ describe('when the work is done', () => {
     await w.run(31 * MINUTE)
     expect(w.vast.count('destroy')).toBe(0)
     expect(w.vast.count('stop')).toBe(1)
+  })
+
+  describe('with a ComfyUI that does not come back', () => {
+    const state = (): string | undefined => w.svc.unavailable(w.id)?.state
+    /** As the queue does it: the jobs end when they are told to. */
+    const play = async (ms: number): Promise<void> => {
+      for (let i = 0; i < ms / MINUTE && !w.vast.count('destroy'); i++) {
+        await w.run(MINUTE)
+        if (!w.vast.count('destroy') && state() === 'down') w.jobs.open = 0
+      }
+    }
+    const broken = async (): Promise<void> => {
+      await w.ready()
+      w.jobs = { open: 2, done: 3, missing: 0 }
+      w.pc.comfyAnswers = false
+    }
+
+    it('its jobs end after 30 minutes, and then the rental does', async () => {
+      await broken()
+      await play(28 * MINUTE)
+      expect(state()).toBe('wait')
+      await play(6 * MINUTE)
+      expect(w.svc.unavailable(w.id)).toMatchObject({ state: 'down', reason: expect.stringContaining('30 minutes') })
+      expect(w.vast.count('destroy')).toBe(0)
+      await play(35 * MINUTE)
+      expect(w.vast.count('destroy')).toBe(1)
+    })
+
+    it('the same when the computer cannot be reached at all', async () => {
+      await broken()
+      w.pc.sshError = new SshError('unreachable', 'The connection was lost.')
+      await play(36 * MINUTE)
+      expect(state()).toBe('down')
+      expect((await w.rental()).canRetry).toBe(true)
+      await w.svc.retrySetup()
+      expect(state()).toBe('wait')
+    })
+
+    it('the same when vast.ai says that the computer is offline', async () => {
+      await broken()
+      await play(3 * MINUTE)
+      w.vast.only().status = 'offline'
+      await play(36 * MINUTE)
+      expect(state()).toBe('down')
+    })
+
+    it('a connection that only comes back for a moment does not start it anew', async () => {
+      await broken()
+      for (let i = 0; i < 4; i++) {
+        await play(9 * MINUTE)
+        w.pc.comfyAnswers = true
+        for (let n = 0; n < 24 && state() !== undefined; n++) await w.run(5_000)
+        expect(state()).toBeUndefined()
+        w.pc.comfyAnswers = false
+      }
+      await play(3 * MINUTE)
+      expect(state()).toBe('down')
+    })
+
+    it('an answer in time starts the 30 minutes anew, and one that comes late brings it back', async () => {
+      await broken()
+      await play(25 * MINUTE)
+      w.pc.comfyAnswers = true
+      await play(4 * MINUTE)
+      expect(state()).toBeUndefined()
+      w.pc.comfyAnswers = false
+      await play(25 * MINUTE)
+      expect(state()).toBe('wait')
+      await play(10 * MINUTE)
+      expect(state()).toBe('down')
+      w.pc.comfyAnswers = true
+      await play(3 * MINUTE)
+      expect(state()).toBeUndefined()
+    })
+
+    it('"Try again" gives it the whole time once more', async () => {
+      await broken()
+      await play(35 * MINUTE)
+      expect(state()).toBe('down')
+      await w.svc.retrySetup()
+      expect(state()).toBe('wait')
+      await play(25 * MINUTE)
+      expect(state()).toBe('wait')
+    })
+
+    it('time without internet on this PC, or asleep, does not count', async () => {
+      await broken()
+      const show = w.vast.showInstance.bind(w.vast)
+      w.vast.showInstance = async () => {
+        throw new Error('fetch failed')
+      }
+      await play(60 * MINUTE)
+      expect(state()).toBe('wait')
+      w.vast.showInstance = show
+      w.tick(HOUR)
+      await w.settle()
+      await play(20 * MINUTE)
+      expect(state()).toBe('wait')
+    })
   })
 
   describe('with a model that cannot be downloaded', () => {

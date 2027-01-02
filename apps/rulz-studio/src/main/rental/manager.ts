@@ -109,6 +109,12 @@ const STEP_THAT_COUNTS = 0.01
 const DOWNLOAD_HOPELESS_MS = 30 * MINUTE
 /** Two looks at the rental further apart than this say nothing about the time between them: the PC slept, or ssh was gone. */
 const LOOKS_APART_MS = MINUTE
+/** A rental that runs but cannot be reached for this long ends its jobs: they would keep it until its limit. */
+const DOWN_MS = 30 * MINUTE
+/** vast.ai has said so this recently that the rental runs; without that it may be this PC that has no internet. */
+const VAST_FRESH_MS = 2 * MINUTE
+/** A connection that holds for less than this is no return: each short one would give it the whole time again. */
+const BACK_MS = 2 * MINUTE
 const ASK_AFTER_WORK_MS = 2 * MINUTE
 const ASK_WITHOUT_WORK_MS = 15 * MINUTE
 const ASK_AFTER_FAILURE_MS = 15 * MINUTE
@@ -345,6 +351,12 @@ export class RentalManager implements RentalService, RentalDirectory {
   private vastStatus = ''
   /** Since when vast.ai says it runs; null while it does not. */
   private upSince: number | null = null
+  /** When vast.ai last said how the rental is. */
+  private vastAt = 0
+  /** How long the ready rental has been running without an answer from its ComfyUI. */
+  private downMs = 0
+  /** How long it has answered since. */
+  private backMs = 0
   private routes: SshRoute[] = []
   private nextPollAt = 0
   private misses = 0
@@ -643,7 +655,7 @@ export class RentalManager implements RentalService, RentalDirectory {
       connected: rec.phase === 'ready' && this.link.connected,
       step: this.stepOf(rec),
       error: problems.length ? this.deps.secrets.scrub(problems.join(' ')) : null,
-      canRetry: rec.failedAt !== null || rec.problems.comfy !== undefined,
+      canRetry: rec.failedAt !== null || rec.problems.comfy !== undefined || this.tooLongDown(rec),
       hostKeyChanged: rec.hostKeyChanged,
       choices: rec.choices.map((c) => ({ ...c })),
       dollarsPerHour: hourlyRate(rec.prices, rec.gone ? 'none' : rec.phase === 'stopped' ? 'stopped' : rec.billing),
@@ -1241,6 +1253,7 @@ export class RentalManager implements RentalService, RentalDirectory {
     const was = key()
     this.bill(rec, billingOf(inst.status, rec.billing))
     this.upSince = isUp(inst.status) ? (this.upSince ?? this.now()) : null
+    this.vastAt = now
     if (inst.status !== this.vastStatus) this.addNote(`vast.ai: ${inst.status}${inst.statusMessage ? ` (${inst.statusMessage.slice(0, 160)})` : ''}`)
     this.vastStatus = inst.status
     this.routes = inst.routes
@@ -1919,9 +1932,10 @@ export class RentalManager implements RentalService, RentalDirectory {
 
   async retrySetup(): Promise<RentalState> {
     const rec = this.rec
-    if (rec && this.live(rec) && (rec.failedAt !== null || rec.problems.comfy)) {
+    if (rec && this.live(rec) && (rec.failedAt !== null || rec.problems.comfy || this.tooLongDown(rec))) {
       rec.failedAt = null
       rec.ask = null
+      this.downMs = 0
       this.problem(rec, 'setup', null)
       this.problem(rec, 'comfy', null)
       Object.assign(this.link, {
@@ -2081,7 +2095,7 @@ export class RentalManager implements RentalService, RentalDirectory {
 
   files(serverId: string, refs: readonly RentalFileRef[]): RentalFiles {
     const off = this.unavailable(serverId)
-    if (off) return { state: off.state === 'gone' ? 'refuse' : 'wait', reason: off.reason }
+    if (off) return { state: off.state === 'wait' ? 'wait' : 'refuse', reason: off.reason }
     const rec = this.rec
     if (!rec) return { state: 'refuse', reason: 'This rental is gone.' }
     // All names first: when one file can never come, nothing is started for the others.
@@ -2131,7 +2145,7 @@ export class RentalManager implements RentalService, RentalDirectory {
     return { id, name: `Rental ${rec.gpuName}`.trim(), url: `http://127.0.0.1:${this.openedPort}`, source: 'rental', enabled: true, machineId: id }
   }
 
-  unavailable(serverId: string): { state: 'wait' | 'gone'; reason: string } | null {
+  unavailable(serverId: string): ReturnType<RentalService['unavailable']> {
     if (!isRentalServerId(serverId)) return null
     // Nothing may fail before it is certain that the rental is gone.
     if (!this.begun || this.lost) return { state: 'wait', reason: 'RulZ Render is looking for the rental.' }
@@ -2143,6 +2157,9 @@ export class RentalManager implements RentalService, RentalDirectory {
       case 'ending':
         return { state: 'gone', reason: rec.endAction === 'destroy' ? 'The rental is being destroyed.' : 'The rental is being stopped.' }
       case 'ready':
+        if (this.tooLongDown(rec)) {
+          return { state: 'down', reason: `ComfyUI on the rental could not be reached for ${DOWN_MS / MINUTE} minutes. RulZ Render goes on trying while the rental runs. Start the job again once it is connected.` }
+        }
         if (!this.link.connected) return { state: 'wait', reason: 'The connection to the rental is being made again.' }
         if (this.now() >= this.dueAt(rec) - LAST_JOBS_MS) return { state: 'wait', reason: 'The rental is about to reach its limit. Give it more time on the Rental page to go on.' }
         return null
@@ -2284,9 +2301,21 @@ export class RentalManager implements RentalService, RentalDirectory {
     }
   }
 
+  /** Adds up the time the rental costs money without taking a job. Time the PC slept or had no internet does not count. */
+  private watchDown(rec: RentalRecord, passed: number): void {
+    this.backMs = this.link.connected ? this.backMs + Math.max(0, passed) : 0
+    if (rec.phase !== 'ready' || this.backMs >= BACK_MS) this.downMs = 0
+    else if (!this.link.connected && passed <= LOOKS_APART_MS && !isDown(this.vastStatus) && this.now() - this.vastAt <= VAST_FRESH_MS) this.downMs += Math.max(0, passed)
+  }
+
+  private tooLongDown(rec: RentalRecord): boolean {
+    return rec.phase === 'ready' && !this.link.connected && this.downMs >= DOWN_MS
+  }
+
   private tickNow(): void {
     const now = this.now()
-    const slept = now - this.lastTickAt >= SLEPT_MS
+    const passed = now - this.lastTickAt
+    const slept = passed >= SLEPT_MS
     this.lastTickAt = now
     if (this.lost) {
       if (now < this.nextLostAt) return
@@ -2323,6 +2352,7 @@ export class RentalManager implements RentalService, RentalDirectory {
       const link = this.link
       if (this.canSsh(rec) && now >= link.nextSshAt) void this.job('work', () => this.work(rec, link))
       this.keepAlive(rec, link)
+      this.watchDown(rec, passed)
       this.askStep(rec)
       if (now - this.savedAt >= SAVE_EVERY_MS) this.save()
     }
