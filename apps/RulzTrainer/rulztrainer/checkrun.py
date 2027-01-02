@@ -644,6 +644,8 @@ def plain_settings(base: dict, steps: int) -> dict:
         "resume_state": "", "finetune": False, "run_report": False, "recache": False, "oom_retries": 0,
         "training_maps": False, "region_sweep_every": 0, "holdout_images": 0, "holdout_percent": 0, "holdout_track_best": False,
         "holdout_patience": 0, "region_steer": False, "reg_dir": "", "isolation": False,
+        # (these two need the probes and the held-out pictures that are off above)
+        "block_audit_every": 0, "keel_lookahead_holdout": False,
     }
 
 

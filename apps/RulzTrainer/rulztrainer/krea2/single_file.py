@@ -283,7 +283,7 @@ def resolve_tokenizer(tokenizer_path: str, models_dir: str = "models") -> Path:
     for cand in sorted(Path(models_dir).glob("krea__Krea-2-*/tokenizer/tokenizer_config.json")):
         return cand.parent
     local = Path(models_dir) / "tokenizer__Qwen3-VL-4B"
-    if not (local / "tokenizer_config.json").is_file():
+    if not sf.has_tokenizer(local):
         from ..downloads import hf_snapshot
 
         log.info("Downloading the Qwen3-VL-4B tokenizer to %s", local)

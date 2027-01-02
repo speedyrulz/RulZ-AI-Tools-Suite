@@ -49,7 +49,7 @@ const TYPES: [string, string][] = [
   ['a.xls', 'application/vnd.ms-excel'],
   ['a.ppt', 'application/vnd.ms-powerpoint']
 ]
-const fakeFile = (name: string, type: string): File => ({ name, type, size: 3, text: async () => 'a,b' }) as unknown as File
+const fakeFile = (name: string, type: string): File => ({ name, type, size: 3, arrayBuffer: async () => new TextEncoder().encode('a,b').buffer }) as unknown as File
 
 describe('a main part with another name', () => {
   const main = (target: string): string =>

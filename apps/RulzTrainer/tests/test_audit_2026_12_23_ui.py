@@ -186,7 +186,7 @@ modelcard.list_loras = lambda j: [dict(name="a.safetensors", final=True, step=5,
 modelcard.sample_images = lambda j, s: {"step": [job / "p.png"], "all": {}}
 modelcard.default_options = lambda j, n: SimpleNamespace(title="t", repo_file="a", trigger_word="w", license_id="",
                                                          license_name="", license_link="")
-modelcard.matching_scores = lambda j, s: {}
+modelcard.matching_scores = lambda j, s, file="": {}
 modelcard.privacy_scan = lambda *a, **k: []
 modelcard.upload_list = lambda c: [("README.md", c / "README.md")]
 

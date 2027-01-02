@@ -16,6 +16,7 @@ import { LoadNeedsUnloadError, type InstanceManager } from '../engine/instances'
 import type { PdfReader } from '../pdf/reader'
 import { DOCUMENT_PATHS, DocumentCache, DocumentProblem, documentNote, expandDocuments, hasDocuments } from './documents'
 import { answeredForNinfer, fitNinferRequest } from '../remote/ninferApi'
+import { localMediaRefusal } from './mediaAddress'
 import { ToolOrders, fixRequest } from './requestFixes'
 import {
   adapterChoiceList,
@@ -212,6 +213,10 @@ export class ApiServer {
   private jit = new Map<string, number>()
   /** Server-loaded instances a reload is about to replace: tracked again when the reload fails and they still run. */
   private replacing = new Set<string>()
+  /** Model id → its newest reload, while the instance that reload replaces was server-loaded: what it loads may be unloaded when idle too. */
+  private jitReloads = new Map<string, object>()
+  /** Changes of load settings go one after another: each is merged into what the one before it saved. */
+  private loadSaves: Promise<unknown> = Promise.resolve()
   private idleTimer: NodeJS.Timeout | null = null
   private loading = new Map<string, Promise<LoadedInstance>>()
   /** Loads a model rule started: apart from `loading`, so a request that names the model itself never gets a rule's refusal. */
@@ -320,7 +325,11 @@ export class ApiServer {
 
   /** Called when the user ejects a model from the UI so it is no longer tracked as server-loaded. */
   forget(instanceId: string): void {
-    this.replacing.delete(instanceId)
+    // One that is being replaced: what the reload makes of it stays the server's.
+    if (!this.replacing.delete(instanceId)) {
+      const modelId = this.deps.instances.list().find((i) => i.instanceId === instanceId)?.modelId
+      if (modelId) this.jitReloads.delete(modelId)
+    }
     if (this.jit.delete(instanceId)) this.emit()
   }
 
@@ -393,6 +402,11 @@ export class ApiServer {
     // them, never a web page (browsers send Origin with every cross-site POST, form posts included).
     if (method === 'POST' && path.startsWith('/v1/re/') && fromWebPage(req, false)) {
       return fail(403, 'Reverse-engineering calls cannot come from a web page.', 'permission_error')
+    }
+    // Without a key anyone on the network could make them. Programs on this PC go on working. (Batch runs and sets have
+    // their own, stricter rule below.)
+    if (method === 'POST' && path.startsWith('/v1/re/') && !isBatchRoute(path) && settings.bind === 'lan' && !settings.apiKey && !fromThisComputer(req)) {
+      return fail(403, 'Reverse-engineering calls from another computer need an API key when the server listens on the network. Set one in the API server settings.', 'permission_error')
     }
 
     // The mode routes carry system prompts and change load settings: only other apps may call them, never a web page
@@ -522,14 +536,16 @@ export class ApiServer {
           const current = this.deps.getLoadDefaults(model.id).config
           const checked = this.checkLoadPatch(raw, model, current)
           if (!checked.ok) return fail(400, checked.error, 'invalid_request_error')
-          const merged = applyRemoteLoadPatch(current, checked.patch, isBasalt(model))
           // dry_run only estimates memory for the changed settings, so a form can show it while editing.
-          if (json.dry_run === true) preview = merged
+          if (json.dry_run === true) preview = applyRemoteLoadPatch(current, checked.patch, isBasalt(model))
           else {
             // The reload would change the model under a job: refused before anything is saved.
             const busy = json.reload !== false && this.isLoaded(model.id) ? (this.deps.loadGate?.busy() ?? null) : null
             if (busy) return fail(503, `${busy} The load settings were not changed; try again when it has finished.`, 'server_error')
-            await this.deps.setLoadDefaults(model.id, merged)
+            // Merged when its turn to be saved comes, so a change another client saves right now is not undone.
+            const saved = this.loadSaves.then(() => this.deps.setLoadDefaults(model.id, applyRemoteLoadPatch(this.deps.getLoadDefaults(model.id).config, checked.patch, isBasalt(model))))
+            this.loadSaves = saved.catch(() => undefined)
+            await saved
             if (json.reload !== false) this.reload(model.id)
           }
         }
@@ -806,6 +822,14 @@ export class ApiServer {
       // Said before the model is loaded for it. Basalt's own answer to these is only "not found".
       const missing = isBasalt(model) ? basaltMissing(method, path) : null
       if (missing) return fail(404, missing, 'not_found_error')
+
+      // The model server opens the web addresses of pictures itself, from this PC: a web page or another computer must not
+      // reach this PC or the local network through it. (Basalt opens none; see basaltOutsideSource.)
+      if (json && !model.cloud && !isBasalt(model) && (fromWebPage(req, false) || !fromThisComputer(req))) {
+        const refused = await localMediaRefusal(json)
+        if (refused) return fail(403, refused, 'permission_error')
+        if (clientGone) return
+      }
 
       stopWaiting = this.waitFor(model.id)
       let inst = this.deps.instances.readyFor(model.id)
@@ -1221,23 +1245,48 @@ export class ApiServer {
     const prev = this.deps.instances.list().find((i) => i.modelId === modelId && i.status !== 'stopping')
     // A rental's model is never reloaded from here.
     if (!prev || prev.host || prev.cloud) return
-    // Keep auto-unloading a model only if the server loaded it in the first place.
-    const wasJit = this.jit.delete(prev.instanceId)
-    if (wasJit) this.replacing.add(prev.instanceId)
+    const turn = this.beginReload(modelId, prev.instanceId)
     // Through the model gate: a job that took it after the request was answered keeps its model (the reload is dropped).
     const load = () => this.deps.instances.load(modelId, null)
-    const p = (this.deps.loadGate ? this.deps.loadGate.guard(load) : load())
+    this.followReload(modelId, prev.instanceId, turn, this.deps.loadGate ? this.deps.loadGate.guard(load) : load())
+  }
+
+  /**
+   * Keeps auto-unloading a model only if the server loaded it in the first place. During a reload the old instance is no
+   * longer tracked and the new one not yet, so a second reload looks at `jitReloads`. Gives the reload's own mark.
+   */
+  private beginReload(modelId: string, instanceId: string): object {
+    const turn = {}
+    if (this.jit.delete(instanceId) || this.jitReloads.has(modelId)) {
+      this.replacing.add(instanceId)
+      this.jitReloads.set(modelId, turn)
+    }
+    return turn
+  }
+
+  /** Waits for a reload's load. One that a newer reload of the model has replaced leaves the newer one's entries alone. */
+  private followReload(modelId: string, instanceId: string, turn: object, load: Promise<LoadedInstance>, done?: () => void): void {
+    const p = load
       .then((inst) => {
-        if (wasJit) this.jit.set(inst.instanceId, Date.now())
+        if (this.jitReloads.get(modelId) === turn) {
+          this.jit.delete(instanceId)
+          this.jit.set(inst.instanceId, this.deps.now?.() ?? Date.now())
+        }
         this.emit()
         return inst
       })
       .finally(() => {
-        this.afterReload(prev.instanceId)
-        this.loading.delete(modelId)
+        done?.()
+        this.endReload(modelId, instanceId, turn)
+        if (this.loading.get(modelId) === p) this.loading.delete(modelId)
       })
     p.catch(() => undefined)
     this.loading.set(modelId, p)
+  }
+
+  private endReload(modelId: string, instanceId: string, turn: object): void {
+    if (this.jitReloads.get(modelId) === turn) this.jitReloads.delete(modelId)
+    this.afterReload(instanceId)
   }
 
   /** After a reload, done or refused: an instance the server loaded that still runs stays one it may unload when idle. */
@@ -1286,30 +1335,17 @@ export class ApiServer {
     const gate = modes.takeGate?.(holder)
     if (typeof gate === 'string') return { status: 'blocked', why: gate }
     // The gate stays taken until the load has ended or failed.
-    const wasJit = this.jit.delete(inst.instanceId)
-    if (wasJit) this.replacing.add(inst.instanceId)
+    const turn = this.beginReload(model.id, inst.instanceId)
     let p: Promise<LoadedInstance>
     try {
       // Asked again when the load's turn comes: a load queued before it can leave time for a request to start.
       p = this.deps.instances.load(model.id, wanted, undefined, () => modes.reloadBlock?.(inst.instanceId, holder) ?? also?.() ?? null)
     } catch (err) {
       gate?.()
-      this.afterReload(inst.instanceId)
+      this.endReload(model.id, inst.instanceId, turn)
       return { status: 'blocked', why: err instanceof Error ? err.message : String(err) }
     }
-    p = p
-      .then((i) => {
-        if (wasJit) this.jit.set(i.instanceId, this.deps.now?.() ?? Date.now())
-        this.emit()
-        return i
-      })
-      .finally(() => {
-        gate?.()
-        this.afterReload(inst.instanceId)
-        this.loading.delete(model.id)
-      })
-    p.catch(() => undefined)
-    this.loading.set(model.id, p)
+    this.followReload(model.id, inst.instanceId, turn, p, () => gate?.())
     return { status: 'started' }
   }
 
@@ -1360,12 +1396,19 @@ export class ApiServer {
       // instance in use right now is never idle.
       const since = this.deps.instances.idleSince(instanceId)
       if (since === null || since >= cutoff) continue
+      // A request that still reads its documents does not use the instance yet, and a leased model is between two requests.
+      const modelId = all.find((i) => i.instanceId === instanceId)!.modelId
+      if (this.isHeld(modelId)) continue
       // Through the model gate: while a job holds it, the model stays (it may be the job's next request), and the next
       // check tries again.
-      const unload = () => this.deps.instances.unload(instanceId)
+      const unload = async (): Promise<boolean> => {
+        // Asked again when the unload's turn comes: a request may have arrived meanwhile.
+        if (this.isHeld(modelId)) return false
+        await this.deps.instances.unload(instanceId)
+        return true
+      }
       try {
-        if (this.deps.loadGate) await this.deps.loadGate.guard(unload)
-        else await unload()
+        if (!(this.deps.loadGate ? await this.deps.loadGate.guard(unload) : await unload())) continue
       } catch {
         continue
       }
@@ -1563,6 +1606,13 @@ function corsHeaders(asked: string | undefined): string {
  */
 function fromWebPage(req: IncomingMessage, checkHost = true): boolean {
   return req.headers.origin !== undefined || (checkHost && !ownHost(req.headers.host))
+}
+
+/** Whether the program that sent this request runs on this PC, also when it used this PC's own network address. */
+function fromThisComputer(req: IncomingMessage): boolean {
+  const plain = (ip: string | undefined): string => (ip ?? '').replace(/^::ffff:/i, '')
+  const from = plain(req.socket.remoteAddress)
+  return from === '::1' || /^127\./.test(from) || (from !== '' && from === plain(req.socket.localAddress))
 }
 
 /** What an OpenRouter model answers to: a llama-server's chat, props, tokenize and template routes, as the gateway serves them. */

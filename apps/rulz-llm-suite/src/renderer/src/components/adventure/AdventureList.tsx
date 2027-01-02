@@ -13,6 +13,7 @@ import { FOCUS } from './parts'
 export function AdventureList({ returnTo }: { returnTo?: string } = {}) {
   const list = useAdventure((s) => s.list)
   const loaded = useAdventure((s) => s.listLoaded)
+  const unread = useAdventure((s) => s.unread)
   const opening = useAdventure((s) => s.opening)
   const activeModelId = useModels((s) => s.activeModelId)
   const [creating, setCreating] = useState(false)
@@ -42,9 +43,19 @@ export function AdventureList({ returnTo }: { returnTo?: string } = {}) {
         </div>
         <section>
           <h2 className="mb-2 text-xs font-semibold text-faint">Your adventures</h2>
+          {unread > 0 && (
+            <div role="status" className="mb-2 flex items-center gap-3 text-[13px] text-warn-text">
+              <span className="min-w-0 flex-1">
+                {unread === 1 ? '1 adventure' : `${unread} adventures`} could not be read, so {unread === 1 ? 'it is' : 'they are'} missing here. Another program may be using the {unread === 1 ? 'file' : 'files'}.
+              </span>
+              <Button size="sm" onClick={() => void store.loadList()}>
+                Try again
+              </Button>
+            </div>
+          )}
           {!loaded ? (
             <p className="text-[13px] text-faint">Loading…</p>
-          ) : list.length === 0 ? (
+          ) : list.length === 0 && unread > 0 ? null : list.length === 0 ? (
             <div className="flex flex-col items-center gap-2 rounded-lg border border-dashed border-border py-10 text-center text-[13px] text-faint">
               <Signpost size={26} aria-hidden />
               No adventures yet. Start one with New adventure.

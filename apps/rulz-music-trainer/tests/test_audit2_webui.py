@@ -507,6 +507,7 @@ async def test_compare_says_when_a_render_cannot_be_read(env):
     write_status(run, state="done", step=10, steps=10, probe_summary=[], scores=[
         {"step": 0, "probe": "in", "seed": 1, "path": "p/a0.wav"},
         {"step": 10, "probe": "in", "seed": 1, "path": "p/a1.wav"}])
+    compare_page.file_lufs(run / "p" / "a0.wav")  # loads the loudness libraries: seconds the first time, not the page's
     async with simulate() as user:
         await user.open("/compare")
         assert await wait_until(lambda: count(user, marker="a-step") and one(user, "a-step").options)

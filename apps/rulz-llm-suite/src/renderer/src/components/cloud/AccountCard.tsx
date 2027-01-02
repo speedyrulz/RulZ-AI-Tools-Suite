@@ -62,7 +62,7 @@ export function CloudAccountCard({ state }: { state: CloudState }) {
               </div>
             </>
           ) : (
-            <p className="text-xs text-muted">No key saved. You can browse OpenRouter's models and add them without one; to use one, save a key first.</p>
+            <p className="text-xs text-muted">No key to use. You can browse OpenRouter's models and add them without one; to use one, save a key first.</p>
           )}
         </div>
       </div>

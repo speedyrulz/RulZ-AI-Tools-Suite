@@ -1,7 +1,7 @@
 import { AlertTriangle, ArrowRight, BookOpen, FolderOpen, Info, Wand2 } from 'lucide-react'
 import { useEffect, useId, useRef, useState } from 'react'
 import { toast } from 'sonner'
-import { refFor, statusFor } from '@shared/requirements'
+import { installName, refFor, statusFor } from '@shared/requirements'
 import type { SpaceWarning } from '@shared/space'
 import type { AppView, InstallOptions, RequirementStatus } from '@shared/types'
 import { missingNeeded } from '@shared/worksWith'
@@ -105,6 +105,7 @@ export function InstallDialog({
     .filter((s) => s && !s.ok) as RequirementStatus[]
   const automatic = missing.filter((s) => s.canInstall)
   const manual = missing.filter((s) => !s.canInstall || (opts && !opts.installPrerequisites))
+  const manualNames = manual.map((s) => installName(s.id, s.label)).join(' and ')
   const blocked = manual.length > 0 && !force
   const patch = (p: Partial<InstallOptions>): void => setOpts((o) => (o ? { ...o, ...p } : o))
   // Other apps this one cannot work without: only a warning, installing is never held back or done for them.
@@ -274,19 +275,19 @@ export function InstallDialog({
                   <p className="flex gap-2">
                     <AlertTriangle className="mt-0.5 size-4 shrink-0" />
                     <span>
-                      {manual.map((s) => s.label).join(' and ')} {manual.length > 1 ? 'need' : 'needs'} to be installed
+                      {manualNames} {manual.length > 1 ? 'need' : 'needs'} to be installed
                       by hand first. The steps walk you through it.
                     </span>
                   </p>
                   <div className="flex flex-wrap items-center gap-2 pl-6">
                     {manual.map((s) => (
                       <Button key={s.id} size="sm" onClick={() => useApps.setState({ guide: refFor(app.requirements, s.id) })}>
-                        <BookOpen className="size-3.5" /> How to install {s.label}
+                        <BookOpen className="size-3.5" /> How to install {installName(s.id, s.label)}
                       </Button>
                     ))}
                   </div>
                   <div className="pl-6">
-                    <Checkbox checked={force} onChange={setForce} label={`Install without ${manual.map((s) => s.label).join(' and ')}`} />
+                    <Checkbox checked={force} onChange={setForce} label={`Install without ${manualNames}`} />
                   </div>
                 </div>
               )}

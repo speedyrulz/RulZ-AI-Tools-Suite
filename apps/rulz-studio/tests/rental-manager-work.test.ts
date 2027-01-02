@@ -221,6 +221,150 @@ describe('files for a job', () => {
     expect(w.svc.files(w.id, [up])).toEqual({ state: 'ready' })
   })
 
+  describe('that cannot come', () => {
+    const up = { folder: 'upscale_models', file: FILES.upscaler.name }
+    const gated = { folder: 'diffusion_models', file: FILES.gated.name }
+    const ask = (f = up): ReturnType<typeof w.svc.files> => w.svc.files(w.id, [f])
+
+    it('the job waits for 30 minutes, then is told why, and it goes on once the file is there', async () => {
+      await w.ready()
+      w.pc.downloads = () => 'The server answered 503.'
+      ask()
+      await w.run(27 * MINUTE)
+      expect(ask()).toMatchObject({ state: 'wait' })
+      await w.run(6 * MINUTE)
+      expect(ask()).toMatchObject({ state: 'refuse', reason: expect.stringMatching(/^up\.safetensors could not be downloaded to the rental for 30 minutes: The server answered 503\./) })
+      // Jobs with other models are not meant.
+      expect(ask(model)).toEqual({ state: 'ready' })
+      w.pc.downloads = () => 'done'
+      await w.run(7 * MINUTE)
+      expect(ask()).toEqual({ state: 'ready' })
+    })
+
+    it('the same for a download that hangs, also when the connection drops now and then', async () => {
+      await w.ready()
+      w.pc.downloads = () => 'running'
+      ask()
+      for (let i = 0; i < 5; i++) {
+        await w.run(7 * MINUTE)
+        w.pc.sshError = new SshError('unreachable', 'The connection was lost.')
+        await w.run(10 * SECOND)
+        w.pc.sshError = null
+      }
+      await w.run(4 * MINUTE)
+      expect(ask()).toMatchObject({ state: 'refuse', reason: expect.stringContaining('nothing arrived') })
+    })
+
+    it('a model that waits for another download to end is not blamed for it', async () => {
+      const timedOut = (): void => {
+        w.pc.files.set(idOf(FILES.upscaler), { state: 'failed', bytes: 0, reason: 'The download timed out.' })
+        w.pc.downloading = false
+      }
+      await w.ready()
+      w.pc.downloads = () => 'running'
+      ask()
+      await w.run(MINUTE)
+      ask(gated)
+      await w.run(40 * MINUTE)
+      expect(ask()).toMatchObject({ state: 'refuse' })
+      expect(ask(gated)).toMatchObject({ state: 'wait' })
+      // Its very first try fails as well: that is no reason to give up on it at once.
+      w.hfAnswer = () => ({ status: 503, location: null })
+      timedOut()
+      await w.run(MINUTE)
+      expect(ask(gated)).toMatchObject({ state: 'wait' })
+      w.hfAnswer = () => ({ status: 302, location: 'https://cdn-lfs.hf.co/x' })
+      timedOut()
+      await w.run(24 * MINUTE)
+      expect([...w.pc.links.at(-1)!.keys()]).toContain(idOf(FILES.gated))
+      expect(ask(gated)).toMatchObject({ state: 'wait' })
+      await w.run(10 * MINUTE)
+      expect(ask(gated)).toMatchObject({ state: 'refuse' })
+      // Studio starts again while that download still hangs: 30 minutes more, no longer.
+      await w.restart()
+      await w.run(MINUTE)
+      expect(ask(gated)).toMatchObject({ state: 'wait' })
+      await w.run(35 * MINUTE)
+      expect(ask(gated)).toMatchObject({ state: 'refuse' })
+    })
+
+    it('a download that gets on is waited for, and time in which nobody looked does not count', async () => {
+      await w.ready()
+      w.pc.downloads = () => 'running'
+      ask()
+      for (let i = 1; i <= 50; i++) {
+        await w.run(MINUTE)
+        w.pc.files.set(idOf(FILES.upscaler), { state: 'running', bytes: FILES.upscaler.size * i * 0.015 })
+      }
+      expect(ask()).toMatchObject({ state: 'wait' })
+      // The PC sleeps.
+      w.tick(40 * MINUTE)
+      await w.settle()
+      await w.run(MINUTE)
+      expect(ask()).toMatchObject({ state: 'wait' })
+    })
+
+    it('a model without access does not hold up the others', async () => {
+      await w.ready()
+      w.hfAnswer = () => ({ status: 403, location: null })
+      w.pc.downloads = () => 'running'
+      ask(gated)
+      ask()
+      await w.run(MINUTE)
+      expect([...w.pc.links.at(-1)!.keys()]).toEqual([idOf(FILES.upscaler)])
+      expect(ask(gated)).toMatchObject({ state: 'wait', reason: expect.stringContaining('accept the licence') })
+      expect(ask()).toMatchObject({ state: 'wait', reason: expect.stringContaining('Downloading up.safetensors') })
+      w.pc.finish(FILES.upscaler)
+      await w.run(MINUTE)
+      expect(ask()).toEqual({ state: 'ready' })
+      await w.run(32 * MINUTE)
+      expect(ask(gated)).toMatchObject({ state: 'refuse', reason: expect.stringContaining('accept the licence') })
+      w.hfAnswer = () => ({ status: 302, location: 'https://cdn-lfs.hf.co/x' })
+      w.pc.downloads = () => 'done'
+      await w.run(7 * MINUTE)
+      expect(ask(gated)).toEqual({ state: 'ready' })
+    })
+  })
+
+  it('a model that is fetched again moves the end forward, for the dollars it costs', async () => {
+    await w.ready({ limits: { hours: 24, dollars: 8 } })
+    w.vast.only().downloadPerGb = 0.05
+    await w.run(MINUTE)
+    w.pc.downloads = () => 'running'
+    await w.svc.addChoices([GATED])
+    await w.run(MINUTE)
+    const at = (bytes: number): void => void w.pc.files.set(idOf(FILES.gated), { state: 'running', bytes })
+    at(FILES.gated.size * 0.9)
+    await w.run(MINUTE)
+    const before = (await w.rental()).stopsAt!
+    // Nothing moves before more of it comes.
+    at(0)
+    await w.run(MINUTE)
+    expect((await w.rental()).stopsAt).toBe(before)
+    at(FILES.gated.size * 0.1)
+    await w.run(MINUTE)
+    const after = (await w.rental()).stopsAt!
+    // 7.2 GB at $0.05 are $0.36, at the price of this rental by the hour.
+    const perHour = w.vast.only().dollarsPerHour
+    expect((before - after) / (60 * MINUTE)).toBeCloseTo(0.36 / perHour, 1)
+    expect(w.onDisk().rental?.held).toMatchObject({ stopsAt: after })
+  })
+
+  it('a look at the moment a model is put in its place does not count it twice', async () => {
+    await w.ready()
+    w.pc.downloads = () => 'running'
+    await w.svc.addChoices([GATED])
+    await w.run(MINUTE)
+    const start = w.onDisk().rental!.downBytes as number
+    w.pc.files.set(idOf(FILES.gated), { state: 'running', bytes: FILES.gated.size })
+    await w.run(MINUTE)
+    w.pc.files.set(idOf(FILES.gated), { state: 'running', bytes: 0 })
+    await w.run(10 * SECOND)
+    w.pc.finish(FILES.gated)
+    await w.run(3 * MINUTE)
+    expect((w.onDisk().rental!.downBytes as number) - start).toBe(FILES.gated.size)
+  })
+
   it('more models can be added while it is ready', async () => {
     await w.ready()
     const r = (await w.svc.addChoices([GATED, PLAIN])).rental
@@ -304,6 +448,164 @@ describe("the user's LoRAs", () => {
     await w.settle()
     expect(w.svc.files(w.id, [other])).toMatchObject({ state: 'refuse', reason: expect.stringContaining('not on this PC') })
     expect(w.svc.files(w.id, [{ folder: 'loras', file: '..\\..\\x' }])).toMatchObject({ state: 'refuse' })
+  })
+
+  describe('that cannot be sent', () => {
+    type Up = Parameters<World['upload']>[0]
+    /** Time passes, and the queue asks at every look, as it does. */
+    const play = async (ms: number, each: () => void = () => undefined): Promise<ReturnType<World['svc']['files']>> => {
+      let a = w.svc.files(w.id, [lora])
+      for (const end = w.t + ms; w.t < end && a.state === 'wait'; ) {
+        await w.run(15 * SECOND)
+        each()
+        a = w.svc.files(w.id, [lora])
+      }
+      return a
+    }
+    /** An upload that goes on until it is called off. */
+    const hang = (): { now: Up | null; ended: number; fail: (why: string) => void } => {
+      const h = { now: null as Up | null, ended: 0, fail: (_why: string): void => undefined }
+      w.slowUploads = true
+      w.upload = (u) => {
+        h.now = u
+        return new Promise((_r, no) => {
+          h.fail = (why) => no(new Error(why))
+          u.signal.addEventListener('abort', () => (h.ended++, no(new Error('Cancelled.'))))
+        })
+      }
+      return h
+    }
+    const sent = (u: Up | null, bytesDone: number): void => u?.onProgress({ stage: 'Uploading x', bytesDone, bytesTotal: 1000 })
+
+    it('ends the job after 30 minutes with the last reason, and another start of it tries again', async () => {
+      await w.ready()
+      w.upload = async () => {
+        throw new Error('It could not be written on the rental.')
+      }
+      expect(await play(28 * MINUTE)).toMatchObject({ state: 'wait' })
+      const tries = w.uploads.length
+      expect(tries).toBeGreaterThan(5)
+      expect(await play(5 * MINUTE)).toMatchObject({ state: 'refuse', reason: expect.stringMatching(/^my style\/face\.safetensors could not be sent to the rental for 30 minutes: It could not be written/) })
+      w.upload = async () => ({ size: 5, sha256: 'c'.repeat(64) })
+      await w.run(2 * MINUTE)
+      expect(await play(2 * MINUTE)).toEqual({ state: 'ready' })
+    })
+
+    it('calls off an upload that hangs, so that the next LoRA goes out', async () => {
+      await w.ready()
+      const h = hang()
+      const second = { folder: 'loras', file: 'second.safetensors' }
+      w.localLora = async () => path
+      await play(5 * MINUTE)
+      const other = (): string => w.svc.files(w.id, [second]).state
+      const a = await play(28 * MINUTE, () => void other())
+      expect(a).toMatchObject({ state: 'refuse', reason: expect.stringContaining('nothing of it arrived') })
+      expect(h.ended).toBe(1)
+      // The one behind it has had no try so far: it is not blamed for the wait.
+      await new Promise((r) => setTimeout(r, 50))
+      expect(other()).toBe('wait')
+      expect(h.now?.remotePath).toContain('second')
+    })
+
+    it('waits for a slow one that gets on, also when it began again from nothing, but not for the same bytes again and again', async () => {
+      await w.ready()
+      const h = hang()
+      let n = 0
+      await play(MINUTE)
+      await new Promise((r) => setTimeout(r, 50))
+      expect(await play(50 * MINUTE, () => sent(h.now, (n += 4)))).toMatchObject({ state: 'wait' })
+      n = 0
+      expect(await play(40 * MINUTE, () => sent(h.now, (n += 4)))).toMatchObject({ state: 'wait' })
+      // From here on it never gets beyond where it was.
+      const top = n
+      for (let i = 0; i < 2; i++) sent(h.now, (n = n ? 0 : top))
+      expect(await play(80 * MINUTE, () => sent(h.now, (n = n ? 0 : top)))).toMatchObject({ state: 'refuse' })
+    })
+
+    it('one that hangs is called off for those behind it, also when its own job is gone', async () => {
+      await w.ready()
+      const h = hang()
+      const second = { folder: 'loras', file: 'second.safetensors' }
+      w.localLora = async () => path
+      w.svc.files(w.id, [lora])
+      await new Promise((r) => setTimeout(r, 50))
+      for (let i = 0; i < 31; i++) {
+        w.svc.files(w.id, [second])
+        await w.run(MINUTE)
+      }
+      await new Promise((r) => setTimeout(r, 50))
+      expect(h.ended).toBe(1)
+      expect(h.now?.remotePath).toContain('second')
+    })
+
+    it('another file, or another start of the job, begins with the whole time', async () => {
+      await w.ready()
+      const h = hang()
+      let n = 0
+      await play(MINUTE)
+      await new Promise((r) => setTimeout(r, 50))
+      await play(20 * MINUTE, () => sent(h.now, Math.min(950, (n += 50))))
+      // It was trained further, and this try ends because of that.
+      h.fail('face.safetensors reads differently each time on this PC, or it changed during the upload.')
+      expect(await play(MINUTE)).toMatchObject({ state: 'refuse' })
+      const g = hang()
+      await w.run(2 * MINUTE)
+      n = 0
+      await play(MINUTE)
+      await new Promise((r) => setTimeout(r, 50))
+      expect(await play(50 * MINUTE, () => sent(g.now, (n += 4)))).toMatchObject({ state: 'wait' })
+    })
+
+    it('a file that changed between two tries counts from nothing', async () => {
+      await w.ready()
+      let high = true
+      w.upload = async (u) => {
+        if (high) sent(u, 20), sent(u, 950)
+        throw new Error('The connection broke.')
+      }
+      await play(MINUTE)
+      high = false
+      await play(20 * MINUTE)
+      writeFileSync(path, '54321')
+      utimesSync(path, new Date(w.t), new Date(w.t))
+      expect(await play(20 * MINUTE)).toMatchObject({ state: 'wait' })
+      expect(await play(15 * MINUTE)).toMatchObject({ state: 'refuse' })
+    })
+
+    it('an upload that gets on is not taken for a rental that is away', async () => {
+      await w.ready()
+      const h = hang()
+      let n = 0
+      await play(MINUTE)
+      await new Promise((r) => setTimeout(r, 50))
+      // The line is full: ComfyUI's answers come too late.
+      w.pc.comfyAnswers = false
+      for (let i = 0; i < 50; i++) {
+        await w.run(MINUTE)
+        sent(h.now, (n += 15))
+      }
+      expect(w.svc.unavailable(w.id)).toMatchObject({ state: 'wait' })
+      await w.run(38 * MINUTE)
+      expect(w.svc.unavailable(w.id)).toMatchObject({ state: 'down' })
+    })
+
+    it('time without a connection, asleep, or with no job that wants it does not count', async () => {
+      await w.ready()
+      w.upload = async () => {
+        throw new Error('The connection broke.')
+      }
+      await play(20 * MINUTE)
+      await w.run(40 * MINUTE)
+      w.tick(40 * MINUTE)
+      await w.settle()
+      await w.run(MINUTE)
+      w.tunnels[0].cut()
+      await w.run(20 * MINUTE)
+      w.tunnels[0].back(50099)
+      await w.run(MINUTE)
+      expect(await play(5 * MINUTE)).toMatchObject({ state: 'wait' })
+      expect(await play(10 * MINUTE)).toMatchObject({ state: 'refuse' })
+    })
   })
 
   it('one that is in the list is downloaded, not sent', async () => {

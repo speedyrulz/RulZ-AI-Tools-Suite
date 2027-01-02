@@ -41,12 +41,25 @@ const CODES: Record<number, string> = {
 /** A sentence for text that names one of the usual causes, else null. */
 export const knownCause = (text: string): string | null => KNOWN.find(([sign]) => sign.test(text))?.[1] ?? null
 
+const LAST = ' Its last message was: '
+
+/** The sentence without what a program wrote: the end of explainExit, of importProblem and of noCard, and what WanGP said (plain_error and
+ *  _why_not_loaded in engine/upscaler/wangp.py). */
+export const withoutLog = (text: string): string => {
+  const [said] = text.split(LAST)
+  return said
+    .replace(/ It said: [^]*$/, '')
+    .replace(/(WanGP stopped with an error|WanGP did not start):[^]*?(?=\. The log (?:on the Engine page )?has|$)/, '$1')
+    .replace(/(There is not enough space for the models\.)[^]*$/, '$1')
+    .replace(/(A part of WanGP is missing or does not start) \([^]*\)(?=\. Set the engine up)/, '$1')
+}
+
 export function explainExit(code: number | null, log: readonly string[], doing: string): string {
   const known = knownCause(log.slice(-80).join('\n'))
   if (known) return known
   const byCode = code === null ? undefined : CODES[code < 0 ? code + 0x1_0000_0000 : code]
   if (byCode) return byCode
   const line = lastUsefulLine(log)
-  const said = line ? ` Its last message was: ${line}` : ` It left no message${code === null ? '' : ` (exit code ${code})`}.`
+  const said = line ? `${LAST}${line}` : ` It left no message${code === null ? '' : ` (exit code ${code})`}.`
   return `The engine stopped unexpectedly ${doing}. Finished parts are kept, so start again to go on. If it happens again, look at the log on the Engine page.${said}`
 }

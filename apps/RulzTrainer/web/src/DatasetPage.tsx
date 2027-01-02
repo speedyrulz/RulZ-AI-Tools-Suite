@@ -419,11 +419,11 @@ export function DatasetPage({ id, panel, onClose }: { id: string; panel?: boolea
               {usable && <button type="button" className="rz-btn rz-btn--secondary" onClick={() => fileInput.current?.click()}><I.Upload className="rz-icon" aria-hidden />Upload</button>}
               <input ref={fileInput} type="file" multiple hidden aria-label="Choose files to upload" onChange={(e) => { const f = Array.from(e.target.files ?? []); e.target.value = ''; if (f.length) uploads.add(f) }} />
               {usable && <button type="button" className="rz-btn rz-btn--secondary" disabled={!!inUse} onClick={() => setDialog('copy')}><I.Copy className="rz-icon" aria-hidden />Copy from a folder</button>}
-              {hf && <button type="button" className="rz-btn rz-btn--secondary" disabled={!!inUse || busy} onClick={() => { void askDownload() }}><I.Download className="rz-icon" aria-hidden />{hf.downloaded ? 'Download again' : 'Download here'}</button>}
+              {hf && <button type="button" className="rz-btn rz-btn--secondary" disabled={!!inUse} aria-disabled={busy || undefined} onClick={() => { if (!busy) void askDownload() }}><I.Download className="rz-icon" aria-hidden />{hf.downloaded ? 'Download again' : 'Download here'}</button>}
               {hf && <button type="button" className="rz-btn rz-btn--secondary" onClick={() => setDialog('password')}><I.Pencil className="rz-icon" aria-hidden />Change password</button>}
               {hf && <button type="button" className="rz-btn rz-btn--secondary" disabled={!!inUse} onClick={() => setDialog('forget')}><I.X className="rz-icon" aria-hidden />Forget</button>}
               {item.source === 'registry' && <button type="button" className="rz-btn rz-btn--secondary" onClick={() => setDialog('remove')}><I.ListX className="rz-icon" aria-hidden />Remove from list</button>}
-              {item.deletable && usable && <button type="button" className="rz-btn rz-btn--danger" disabled={!!inUse || busy} onClick={() => { void askDelete() }}><I.Trash className="rz-icon" aria-hidden />Delete dataset</button>}
+              {item.deletable && usable && <button type="button" className="rz-btn rz-btn--danger" disabled={!!inUse} aria-disabled={busy || undefined} onClick={() => { if (!busy) void askDelete() }}><I.Trash className="rz-icon" aria-hidden />Delete dataset</button>}
             </div>
             {hf && (
               <div className="ds-cache">
@@ -509,7 +509,7 @@ export function DatasetPage({ id, panel, onClose }: { id: string; panel?: boolea
             </section>
           )}
           {tool === 'bulk' && <BulkPanel id={id} savers={registry} onChanged={changed} />}
-          {tool === 'check' && <CheckPanel id={id} store={stores.check} inUse={inUse} onShow={(ns) => setViewer({ names: ns, index: 0 })} onChanged={() => { lst.reload(); pics.reload() }} />}
+          {tool === 'check' && <CheckPanel id={id} store={stores.check} inUse={inUse} onShow={(ns) => setViewer({ names: ns, index: 0 })} onNoCaption={() => { setQuery(''); setShow('no_caption'); setOffset(0); setTool('pictures') }} onChanged={() => { lst.reload(); pics.reload() }} />}
           {tool === 'look' && <LookPanel id={id} store={stores.look} inUse={inUse} look={look} mode={lookMode} onMode={setLookMode} readError={lookRead.error} reload={lookRead.reload} baselines={baselines} onChanged={() => { pics.reload(); lst.reload() }} />}
         </>
       )}

@@ -46,7 +46,7 @@ import { readMp4Facts } from '../workflows/mp4'
 import { WORKFLOW_NOT_RENTED, isWorkflowJob, type WorkflowRunner } from '../workflows/runner'
 import { outputsOf } from '../workflows/savers'
 import { blocker, pickServer, type PickCandidate, type PickRequest } from './pick'
-import { cleanGpuName, describeComfyError, errMsg, hostKey, sleep, sniffExt, toGiB, wholeFile } from './util'
+import { cleanGpuName, describeComfyError, errMsg, hostKey, sleep, sniffExt, toGiB, wholeFile, WSL_POOL } from './util'
 
 /** What a render queue that has run empty did: for the job note (one per queue, not one per picture). */
 export interface QueueDone {
@@ -71,7 +71,7 @@ export interface SchedulerExtras {
   /** Builds and measures the jobs of workflow forms. Without it no such job can run. */
   workflows?: WorkflowRunner
   /** The rented card. Its unavailable() must say 'wait', never 'gone', until it has read its own state after a start:
-   *  'gone' fails the jobs. Without it, jobs of a rental wait. */
+   *  'gone' and 'down' fail the jobs. Without it, jobs of a rental wait. */
   rental?: Pick<RentalService, 'unavailable' | 'files' | 'fileSize' | 'jobsChanged'>
   /** Reads the LoRAs of a server (for a rental: those of this PC), so that loraInfo knows them. Asked before a job with a
    *  LoRA nobody has listed in this run is built: the kind of LoRA decides which node loads it. */
@@ -129,6 +129,10 @@ interface ServerRt {
   polled: boolean
   online: boolean
   error?: string
+  /** Since when it has not answered. */
+  silentAt?: number
+  /** It had anything to do when it was last heard of, from any program. */
+  atWork?: boolean
   checkedAt: number
   stats?: Stats
   queue?: QueueState
@@ -318,6 +322,12 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
   const freeing = new Set<string>()
   /** Per machine: when the user last had its memory freed, until the next job starts there. */
   const freedAt = new Map<string, number>()
+  /** Why no job is sent to the servers of this PC now (holdLocal). In memory only: a restart begins without a hold. */
+  let localHold: string | undefined
+  /** Waiting jobs that a server of this PC would be there for without the hold. */
+  const heldBack = new Set<string>()
+  /** When a server of this PC was last known to have anything to do, from any program. */
+  let localBusyAt = now()
   let dispatchSeq = 0
   let pollsStarted = 0
   let started = false
@@ -654,6 +664,9 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
   /** A rental is never this PC, even if it does not say which computer it is. */
   const machineOf = (c: ServerConfig): string => hostKey(c.url, c.wslDistro, c.machineId ?? (isRental(c) ? c.id : undefined))
 
+  /** A server on this PC: one in WSL, or at a loopback address. A rental's tunnel is at one too, but is never this PC. */
+  const isLocal = (c: ServerConfig): boolean => !isRental(c) && machineOf(c) === WSL_POOL
+
   /** The machine key and name of a server by id, also when it is not enabled right now. */
   function serverInfo(serverId: string): { machine: string; name: string } {
     const c = rts.get(serverId)?.handle.config ?? deps.servers().find((h) => h.config.id === serverId)?.config
@@ -816,6 +829,9 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
       return
     }
     if (e.type === 'status') {
+      // work of another program can come and go between two polls
+      rt.atWork = e.queueRemaining > 0
+      if (rt.atWork && isLocal(rt.handle.config)) localBusyAt = now()
       requestPoll()
       return
     }
@@ -983,16 +999,18 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
 
   const goneText = (reason: string): string => (/own card/i.test(reason) ? reason : `${reason.trim().replace(/([^.!?])$/, '$1.')} ${ON_OWN_CARD}`)
 
-  /** Ends the jobs of a rental that cannot come back. They are never moved to a card of this PC. Nothing is ended while
+  /** Ends the jobs of a rental that cannot come back, or has been away for too long. They are never moved to a card of this PC. Nothing is ended while
    *  the rental is only away. */
   function failGone(): void {
     const { rental } = deps
     if (!rental || stopped) return
     const asked = new Map<string, string | undefined>()
+    const down = new Set<string>()
     const gone = (id: string): string | undefined => {
       if (!asked.has(id)) {
         const u = rental.unavailable(id)
-        asked.set(id, u?.state === 'gone' ? goneText(u.reason) : undefined)
+        asked.set(id, u && u.state !== 'wait' ? goneText(u.reason) : undefined)
+        if (u?.state === 'down') down.add(id)
       }
       return asked.get(id)
     }
@@ -1009,10 +1027,12 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
           job.resultIds = [have.id]
           finish(job, 'done')
         } else if (job.state === 'collecting') finishMissing(job, why)
+        // Nobody could look: it may have been rendered there meanwhile, so the rental is not destroyed for having no results.
+        else if (down.has(id!) && job.promptId) finishMissing(job, why)
         else finish(job, 'failed', why)
       }
     })
-    const left = stops.filter((st) => !isRentalServerId(st.serverId) || gone(st.serverId) === undefined)
+    const left = stops.filter((st) => !isRentalServerId(st.serverId) || gone(st.serverId) === undefined || down.has(st.serverId))
     if (left.length === stops.length) return
     stops.splice(0, stops.length, ...left)
     writeNow()
@@ -1029,7 +1049,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     const { rental } = deps
     if (!rental) return { fail: false, reason: RENTAL_AWAY }
     const u = rental.unavailable(id)
-    if (u) return u.state === 'gone' ? { fail: true, reason: goneText(u.reason) } : { fail: false, reason: u.reason }
+    if (u) return u.state !== 'wait' ? { fail: true, reason: goneText(u.reason) } : { fail: false, reason: u.reason }
     if (!rts.has(id)) return { fail: false, reason: RENTAL_AWAY }
     const files = refs ? rental.files(id, refs) : { state: 'ready' as const }
     return files.state === 'ready' ? undefined : { fail: files.state === 'refuse', reason: files.reason }
@@ -1410,11 +1430,13 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
       rt.queue = queue
       rt.online = true
       rt.error = undefined
+      rt.silentAt = undefined
     } catch (e) {
       rt.online = false
       rt.error = errMsg(e)
       rt.polled = true
       rt.checkedAt = now()
+      rt.silentAt ??= rt.checkedAt
       clearHeld(rt) // it may restart while out of reach
       forgetUploads(rt.handle.config.id)
       return
@@ -1422,6 +1444,8 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     if (stopped) return
     rt.polled = true
     rt.checkedAt = now()
+    rt.atWork = rt.queue.running.length + rt.queue.pending.length > 0
+    if (rt.atWork && isLocal(rt.handle.config)) localBusyAt = rt.checkedAt
     if (!wasOnline && tracked(rt).length > 0) rt.needsReconcile = true
     // the tries to fetch a result were lost to the connection: they start afresh on the new one
     if (!wasOnline && isRental(rt.handle.config)) for (const j of tracked(rt)) fetchFails.delete(j.id)
@@ -1665,6 +1689,8 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     job.state = 'queued'
     job.serverId = rt.handle.config.id
     sent.push(job)
+    rt.atWork = true
+    if (isLocal(rt.handle.config)) localBusyAt = now()
   }
 
   /** RAM still set aside on rt's machine, in all and per server that holds it. Counted by the machine key kept with
@@ -1835,8 +1861,15 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     return undefined
   }
 
+  /** The hold, when it is about rt. */
+  const holdOn = (rt: ServerRt): string | undefined => (isLocal(rt.handle.config) ? localHold : undefined)
+
   /** The reasons outside the RAM and feed rules why rt cannot take the job now. */
   function blockedBy(job: Job, rt: ServerRt, fit: WorkflowFit | undefined): string | undefined {
+    return holdOn(rt) ?? blockedOtherwise(job, rt, fit)
+  }
+
+  function blockedOtherwise(job: Job, rt: ServerRt, fit: WorkflowFit | undefined): string | undefined {
     const { name } = rt.handle.config
     if (freeing.has(rt.handle.config.id)) return `${name} is freeing its memory`
     if (fit?.error) return fit.error
@@ -1844,6 +1877,18 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     const keeper = heldFree.get(machineOf(rt.handle.config))
     if (keeper !== undefined && keeper !== job.id) return `${name} is kept free for a workflow that must run alone`
     return notAlone(job, rt, fit?.alone)
+  }
+
+  /** Notes whether the job would have a server of this PC without the hold. RAM does not count: what was started under the
+   *  hold fills it, and such a job must not wait for that for ever. */
+  function noteHeldBack(job: Job, cands: PickCandidate[], req: PickRequest, fits: Map<string, WorkflowFit>): void {
+    const waits = cands.some((c) => {
+      const rt = rts.get(c.id)
+      if (!rt || !c.online || holdOn(rt) === undefined) return false
+      return blocker({ ...c, blockedBy: blockedOtherwise(job, rt, fits.get(c.id)), ramFreeGiB: Infinity }, req) === undefined
+    })
+    if (waits) heldBack.add(job.id)
+    else heldBack.delete(job.id)
   }
 
   /** A job that must run alone could not start because others are on the machine: nothing new starts there in this pass,
@@ -1970,6 +2015,65 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     }
     if (failed) throw new Error(failed)
     if (done === 0 && !stopped) throw new Error('ComfyUI is busy with another job or was switched off, so its models were left loaded.')
+  }
+
+  // ------------------------------------------------------------------ this PC's cards for another program
+
+  function holdLocal(reason: string): void {
+    localHold = reason
+    kick() // the jobs that wait say why
+  }
+
+  function releaseLocal(): void {
+    if (localHold === undefined) return
+    localHold = undefined
+    // those jobs go first: until they are sent, or the usual time has passed, this PC does not count as idle
+    if (localWaiting()) localBusyAt = now()
+    heldBack.clear()
+    kick()
+  }
+
+  const localWaiting = (): boolean => jobs.some((j) => j.state === 'waiting' && heldBack.has(j.id))
+
+  function localIdleFor(): number {
+    const local = syncServers().filter((rt) => isLocal(rt.handle.config))
+    const atWork = (rt: ServerRt): boolean => {
+      const { id } = rt.handle.config
+      if (freeing.has(id)) return true
+      // a server at work on a job can miss a few looks; one that is silent for long is off, and its job with it
+      if (rt.silentAt !== undefined && now() - rt.silentAt >= SILENT_STOP_MS) return false
+      if (rt.silentAt !== undefined && rt.atWork) return true
+      return jobs.some((j) => j.serverId === id && (j.state === 'queued' || j.state === 'running'))
+    }
+    if (local.some(atWork)) localBusyAt = now()
+    if (!started || local.some((rt) => !rt.polled)) return 0
+    // known up to the oldest of the last looks
+    return Math.max(0, Math.min(now(), ...local.map((rt) => rt.checkedAt)) - localBusyAt)
+  }
+
+  async function freeLocal(): Promise<void> {
+    const targets = syncServers().filter((rt) => isLocal(rt.handle.config) && !!rt.handle.client.freeMemory && !freeing.has(rt.handle.config.id) && idle(rt))
+    for (const rt of targets) freeing.add(rt.handle.config.id)
+    try {
+      await Promise.all(
+        targets.map(async (rt) => {
+          const { client, config } = rt.handle
+          try {
+            rt.queue = await client.queue()
+            if (stopped || !idle(rt)) return
+            clearHeld(rt)
+            await client.freeMemory?.()
+            clearHeld(rt)
+            freedAt.set(machineOf(config), now())
+          } catch (e) {
+            console.warn(`RulZ Render: ${config.name} did not free its memory: ${errMsg(e)}`)
+          }
+        })
+      )
+    } finally {
+      for (const rt of targets) freeing.delete(rt.handle.config.id)
+      kick()
+    }
   }
 
   /** Has the LoRA lists of these servers read until every LoRA of the job is known. Returns why the job cannot be built
@@ -2138,10 +2242,12 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
       const rt = rts.get(c.id)
       if (rt && c.online) c.blockedBy = blockedBy(job, rt, fits.get(c.id))
     }
+    noteHeldBack(job, cands, req, fits)
     // emptied a moment ago: what is free now is all it can have, so the margin for other programs is not asked for
     const emptied = rentalId ? roomAsked.get(rentalId) : undefined
     if (emptied?.done && emptied.job === job.id && now() - emptied.at >= ROOM_SETTLES_MS) req.ramMarginGiB = Math.min(req.ramMarginGiB, EMPTIED_MARGIN_GIB)
     const pick = pickServer(cands, req)
+    if (!('reason' in pick)) heldBack.delete(job.id)
     if ('reason' in pick) {
       keepFree(job, pool, fits)
       if (rentalId && pool.length === 1 && (await makeRoom(job, pool[0], cands[0], req.ramMarginGiB))) return
@@ -2179,6 +2285,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
       }
       const why = blocker(fresh, req)
       if (why) {
+        noteHeldBack(job, [fresh], req, fits)
         keepFree(job, [rt], fits)
         offerRoom(job, [fresh], req)
         setWait(job, `Waiting: ${why}${/GiB free RAM, has/.test(why) ? offlineNote(pool) + freedNote([fresh], req) : ''}`)
@@ -2264,6 +2371,12 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
         // the warm pick was proven before the upload; the server may have restarted or run another prompt since,
         // and a cold load was never checked against the RAM line: decide again
         uploadRollback(job, rt, `${rt.handle.config.name} changed while the ${inputs.some(isClipRef) ? 'clip' : 'picture'} was sent; choosing again`, false)
+        return
+      }
+      // the hold came during the upload
+      const hold = holdOn(rt)
+      if (hold) {
+        uploadRollback(job, rt, `Waiting: ${hold}`, false)
         return
       }
       // a poll that began during the upload has a snapshot from before the POST: it must not count a miss
@@ -2762,7 +2875,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     if (gpu === 'both') return undefined
     if (isRentalServerId(gpu)) {
       const off = deps.rental ? deps.rental.unavailable(gpu) : { state: 'gone', reason: 'This rental is gone.' }
-      return off?.state === 'gone' ? goneText(off.reason) : undefined
+      return off && off.state !== 'wait' ? goneText(off.reason) : undefined
     }
     return deps.servers().some((h) => h.config.id === gpu) ? undefined : 'That card is switched off or not in the server list any more. Choose another one.'
   }
@@ -2897,6 +3010,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
       }
     }
     started = true
+    localBusyAt = now()
     for (const rt of syncServers()) if (!rt.disconnect) connect(rt)
     touch()
     await poll()
@@ -2947,6 +3061,11 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
       await cancelJobs([...jobs])
     },
     freeMemory,
+    holdLocal,
+    releaseLocal,
+    localIdleFor,
+    localWaiting,
+    freeLocal,
     clearFinished() {
       // a rental's finished jobs stay counted: its manager decides by them what may be thrown away
       for (const id of new Set(jobs.map(rentalIdOf))) {

@@ -8,6 +8,29 @@ your servers, shows live previews and files every result in a gallery that remem
 
 ## Recent versions
 
+- **0.24.4**: a job no longer keeps a rented card running when its LoRA cannot be sent there. After 30 minutes in which the
+  upload gets no further, the job fails with the reason, and the rental can end. An upload that hangs is called off, so that
+  the next LoRA goes out. Start the job again to try once more: what had arrived is used. A slow upload that gets on is
+  waited for, and is no longer taken for a lost connection. Tested with a played rental, not with a real one.
+- **0.24.3**: jobs no longer keep a rented card running when its ComfyUI does not come back. After 30 minutes without a
+  connection they fail with the reason, and the rental can end. RulZ Render goes on trying to connect. Time in which this PC
+  sleeps or has no internet does not count. When a job had already been sent there, its result may still be on the rental:
+  then it is stopped, not destroyed. Tested with a played rental, not with a real one.
+- **0.24.2**: three more ways a failing download cost money on a rented card. A job whose model cannot be downloaded fails
+  with the reason after 30 minutes without progress, so the rental can end; RulZ Render goes on trying, and you can start the
+  job again once the model is there. A model you have no access to on Hugging Face no longer holds up the other downloads
+  of a running rental. When a model has to be downloaded again, the rental ends sooner, so that it stays within
+  your dollars. Tested with a played rental, not with a real one.
+- **0.24.1**: a rented card with nothing left to do no longer keeps running because a model cannot be downloaded to it. RulZ
+  Render goes on trying, but asks whether the card is still needed and ends the rental when nobody answers, as it does
+  after other work. Before, it cost money until your limit while RulZ Render was open. Jobs that wait for the model
+  still keep the card. Tested with a played rental, not with a real one.
+- **0.24.0**: upscale your clips. Press **Upscale** on a clip in the Gallery and RulZ Video Upscaler makes it larger and
+  sharper, as a new clip beside the original. **Upscale new clips** on the Video page does it by itself. It starts when
+  ComfyUI on your PC has nothing to do, and the Queue page shows the progress. See [Upscale a clip](#upscale-a-clip). Tried
+  with both apps and a stand-in for the AI model, not yet with a real upscale started from here.
+
+  Also fixed: setting up a rented card again could say that it failed to start when everything was there already.
 - **0.23.6**: in the light theme the red *Running* and *Combined* labels and chosen trigger words are easier to read on grey
   rows. The red *Grid* label on a Gallery picture has a solid background, so you can read it on any picture.
 - **0.23.5**: fixes from a second audit of the screens. **Save look** and a painted mask ask before your unsaved work is
@@ -296,6 +319,33 @@ your servers, shows live previews and files every result in a gallery that remem
 
    </details>
 
+## Upscale a clip
+
+[RulZ Video Upscaler](Video-Upscaler) on the same PC makes a clip larger and sharper. You need its version 0.5.0 or newer.
+Do one upscale in its own window first: it asks for the license and downloads the models there.
+
+1. Open a clip in the Gallery and press **Upscale**, or select several clips there.
+2. Choose **Full HD** or **2K**, and **Fast** or **Full** (2 to 3 times slower).
+3. The Queue page shows the progress, with **Cancel** and **Try again**. It can take minutes to hours.
+
+The result is a new clip with an **Upscaled** badge. **Show original** and **Show upscaled clip** lead from one to the other.
+To have every new clip upscaled, switch on **Upscale new clips** on the Video page.
+
+<details>
+<summary>How it shares the graphics card, and the limits</summary>
+
+- Clips are upscaled one at a time, once no ComfyUI on this PC has had anything to do for 10 seconds. ComfyUI is then
+  asked to unload its models, and RulZ Render's jobs for this PC wait until the clip is done. They go before the next
+  clip. Rented cards go on working.
+- The upscaler is started minimized and closed afterwards. One that you opened yourself stays open and only gives the
+  graphics memory back (from its version 0.6.1). Your own render in it is never stopped: the clip waits.
+- If you close RulZ Render, the upscale goes on, and its result is fetched at the next start.
+- An upscaled clip cannot be extended or upscaled again. Clips from the Workflows page and LoRA tests are not upscaled by
+  the switch.
+- The phone shows upscaled clips but cannot start an upscale.
+
+</details>
+
 ## Workflows
 
 Run a workflow you saved in ComfyUI without opening ComfyUI.
@@ -416,6 +466,9 @@ your own cards. Imported ComfyUI workflows do not run on a rental.
 | Its work is done | RulZ Render asks: **Destroy it**, **Stop it** or **Keep 1 more hour**. |
 | Nobody answers for 30 minutes | It is destroyed when every result is on this PC and checked, otherwise stopped. |
 | It never got any work | RulZ Render asks after 15 minutes. |
+| A model cannot be downloaded to it | The tries go on, but after 15 minutes without progress they no longer count as work. After 30 minutes the jobs that need it fail with the reason. |
+| A LoRA cannot be sent to it | After 30 minutes without progress the jobs that need it fail with the reason. |
+| Its ComfyUI cannot be reached | RulZ Render goes on trying. After 30 minutes its jobs fail with the reason, and the question follows. |
 | It reaches your limit | It stops itself, also when RulZ Render or this PC is off. A job still running then is lost. |
 | The connection drops or RulZ Render closes | It goes on working. The app fetches the results when it is back. If the app stays away for 30 minutes and nothing runs, it stops itself. |
 
@@ -441,8 +494,8 @@ your own cards. Imported ComfyUI workflows do not run on a rental.
   can wait for memory that nothing else releases. While that ComfyUI is idle, the waiting job has this button, on the
   Queue page and under the live preview.
 
-  It has ComfyUI unload its models, and the job starts by itself once enough RAM is free. RulZ Render never unloads
-  anything on your own servers without that click. If it was not enough, the job says so: close other programs, or lower
+  It has ComfyUI unload its models, and the job starts by itself once enough RAM is free. RulZ Render
+  unloads models on your own servers only after that click, or before it upscales a clip. If it was not enough, the job says so: close other programs, or lower
   the RAM margin in Settings.
 - A server that already has the job's models loaded gets it first. nvfp4 recipes (Krea 2 Turbo, MiniMax H3 Image)
   prefer an RTX 50 card. Video runs only on an RTX 50 card; with **Both** chosen it waits for that card.

@@ -485,7 +485,11 @@ export class Sources {
     this.stopFollowing()
     const mine = this.follows
     const wish = { path: info.path, shot: v.shot, frame: v.frame, centre: v.centre, size: v.size }
-    const ask = (): Promise<unknown> => this.d.engine.ask('follow', wish, null)
+    // Whoever stops it before the engine was asked would stop nothing there, and it would look at the whole shot for nobody.
+    const wanted = (): void => {
+      if (mine !== this.follows) throw new Error('cancelled')
+    }
+    const ask = (): Promise<unknown> => this.d.engine.ask('follow', wish, null, wanted)
     this.set({ following: { box: v.box, share: 0 } })
     try {
       // Stopping a render can end the engine under this. Asking once more starts it again.

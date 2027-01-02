@@ -90,8 +90,8 @@ export class ServerEmbedder implements Embedder {
       // Disposed or replaced meanwhile: a server spawned now would not be tracked, and would hold its memory until the app closes.
       if (generation !== this.generation) throw new Error('The embedding server start was cancelled: it was stopped or the embedding model changed. Try again.')
       const env = { ...engineEnv() }
-      // CPU only: hide the GPUs, so a CUDA build does not take memory on them either.
-      if (model.gpuLayers === 0) env.CUDA_VISIBLE_DEVICES = ''
+      // CPU only: hide the GPUs, so a CUDA build does not take memory on them either. An empty value does not hide them on Windows.
+      if (model.gpuLayers === 0) env.CUDA_VISIBLE_DEVICES = '-1'
       const args = embedServerArgs(model.path, port, model.gpuLayers, model.contextLength)
       this.deps.log?.(`$ ${exe} ${args.join(' ')}`)
       const proc = this.deps.spawnProcess ? this.deps.spawnProcess(exe, args, env) : spawn(exe, args, { env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })

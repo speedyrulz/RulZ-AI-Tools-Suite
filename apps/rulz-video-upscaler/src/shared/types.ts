@@ -1,6 +1,7 @@
 // What the window and the main process say to each other. The engine's own lines are described in docs/engine-protocol.md.
 
 import type { Command, Why } from './commands'
+import type { HelperPatch, HelperState } from './helper'
 
 export type Mode = 'upscale' | 'objects' | 'hdr' | 'taomate' | 'skin'
 export type Speed = 'fast' | 'full'
@@ -395,6 +396,7 @@ export interface AppState {
   results: Result[]
   /** Remembered people and things, by name. */
   known: Known[]
+  helper: HelperState
   /** The newest one. */
   notice: Notice | null
 }
@@ -475,6 +477,20 @@ export interface Api {
   /** The window listens from now on. */
   commandsReady(): Promise<Answer>
   commandDone(id: number, answer: Answer<unknown>): Promise<Answer>
+
+  /** Another server takes what was chosen for it before, or its usual address without a model; a key and an agreement count only for their own server. */
+  helperSetup(patch: HelperPatch): Promise<Answer>
+  /** null forgets it. */
+  helperKey(key: string | null): Promise<Answer>
+  /** origin: the server the window named in its question. Refused when it is not the one that is set. */
+  helperAgree(origin: string): Promise<Answer>
+  helperModels(): Promise<Answer>
+  /** Answers at once; what comes of it shows in the state. */
+  helperSend(text: string): Promise<Answer>
+  helperStop(): Promise<Answer>
+  /** A click on a card. */
+  helperAnswer(card: number, yes: boolean): Promise<Answer>
+  helperNew(): Promise<Answer>
 
   openLink(link: LinkId): Promise<Answer>
   openFolder(kind: FolderKind): Promise<Answer>

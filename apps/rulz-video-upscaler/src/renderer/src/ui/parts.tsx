@@ -1,6 +1,6 @@
 // Small parts that more than one page uses, in the guide's look.
 import { useId, useRef, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
-import { CircleAlert, CircleCheck, CircleX, LoaderCircle, type LucideIcon } from 'lucide-react'
+import { Check, CircleAlert, CircleCheck, CircleX, LoaderCircle, type LucideIcon } from 'lucide-react'
 import type { Tone } from '../lib/enginetext'
 
 export interface Option<T extends string> {
@@ -15,8 +15,9 @@ export interface Option<T extends string> {
 
 const STEP: Record<string, number> = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }
 
-/** One choice out of a few. Tab reaches the chosen one, the arrow keys choose another. */
-export function Options<T extends string>(props: { label: string; labelledBy?: string; value: T | null; options: Option<T>[]; row?: boolean; onPick(value: T): void }): React.JSX.Element {
+/** One choice out of a few. Tab reaches the chosen one, the arrow keys choose another. `looks`: they only go there, and Space or Enter chooses,
+ *  for a choice that changes much. */
+export function Options<T extends string>(props: { label: string; labelledBy?: string; value: T | null; options: Option<T>[]; row?: boolean; looks?: boolean; onPick(value: T): void }): React.JSX.Element {
   const box = useRef<HTMLDivElement>(null)
   const can = props.options.filter((o) => !o.off)
   const tabStop = can.some((o) => o.value === props.value) ? props.value : (can[0]?.value ?? null)
@@ -27,7 +28,7 @@ export function Options<T extends string>(props: { label: string; labelledBy?: s
     e.stopPropagation()
     const at = can.findIndex((o) => o.value === (e.target as HTMLElement).dataset.value)
     const next = can[(at + by + can.length) % can.length] as Option<T>
-    props.onPick(next.value)
+    if (!props.looks) props.onPick(next.value)
     box.current?.querySelector<HTMLElement>(`[data-value="${next.value}"]`)?.focus()
   }
   return (
@@ -51,6 +52,7 @@ export function Options<T extends string>(props: { label: string; labelledBy?: s
               <span className="vu-option__title">{o.title}{o.badge && <span className="rz-badge rz-badge--warn">{o.badge}</span>}</span>
               {(o.off || o.text) && <span className="vu-option__text">{o.off ?? o.text}</span>}
             </span>
+            {props.looks && o.value === props.value && <span className="vu-option__on"><Check className="rz-icon" aria-hidden /></span>}
           </button>
         )
       })}

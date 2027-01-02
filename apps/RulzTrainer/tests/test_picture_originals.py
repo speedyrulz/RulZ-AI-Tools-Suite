@@ -184,7 +184,7 @@ def test_every_list_and_count_leaves_them_out(tmp_path, monkeypatch):
     assert sorted(names(score_folders.picture_files(ds))) == found  # (first: the cards make thumbnails)
     assert names(webui.list_dataset_images(str(ds))) == found
     assert webui.dataset_counts([str(ds)]) == {str(ds): (3, 3)}
-    assert webui.dataset_cards([str(ds)])[0]["images"] == 3
+    assert webui.dataset_cards_counts([str(ds)])[0][0]["images"] == 3
     assert webui.dataset_summary(str(ds))["images"] == 3
     assert names(webui._ds_media(ds)[0]) == found and webui.dataset_left_out(ds) == ""
     assert names(datacheck.list_images(ds)) == found

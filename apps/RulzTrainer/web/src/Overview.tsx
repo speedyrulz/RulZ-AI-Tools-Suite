@@ -7,7 +7,7 @@ import * as I from './icons'
 import { AppLink } from './components'
 import { Dialog, XSwitch } from './ui'
 import { Viewer, ViewerItem } from './Viewer'
-import { ApiError, runPath, sendJson } from './api'
+import { runPath, sendJson } from './api'
 import { runHref } from './route'
 import { toast } from './toast'
 import { groupInt, oneDecimal } from './format'
@@ -17,7 +17,7 @@ import {
 import type { GpusData, PictureImage, PictureStep, Pictures, RunActivity, StatusAnswer } from './runTypes'
 import type { Machine, Run } from './types'
 import type { Loaded } from './useRuns'
-import { RemoteImg } from './RemoteFile'
+import { RunTile } from './TileImg'
 import { ClarityCard } from './ClarityParts'
 import { HeldOutCard } from './HeldOutCard'
 import { RunBand } from './RunBand'
@@ -101,7 +101,7 @@ function RaceStrip({ answer, job, running }: { answer: StatusAnswer; job: string
       await sendJson('POST', runPath(answer.canonical, `/race/${what}`), { name })
       toast(what === 'drop' ? `Asked to drop ${name} after the current step.` : `Everyone continues from ${name}.`)
     } catch (e) {
-      toast(e instanceof ApiError ? e.message : 'The request failed', 'error')
+      toast(e instanceof Error ? e.message : 'The request failed', 'error')
     } finally {
       setBusy(false)
       setDrop(null)
@@ -206,8 +206,11 @@ function NewestHead({ step, all }: { step: PictureStep | undefined; all: string 
   </>
 }
 
+/** The picture that is open and the step's set it was opened from: a newer step that arrives meanwhile does not change it. */
+type OpenPicture = { items: ViewerItem[]; at: number } | null
+
 function NewestSamples({ step, empty, all, job }: { step: PictureStep | undefined; empty: string; all: string; job: string }) {
-  const [at, setAt] = useState<number | null>(null)
+  const [open, setOpen] = useState<OpenPicture>(null)
   const items = useMemo<ViewerItem[]>(() => (step?.images ?? []).map((i, n) => ({ url: i.url, media: i.media, caption: `Sample ${n + 1}, step ${groupInt(step!.step)}${i.prompt ? `: ${i.prompt}` : ''}` })), [step])
   return (
     <FoldCard as="aside" fold="overview:newest-samples" title={step ? `Samples (${step.images.length})` : 'Samples'} label="Newest samples" className="rp-newest__card" head={<NewestHead step={step} all={all} />}>
@@ -216,21 +219,21 @@ function NewestSamples({ step, empty, all, job }: { step: PictureStep | undefine
       ) : (
         <div className="rp-pics rp-samples">
           {step.images.map((i, n) => (
-            <button key={i.url} type="button" className="rp-pic" aria-label={`Sample ${n + 1}${i.media === 'video' || i.media === 'clip' ? ` (${i.media})` : ''}, step ${step.step}`} onClick={() => setAt(n)}>
-              <RemoteImg url={i.poster ?? i.url} />
+            <button key={i.url} type="button" className="rp-pic" aria-label={`Sample ${n + 1}${i.media === 'video' || i.media === 'clip' ? ` (${i.media})` : ''}, step ${step.step}`} onClick={() => setOpen({ items, at: n })}>
+              <RunTile url={i.poster ?? i.url} />
               {(i.media === 'video' || i.media === 'clip') && <span className="rp-pic__cap">{i.media}</span>}
             </button>
           ))}
         </div>
       )}
-      {at != null && <Viewer items={items} index={at} onIndex={setAt} onClose={() => setAt(null)} />}
+      {open && <Viewer items={open.items} index={open.at} onIndex={(at) => setOpen({ ...open, at })} onClose={() => setOpen(null)} />}
       <span className="rz-sr">{job}</span>
     </FoldCard>
   )
 }
 
 function NewestProbes({ step, empty, all, job }: { step: PictureStep | undefined; empty: string; all: string; job: string }) {
-  const [at, setAt] = useState<number | null>(null)
+  const [open, setOpen] = useState<OpenPicture>(null)
   const items = useMemo<ViewerItem[]>(() => (step?.images ?? []).map((i, n) => {
     const s = scoreOf(i)
     return { url: i.url, caption: `${pictureCaption(i, n, 'probe')}, step ${groupInt(step!.step)}`, score: [s != null ? `likeness ${s.toFixed(1)}` : '', pictureClarityText(i)].filter(Boolean).join(' | ') || undefined }
@@ -244,15 +247,15 @@ function NewestProbes({ step, empty, all, job }: { step: PictureStep | undefined
           {step.images.map((i, n) => {
             const s = scoreOf(i)
             return (
-              <button key={i.url} type="button" className="rp-pic" aria-label={`${pictureCaption(i, n, 'probe')}, step ${step.step}${s != null ? `, likeness ${s.toFixed(1)}` : ''}`} title={pictureClarityText(i) || undefined} onClick={() => setAt(n)}>
-                <RemoteImg url={i.url} />
+              <button key={i.url} type="button" className="rp-pic" aria-label={`${pictureCaption(i, n, 'probe')}, step ${step.step}${s != null ? `, likeness ${s.toFixed(1)}` : ''}`} title={pictureClarityText(i) || undefined} onClick={() => setOpen({ items, at: n })}>
+                <RunTile url={i.url} />
                 {s != null && <span className="rp-pic__score">{s.toFixed(1)}</span>}
               </button>
             )
           })}
         </div>
       )}
-      {at != null && <Viewer items={items} index={at} onIndex={setAt} onClose={() => setAt(null)} />}
+      {open && <Viewer items={open.items} index={open.at} onIndex={(at) => setOpen({ ...open, at })} onClose={() => setOpen(null)} />}
       <span className="rz-sr">{job}</span>
     </FoldCard>
   )

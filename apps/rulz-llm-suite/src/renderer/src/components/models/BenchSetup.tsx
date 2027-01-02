@@ -287,7 +287,7 @@ export function BenchSetup({ model }: { model: ModelEntry }) {
         </Field>
       </div>
 
-      <div className="flex items-start gap-2 rounded-md border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-warn">
+      <div className="flex items-start gap-2 rounded-md border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-warn-text">
         <TriangleAlert size={14} className="mt-px shrink-0" />
         <div>
           {picked.length

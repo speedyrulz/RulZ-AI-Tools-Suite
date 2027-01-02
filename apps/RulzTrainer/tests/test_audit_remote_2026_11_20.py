@@ -402,10 +402,10 @@ def test_a_staged_send_moves_the_old_copy_aside_instead_of_deleting_it_first(mon
         pass  # the fake process gives no real exit status: only the built shell matters here
     shell = shells[0]
     delete_first = "rm -rf datasets/ds &&"
-    assert delete_first not in shell and ".old-0" in shell
+    assert delete_first not in shell and "/.old-item" in shell
     # the old copy is only deleted after the new one is in place
-    assert shell.index("mv datasets/.rulz_incoming") < shell.rindex("rm -rf datasets/.rulz_incoming")
-    assert shell.index("mv datasets/ds") < shell.index("mv datasets/.rulz_incoming")
+    assert shell.index('mv "$S/$N" "$T/$N"') < shell.index('rm -rf "$O"') < shell.rindex("rm -rf datasets/.rulz_incoming")
+    assert shell.index('mv "$T/$N" "$O"') < shell.index('mv "$S/$N" "$T/$N"')
 
 
 @pytest.mark.parametrize("arrives", [True, False])

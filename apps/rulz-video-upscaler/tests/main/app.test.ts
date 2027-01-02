@@ -2,13 +2,13 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync
 import { basename, join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { NO_SKIN, type Job, type OpenSource, type Photo, type Result, type SkinShot } from '@shared/types'
-import { CARD, clip, ENGINE_CODE, installInto, pcWith, put, startApp, tempFolder, until, type TestApp } from './helpers'
+import { CARD, clip, ENGINE_CODE, installInto, pcWith, put, release, startApp, tempFolder, type TestApp, until } from './helpers'
 
 const disk = vi.hoisted(() => ({ free: 500e9 }))
 vi.mock('../../src/main/files', async (load) => ({ ...(await load<typeof import('../../src/main/files')>()), freeBytes: async () => disk.free }))
 
 const source = (a: TestApp): OpenSource => a.state().source!
-const settled = (a: TestApp): Promise<unknown> => until(() => !source(a).looking && source(a).preview !== 'making')
+const settled = (a: TestApp): Promise<unknown> => (release(a), until(() => !source(a).looking && source(a).preview !== 'making'))
 const over = (a: TestApp): Promise<Job> => until(() => a.state().job && ['done', 'stopped', 'error'].includes(a.state().job!.state) && a.state().job)
 const box = { id: 'b1', name: 'Face', text: '', photo: null, size: 0.2, trust: 1, moves: false, keys: { '0': [640, 360] } }
 
@@ -21,7 +21,7 @@ async function opened(a: TestApp, name = 'clip.mp4'): Promise<string> {
 
 describe('opening', () => {
   it('shows the file at once, finds its cuts in the background and keeps them', async () => {
-    const a = await startApp({ how: { slow: 60 } })
+    const a = await startApp({ how: { hold: true } })
     const path = clip(a.root)
     a.answers.file = path
     expect(await a.call('openDialog')).toEqual({ ok: true, value: null })
@@ -61,7 +61,7 @@ describe('opening', () => {
     const path = await opened(a)
     await a.call('saveProject', { ...source(a).project, cuts: [0, 60], skipped: [60] })
     await a.app.shutdown()
-    const again = await startApp({ root: a.root, how: { known: false, slow: 60 } })
+    const again = await startApp({ root: a.root, how: { known: false, hold: true } })
     await again.call('openDropped', path)
     expect(source(again)).toMatchObject({ looking: true, info: { counted: false }, project: { cuts: [0, 60] } })
     await settled(again)
@@ -69,7 +69,7 @@ describe('opening', () => {
   })
 
   it('keeps everything at its picture when the look finds another clock', async () => {
-    const a = await startApp({ how: { known: false, slow: 80, told: { frames: 120, fps: 12 }, counted: 240, clock: { fps: 24 } } })
+    const a = await startApp({ how: { known: false, hold: true, told: { frames: 120, fps: 12 }, counted: 240, clock: { fps: 24 } } })
     await a.call('openDropped', clip(a.root))
     const early = { ...source(a).project, mode: 'objects', boxes: [{ ...box, keys: { 60: [640, 360] } }] }
     expect(early.clock).toEqual({ frames: 120, fps: 12, start: 0, counted: false })
@@ -82,7 +82,7 @@ describe('opening', () => {
   })
 
   it('knows the clock of a video it looked at before', async () => {
-    const how = { known: false, slow: 60, told: { frames: 120, fps: 12 }, counted: 240, clock: { fps: 24 } }
+    const how = { known: false, hold: true, told: { frames: 120, fps: 12 }, counted: 240, clock: { fps: 24 } }
     const a = await startApp({ how })
     const path = await opened(a)
     await a.call('saveProject', { ...source(a).project, cuts: [0, 60], boxes: [{ ...box, keys: { 239: [1, 1] } }] })
@@ -108,7 +108,7 @@ describe('opening', () => {
   })
 
   it('makes a copy to play when the window cannot play the file', async () => {
-    const a = await startApp({ how: { slow: 60 } })
+    const a = await startApp({ how: { hold: true } })
     await a.call('openDropped', clip(a.root, 'clip.mkv'))
     expect(source(a)).toMatchObject({ url: null, preview: 'making' })
     await settled(a)
@@ -140,7 +140,7 @@ describe('opening', () => {
   })
 
   it('goes on with the open file when a wrong one is dropped', async () => {
-    const a = await startApp({ how: { slow: 80 } })
+    const a = await startApp({ how: { hold: true } })
     await a.call('openDropped', clip(a.root, 'clip.mkv'))
     expect(source(a)).toMatchObject({ looking: true, preview: 'making' })
     for (const wrong of ['notes.txt', 'broken.mp4']) expect((await a.call('openDropped', clip(a.root, wrong))).ok).toBe(false)
@@ -168,7 +168,7 @@ describe('opening', () => {
   })
 
   it('belongs to the newest file, whatever the engine still answers', async () => {
-    const a = await startApp({ how: { slow: 80 } })
+    const a = await startApp({ how: { hold: true } })
     const first = a.call('openDropped', clip(a.root, 'one.mp4'))
     const second = a.call('openDropped', clip(a.root, 'two.mkv'))
     expect([await first, await second]).toEqual([{ ok: true, value: null }, { ok: true, value: null }])

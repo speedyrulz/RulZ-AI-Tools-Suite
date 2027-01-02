@@ -238,6 +238,22 @@ describe('focus after something closes or goes away', () => {
     await show(createElement(AdventureList, { returnTo: 'two' }))
     expect(focused()).toBe(box.all((n) => n.nodeName === 'BUTTON' && n.textContent.trim() === 'Open')[1])
   })
+
+  it('tells in the list of adventures that some could not be read, instead of that there are none', async () => {
+    const { useAdventure } = await import('../src/renderer/src/stores/adventure')
+    useAdventure.setState({ list: [], listLoaded: true, unread: 2, opening: false } as never)
+    const { AdventureList } = await load('components/adventure/AdventureList.tsx')
+    await show(createElement(AdventureList))
+    expect(box.textContent).toContain('2 adventures could not be read')
+    expect(box.textContent).not.toContain('No adventures yet')
+    useAdventure.setState({ unread: 0 } as never)
+  })
+
+  it('shows under a reply why the documents were not searched', async () => {
+    const { MessageItem } = await load('components/chat/MessageItem.tsx')
+    await show(createElement(MessageItem, { message: { id: 'm', role: 'assistant', content: 'Hello', ragNote: 'The document search failed.', createdAt: 1 }, isLast: true, streaming: false, promptProgress: null }))
+    expect(box.textContent).toContain('The document search failed.')
+  })
 })
 
 describe('typed text is not thrown away without a question', () => {
@@ -341,6 +357,9 @@ describe('names, words and sizes', () => {
   })
 
   it('shows the shortcut on the empty chat at full strength (S34)', async () => {
+    // With no model to load, the page offers to find one instead.
+    const { useModels } = await import('../src/renderer/src/stores/models')
+    useModels.setState({ models: [{ id: 'm' }] } as never)
     const { ChatView } = await load('components/chat/ChatView.tsx')
     await show(createElement(ChatView))
     const hint = box.all((n) => n.nodeName === 'SPAN' && n.textContent === '(Ctrl+L)')[0]

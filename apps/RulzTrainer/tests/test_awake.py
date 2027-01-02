@@ -124,6 +124,9 @@ class Fleet:
         self.running, self.active, self.waiting, self.going = [], [], [], []
         self.paused = False
 
+    def check_state(self):
+        pass
+
     def read(self):
         return {"queue": {"paused": self.paused, "active": self.active, "waiting": self.waiting}}
 

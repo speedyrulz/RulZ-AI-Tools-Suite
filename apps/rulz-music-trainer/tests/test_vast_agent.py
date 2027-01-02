@@ -958,6 +958,7 @@ def test_start_race_writes_the_entry_first_makes_the_names_and_records_the_runne
         text = (install / "output" / name / "config.yaml").read_text(encoding="utf-8")
         assert f"name: {name}" in text and f"lr: {lr}" in text
     assert wait_for(lambda: (snapshot_race() or {}).get("current") == RUNS[0])
+    assert wait_for((install / "output" / RUNS[0] / "status.json").is_file)  # (its trainer is up: now it is a job)
     row = snapshot_race()
     assert row["state"] == "running" and row["entry"] == "e1" and [r["name"] for r in row["runs"]] == RUNS
     assert {r["name"]: r["state"] for r in row["runs"]} == {RUNS[0]: "running", RUNS[1]: "pending"}

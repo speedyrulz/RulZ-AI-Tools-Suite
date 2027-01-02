@@ -2,8 +2,10 @@
 // (docs/vast-design.md, sections 2 and 5). Only rent, start, stop and destroy (and the app's own auto-stop and the quit
 // dialog, which both end in a stop) ever call a billing API. Everything else reads.
 import { randomBytes } from 'node:crypto'
+import { promises as fs } from 'node:fs'
 import {
   ATTACHED_AUTO_STOP,
+  DEFAULT_AUTO_STOP,
   DEFAULT_ENGINE_TAG,
   DEFAULT_REMOTE_SETTINGS,
   NINFER_TAG,
@@ -24,7 +26,7 @@ import {
   type RentRequest,
   type VastInstance
 } from '@shared/remote'
-import { readJson, writeJsonAtomic } from '../util/jsonFile'
+import { corruptName, readJson, writeJsonAtomic } from '../util/jsonFile'
 import type { ProbeResult, RentalDirectory, RentalInfo, RentalOps, Secrets, SshRoute, TransferProgress } from './contract'
 import type { QuitSummary } from './quitQuestion'
 import { SshError } from './ssh'
@@ -46,7 +48,12 @@ const FLAP_MS = 10 * MINUTE
 const BOOT_SLACK_MS = 10_000
 /** How long a limit that is due waits for the first look at a rental that runs (again): it may have been restarted. */
 const FIRST_LOOK_MS = 5 * MINUTE
+/** The same for one that is coming up (again): its start took the place of the limits, and booting can take long. */
+const LOADING_LOOK_MS = 20 * MINUTE
+/** One that comes up for this long is said on its card: it may cost money without ever being usable. */
+const SLOW_START_MS = 30 * MINUTE
 const BUSY_PERCENT = 10
+const MAX_REMOVED = 50
 const KEPT = 'it is to keep running.'
 const PROGRESS_EVERY_MS = 250
 const MAX_LOG_LINES = 500
@@ -163,6 +170,10 @@ interface Rec {
   boot: { id: string; at: number } | null
   /** Since when it runs without having been reached; null once a probe answered. */
   unseenSince: number | null
+  /** It was seen coming up since then, so the wait is the longer one. */
+  unseenBoot: boolean
+  /** When it began to come up; null = it does not. */
+  comingUpSince: number | null
   /** Loaded from disk: when the app last saw it running. A container that started later was restarted. */
   lastSeenRunning: number | null
   /** A restart was taken on the instance's word alone; the next needs vast.ai to have shown it stop and run. */
@@ -208,6 +219,8 @@ interface DiskRental {
   models: RentalModel[]
   agreedPrice: number | null
   destroySent: boolean
+  /** A stop that was not seen to work yet, so one that vast.ai ignored is still told after a restart. */
+  stopRequestedAt: number | null
   boot: Rec['boot']
 }
 
@@ -216,8 +229,24 @@ interface DiskState {
   rentals: DiskRental[]
   intents: IntentRec[]
   settings: RemoteSettings
+  /** What is missing from the list since the file was damaged; kept until the account was looked through. */
+  lost?: string
+  /** Labels of the app's own rentals that were not listed and were removed here: attached again, they are the app's own. */
+  removed?: string[]
 }
 
+/** What vast.ai reports while an instance comes up. */
+const COMING_UP = ['loading', 'created', 'creating', 'starting', 'scheduling', 'pending', 'connecting', 'rebooting']
+const STOP_IGNORED_RUNNING = 'It is still running although a stop was sent, so it still costs money. Stop it again, or stop it on vast.ai.'
+const STOP_IGNORED_STARTING = 'It is still starting although a stop was sent, so it may still cost money. Stop it again, or stop it on vast.ai.'
+const STOP_IGNORED_UNKNOWN = 'vast.ai does not say whether it stopped, although a stop was sent. It may still cost money. Stop it again, or stop it on vast.ai.'
+const isStopIgnored = (error: string): boolean => error === STOP_IGNORED_RUNNING || error === STOP_IGNORED_STARTING || error === STOP_IGNORED_UNKNOWN
+const SLOW_START = 'It has been starting for 30 minutes and may cost money already. Stop or destroy it if it does not come up.'
+/** One of the app's own that is not running and may be billed all the same: it comes up, or vast.ai does not say. */
+const mayBillUnseen = (r: Rec): boolean => r.origin === 'app' && (r.rentalStatus === 'starting' || (r.rentalStatus === 'unknown' && r.inst.status !== 'offline'))
+const GONE = 'vast.ai does not list this instance on the account of the key in use. It was probably destroyed. If it belongs to another account, it may still run and cost money. Remove it from the list once you are sure.'
+/** The labels the app gives the instances it rents. */
+const APP_LABEL = /^rulz-llm-[0-9a-f]{8}$/
 const isBilling = (s: RentalStatus): boolean => s === 'running' || s === 'starting' || s === 'stopping'
 const asNum = (v: unknown, d = 0): number => num(v) ?? d
 const strOf = (v: unknown, max: number): string => (typeof v === 'string' ? v.slice(0, max) : '')
@@ -291,6 +320,7 @@ function cleanDiskRental(raw: unknown): DiskRental | null {
     spentAt: time(r.spentAt),
     agreedPrice: time(r.agreedPrice),
     destroySent: r.destroySent === true,
+    stopRequestedAt: time(r.stopRequestedAt),
     pendingModelId: pending,
     models,
     boot: bootId && bootAt !== null ? { id: bootId, at: bootAt } : null
@@ -302,7 +332,7 @@ function cleanIntent(raw: unknown): IntentRec | null {
   const r = raw as Record<string, unknown>
   const offerId = num(r.offerId)
   const dph = num(r.dollarsPerHour)
-  if (typeof r.label !== 'string' || !/^rulz-llm-[0-9a-f]{8}$/.test(r.label) || offerId === null || !Number.isSafeInteger(offerId) || dph === null || dph < 0) return null
+  if (typeof r.label !== 'string' || !APP_LABEL.test(r.label) || offerId === null || !Number.isSafeInteger(offerId) || dph === null || dph < 0) return null
   let autoStop: AutoStop
   try {
     autoStop = cleanAutoStop(r.autoStop, { enabled: true, idleMinutes: 30, capHours: 12, apiCountsAsUse: false })
@@ -359,6 +389,18 @@ export class RentalManager implements RentalDirectory {
   /** Set while remote.json is being read and after that failed: nothing is written then, or the list on disk would be lost. */
   private unread: string | null = null
   private readFailed = false
+  /** Rentals the damaged file may have held; `found` = app labels seen on the account that are not in the list, null = not looked yet. */
+  private lost: { what: string; found: string[] | null; elsewhere?: string[] } | null = null
+  /** Raised with every other key: a list that was asked for with the old one is not used. */
+  private keyRound = 0
+  /** Said for the rest of this run once the account was looked through. */
+  private lostNote = ''
+  /** What was damaged, once the account was looked through: another key may show another account. */
+  private lostBefore = ''
+  private lastTickAt = 0
+  private removed: string[] = []
+  /** Why the saved vast.ai key cannot be used; '' = it can, or there is none. */
+  private keyError = ''
 
   constructor(private readonly deps: RentalManagerDeps) {}
 
@@ -375,8 +417,11 @@ export class RentalManager implements RentalDirectory {
   async load(): Promise<void> {
     this.unread ??= 'The list of rentals is still being read. Try again in a moment.'
     let raw: unknown
+    let damaged = ''
     try {
-      raw = await readJson<unknown>(this.deps.statePath, null)
+      raw = await readJson<unknown>(this.deps.statePath, null, (f) => {
+        damaged = `The list of rentals was damaged and could not be used${f.keptAs ? ` (kept as ${f.keptAs})` : ''}.`
+      })
     } catch (e) {
       console.error('Could not read remote.json:', this.msg(e))
       this.readFailed = true
@@ -394,8 +439,10 @@ export class RentalManager implements RentalDirectory {
       this.settings = { ...DEFAULT_REMOTE_SETTINGS }
     }
     this.recs.clear()
+    let dropped = (raw !== null && raw !== d) || Array.isArray(raw) || [d.rentals, d.intents].some((v) => v !== undefined && !Array.isArray(v)) ? 1 : 0
     for (const x of Array.isArray(d.rentals) ? d.rentals : []) {
       const r = cleanDiskRental(x)
+      if (!r) dropped++
       if (r && !this.recs.has(r.inst.id)) this.recs.set(r.inst.id, this.fromDisk(r))
     }
     this.intents = []
@@ -403,6 +450,7 @@ export class RentalManager implements RentalDirectory {
     const now = this.now()
     for (const x of Array.isArray(d.intents) ? d.intents : []) {
       const i = cleanIntent(x)
+      if (!i) dropped++
       if (!i || this.intents.some((y) => y.label === i.label)) continue
       if (i.state !== 'unresolved') {
         i.state = 'checking'
@@ -411,8 +459,21 @@ export class RentalManager implements RentalDirectory {
       }
       this.intents.push(i)
     }
+    if (dropped && !damaged) {
+      // The next save leaves the entries out, so the file is kept as it was.
+      const copy = corruptName(this.deps.statePath)
+      const kept = await fs.copyFile(this.deps.statePath, copy).then(
+        () => true,
+        () => false
+      )
+      damaged = `Part of the list of rentals was damaged and left out${kept ? ` (the file was kept as ${copy})` : ''}.`
+    }
+    const before = strOf(d.lost, 1000)
+    this.lost = damaged || before ? { what: damaged || before, found: null } : null
+    this.removed = (Array.isArray(d.removed) ? d.removed : []).filter((x): x is string => typeof x === 'string' && APP_LABEL.test(x)).slice(-MAX_REMOVED)
+    // At once: the damaged file was moved away, and an app that ends before this would find no list and say nothing.
+    if (this.intents.length || damaged) await this.saveNow().catch((e) => console.error('Could not save remote.json:', this.msg(e)))
     await this.refreshLocalFacts()
-    if (this.intents.length) await this.saveNow().catch(() => undefined)
   }
 
   private fromDisk(r: DiskRental): Rec {
@@ -426,10 +487,13 @@ export class RentalManager implements RentalDirectory {
     rec.gap = isBilling(r.rentalStatus) && r.spentAt !== null ? Math.max(0, this.now() - r.spentAt) : 0
     rec.agreedPrice = r.agreedPrice
     rec.destroySent = r.destroySent
+    rec.stopRequestedAt = r.stopRequestedAt
     rec.pendingModelId = r.pendingModelId
     rec.models = r.models
     rec.boot = r.boot
     rec.unseenSince = isBilling(r.rentalStatus) ? this.now() : null
+    // It may have been started again while the app was closed.
+    rec.unseenBoot = rec.unseenSince !== null && r.rentalStatus !== 'running'
     rec.lastSeenRunning = r.rentalStatus === 'running' ? r.spentAt : null
     return rec
   }
@@ -465,6 +529,8 @@ export class RentalManager implements RentalDirectory {
       leftBillingAt: null,
       boot: null,
       unseenSince: null,
+      unseenBoot: false,
+      comingUpSince: null,
       lastSeenRunning: null,
       restartTaken: false,
       agreedPrice: null,
@@ -488,6 +554,8 @@ export class RentalManager implements RentalDirectory {
     return {
       version: 1,
       settings: this.settings,
+      ...(this.lost ? { lost: this.lost.what } : {}),
+      ...(this.removed.length ? { removed: this.removed } : {}),
       intents: this.intents.map((i) => ({ ...i })),
       rentals: [...this.recs.values()].map((r) => ({
         inst: r.inst,
@@ -503,6 +571,7 @@ export class RentalManager implements RentalDirectory {
         models: r.models.filter((m) => m.state !== 'none'),
         agreedPrice: r.agreedPrice,
         destroySent: r.destroySent,
+        stopRequestedAt: r.stopRequestedAt,
         boot: r.boot
       }))
     }
@@ -574,6 +643,7 @@ export class RentalManager implements RentalDirectory {
 
   state(): RemoteState {
     const errs = [...this.recs.values()].filter((r) => r.error).map((r) => `${r.inst.label || `Instance ${r.inst.id}`}: ${r.error}`)
+    const other = this.listError ?? (this.keyError || (errs.length ? this.scrub(errs.join(' ')) : this.deps.models.error?.()))
     return {
       rev: ++this.rev,
       rentals: [...this.recs.entries()].map(([id, r]) => this.buildRental(id, r)),
@@ -585,8 +655,31 @@ export class RentalManager implements RentalDirectory {
       credit: this.credit,
       ssh: { ...this.sshInfo },
       resolvedEngineTag: this.tag(),
-      error: (this.readFailed ? this.unread : null) ?? this.listError ?? (errs.length ? this.scrub(errs.join(' ')) : (this.deps.models.error?.() ?? null))
+      error: (this.readFailed ? this.unread : null) ?? ([this.lostText() || this.lostNote, other].filter(Boolean).join(' ') || null)
     }
+  }
+
+  private lostText(): string {
+    if (!this.lost) return ''
+    const { what, found } = this.lost
+    if (!found) return `${what} Rentals made by the app may still run and cost money: check your instances on vast.ai, and attach them here.`
+    return `${what} These instances on your account look like rentals of the app and are not in the list, so they may cost money: ${found.join(', ')}. Attach them here, which sets the usual limits on them (${DEFAULT_AUTO_STOP.capHours} hours, ${DEFAULT_AUTO_STOP.idleMinutes} minutes idle), or destroy them on vast.ai. Leave one alone that another PC with this app uses.`
+  }
+
+  /** After a damaged list: the app's own rentals are known by their label, so the account tells which are missing. */
+  private lookForLost(list: VastInstanceDetail[]): void {
+    if (!this.lost) return
+    const found = list.filter((i) => APP_LABEL.test(i.label) && !this.recs.has(i.id) && !this.intents.some((x) => x.label === i.label)).map((i) => i.label)
+    // Seen on the account of an earlier key: this one cannot tell that they are gone.
+    const have = new Set([...this.recs.values()].map((r) => r.inst.label))
+    for (const l of this.lost.elsewhere ?? []) if (!found.includes(l) && !have.has(l)) found.push(l)
+    if (found.length) {
+      this.lost.found = found
+      return
+    }
+    this.lostNote = `${this.lost.what} No rental made by the app is missing from it now on the account of the key in use. Attach other instances again if you used any here.`
+    this.lostBefore = this.lost.what
+    this.lost = null
   }
 
   private emit(): void {
@@ -605,13 +698,23 @@ export class RentalManager implements RentalDirectory {
     return this.scrub(sentence(e))
   }
 
+  private async readKeySource(): Promise<void> {
+    try {
+      this.vastSource = (await this.deps.secrets.vastKey())?.source ?? ''
+      this.keyError = ''
+    } catch (e) {
+      this.vastSource = ''
+      this.keyError = this.msg(e)
+    }
+  }
+
   private async refreshLocalFacts(): Promise<void> {
     try {
       this.localBuild = await this.deps.localEngineBuild()
     } catch {
       this.localBuild = null
     }
-    this.vastSource = (await this.deps.secrets.vastKey().catch(() => null))?.source ?? ''
+    await this.readKeySource()
     this.hfSource = (await this.deps.secrets.hfToken().catch(() => null))?.source ?? ''
     try {
       const k = await this.deps.sshKey()
@@ -708,8 +811,9 @@ export class RentalManager implements RentalDirectory {
     if (s === 'running') return stopping ? 'stopping' : 'running'
     if (s === 'stopping') return 'stopping'
     if (s === 'exited' || s === 'stopped') return r.awaitingSince !== null ? 'starting' : 'stopped'
-    if (['loading', 'created', 'creating', 'starting', 'scheduling', 'pending', 'connecting', 'rebooting'].includes(s)) return stopping ? 'stopping' : 'starting'
-    return r.awaitingSince !== null ? 'starting' : 'unknown'
+    if (COMING_UP.includes(s)) return stopping ? 'stopping' : 'starting'
+    if (r.awaitingSince !== null) return 'starting'
+    return s === 'unknown' && stopping ? 'stopping' : 'unknown'
   }
 
   private accrue(r: Rec): void {
@@ -749,6 +853,8 @@ export class RentalManager implements RentalDirectory {
       // Hours added with Extend still count.
       if (r.capAt !== null && old !== null) r.capAt = Math.max(r.capAt, old)
       r.countdown = null
+      // The stop did work, before that start.
+      if (isStopIgnored(r.error)) r.error = ''
       this.note(r.inst.id, 'It was restarted: the time limit and the cost count from that start.')
     }
     if (restarted || !r.boot) {
@@ -770,15 +876,13 @@ export class RentalManager implements RentalDirectory {
     if ('routes' in d) rec.routes = d.routes
     const now = this.now()
     let stopDone = false
-    let stopIgnored = false
     if (rec.stopRequestedAt !== null) {
       if (status === 'exited' || status === 'stopped') {
         rec.stopRequestedAt = null
         stopDone = true
-      } else if (status === 'running' && now - rec.stopRequestedAt > STOP_IGNORED_MS) {
+      } else if ((status === 'running' || status === 'unknown' || COMING_UP.includes(status)) && now - rec.stopRequestedAt > STOP_IGNORED_MS) {
         rec.stopRequestedAt = null
-        stopIgnored = true
-        rec.error = 'It is still running although a stop was sent, so it still costs money. Stop it again, or stop it on vast.ai.'
+        rec.error = status === 'running' ? STOP_IGNORED_RUNNING : status === 'unknown' ? STOP_IGNORED_UNKNOWN : STOP_IGNORED_STARTING
         this.note(id, rec.error)
       }
     }
@@ -800,10 +904,14 @@ export class RentalManager implements RentalDirectory {
       rec.unseenSince ??= now
       rec.restartTaken = false
       rec.watchdog = { state: 'unknown' }
-      if (rec.error.startsWith('vast.ai reports') || (rec.error.startsWith('It is still running') && !stopIgnored)) rec.error = ''
+      // The stop that was ignored while it started is still owed.
+      if (isStopIgnored(rec.error)) rec.error = STOP_IGNORED_RUNNING
+      else if (rec.error.startsWith('vast.ai reports') || rec.error === SLOW_START) rec.error = ''
     }
     // It stopped after all.
-    if (!isBilling(next) && next !== 'unknown' && rec.error.startsWith('It is still running')) rec.error = ''
+    if (!isBilling(next) && next !== 'unknown' && isStopIgnored(rec.error)) rec.error = ''
+    // Listed again, for example with the right key.
+    if (rec.error === GONE) rec.error = ''
     if (next !== 'running' && prev === 'running') this.leftRunning(rec)
     // The keepalive was dropped when it left running (or a stop was sent); uses that go on need it again.
     if (next === 'running' && prev !== 'running') {
@@ -812,14 +920,27 @@ export class RentalManager implements RentalDirectory {
     }
     // A stop the app sent is a real one: running again after it is never a status that flapped.
     if (isBilling(prev) && !isBilling(next)) rec.leftBillingAt = stopDone ? null : now
-    if (isBilling(next) && !isBilling(prev) && rec.periodStart !== null && prev !== 'unknown') {
+    if (isBilling(next) && !isBilling(prev) && rec.periodStart !== null && prev !== 'unknown' && prev !== 'gone') {
       // Started again elsewhere: a new period from now (vast's start_date is the contract's). A short gap is a status
       // that flapped: the limits go on as they were, so it neither gets a fresh cap nor loses hours that were added.
       const flap = rec.leftBillingAt !== null && now - rec.leftBillingAt < FLAP_MS
       if (!flap) {
         this.beginPeriod(rec, now)
         rec.unseenSince = now
-      }
+      } else rec.unseenSince ??= now
+    }
+    // It may have been restarted meanwhile. Its old limits wait for the first look at it, which tells.
+    if (isBilling(next) && prev === 'gone') rec.unseenSince ??= now
+    if (mayBillUnseen(rec) && prev !== 'starting' && prev !== 'stopping') {
+      rec.unseenSince ??= now
+      rec.unseenBoot = true
+    }
+    if (next !== 'starting') {
+      rec.comingUpSince = null
+      if (rec.error === SLOW_START) rec.error = ''
+    } else if (now - (rec.comingUpSince ??= now) >= SLOW_START_MS && !rec.error) {
+      rec.error = SLOW_START
+      this.note(id, SLOW_START)
     }
     if (rec.gap > 0 && next !== 'unknown') {
       // It can only have cost money all along if it is still the same running period.
@@ -835,7 +956,7 @@ export class RentalManager implements RentalDirectory {
     }
     if (!isBilling(next)) {
       rec.spentAt = null
-      rec.countdown = null
+      if (!mayBillUnseen(rec)) rec.countdown = null
     } else if (rec.spentAt === null) rec.spentAt = now
     if (rec.periodStart === null && isBilling(next)) this.beginPeriod(rec, startedAt ?? now)
   }
@@ -855,10 +976,12 @@ export class RentalManager implements RentalDirectory {
     rec.rentalStatus = 'gone'
     rec.spentAt = null
     rec.countdown = null
-    rec.error = 'vast.ai no longer lists this instance. It was probably destroyed. Remove it from the list.'
+    rec.unseenSince = null
+    rec.unseenBoot = false
+    rec.error = GONE
     rec.setup?.abort.abort()
     this.deps.ops.disconnect(rec.inst.id)
-    this.note(rec.inst.id, 'The instance is not on the account any more.')
+    this.note(rec.inst.id, 'The instance is not on the account of the key in use.')
   }
 
   private applyProbe(rec: Rec, p: ProbeResult): void {
@@ -869,6 +992,7 @@ export class RentalManager implements RentalDirectory {
     rec.ssh = { state: 'ok' }
     rec.lastProbeAt = this.now()
     rec.unseenSince = null
+    rec.unseenBoot = false
     // A bring-up arms by itself right after this.
     if (this.noteBoot(rec, p.boot) && !rec.bringingUp) this.rearm(rec)
     if (!rec.setup) {
@@ -900,6 +1024,7 @@ export class RentalManager implements RentalDirectory {
 
   private async doList(): Promise<void> {
     let list: VastInstanceDetail[]
+    const round = this.keyRound
     try {
       list = await this.deps.api.listInstances()
     } catch (e) {
@@ -907,6 +1032,7 @@ export class RentalManager implements RentalDirectory {
       this.listError = this.msg(e)
       return
     }
+    if (round !== this.keyRound) return
     this.listError = null
     this.lastListAt = this.now()
     const by = new Map(list.map((i) => [i.id, i]))
@@ -924,6 +1050,7 @@ export class RentalManager implements RentalDirectory {
       } catch {
         continue
       }
+      if (round !== this.keyRound) return
       if (seen) {
         rec.missCount = 0
         this.applyInstance(rec, seen)
@@ -931,6 +1058,7 @@ export class RentalManager implements RentalDirectory {
         this.recs.delete(rec.inst.id)
       } else if (++rec.missCount >= MISSES_FOR_GONE && rec.rentalStatus !== 'gone') this.markGone(rec)
     }
+    this.lookForLost(list)
     if (this.now() - this.creditAt >= CREDIT_EVERY_MS) await this.readCredit()
     this.emit()
     this.save()
@@ -946,7 +1074,7 @@ export class RentalManager implements RentalDirectory {
   }
 
   private listDue(): boolean {
-    if (!this.recs.size) return false
+    if (!this.recs.size && !this.lost) return false
     const busy = [...this.recs.values()].some((r) => r.rentalStatus === 'starting' || r.rentalStatus === 'stopping')
     return this.now() - this.lastListAt >= (busy ? LIST_BUSY_MS : LIST_IDLE_MS)
   }
@@ -977,8 +1105,18 @@ export class RentalManager implements RentalDirectory {
   // ---------- keys and settings ----------
 
   async setVastKey(key: string): Promise<RemoteState> {
+    // It may be the key of another account: that one is looked through too, and a rental it does not show was not destroyed by that.
+    this.keyRound++
+    for (const rec of this.recs.values()) rec.destroySent = false
+    if (this.lost) this.lost.elsewhere = this.lost.found ?? this.lost.elsewhere
+    else if (this.lostBefore) {
+      this.lost = { what: this.lostBefore, found: null }
+      this.lostNote = ''
+    }
     await this.deps.secrets.setVastKey(key)
+    this.keyRound++
     await this.refreshLocalFacts()
+    this.save()
     this.listError = null
     this.emit()
     return this.state()
@@ -1108,6 +1246,10 @@ export class RentalManager implements RentalDirectory {
   private async adoptContract(intent: IntentRec, id: number, found: VastInstanceDetail | null): Promise<void> {
     let inst: VastInstanceDetail | null = found
     if (!inst) inst = await this.deps.api.showInstance(id).catch(() => null)
+    const had = this.recs.get(id)
+    // Found another way meanwhile (attached by hand, or by a search): it may be in use already and must not be replaced.
+    if (had && !this.intents.includes(intent)) return
+    if (had) return this.takeOver(had, intent)
     const base: VastInstance = inst ?? {
       id,
       label: intent.label,
@@ -1134,6 +1276,30 @@ export class RentalManager implements RentalDirectory {
       rec.routes = inst.routes
       this.applyInstance(rec, { ...inst, label: intent.label })
     }
+    this.intents = this.intents.filter((i) => i !== intent)
+    this.intentRt.delete(intent.label)
+    await this.saveNow().catch((e) => console.error('Could not save remote.json:', e))
+    this.emit()
+  }
+
+  /** A lost rent that is in the list as attached: it becomes the app's own, and what uses it now goes on. */
+  private async takeOver(rec: Rec, intent: IntentRec): Promise<void> {
+    rec.origin = 'app'
+    rec.inst = { ...rec.inst, label: intent.label }
+    rec.agreedPrice = intent.dollarsPerHour
+    const a = rec.autoStop
+    // Limits the user has set on it since stay.
+    if (!a.enabled && a.capHours === null) {
+      rec.autoStop = { ...intent.autoStop }
+      rec.lastUsedAt = this.now()
+      const cap = intent.autoStop.capHours === null ? null : intent.autoStop.capHours * HOUR
+      const due = cap === null ? null : (rec.periodStart ?? this.now()) + cap
+      // One that ran without limits for longer than that gets them from now, as when they are set by hand.
+      rec.capAt = cap !== null && due !== null && due <= this.now() ? this.now() + cap : due
+      this.syncInUse(rec.inst.id, rec)
+      this.rearm(rec)
+    }
+    this.note(rec.inst.id, `This is the rent request ${intent.label} that got no clear answer, so the app treats it as its own rental.`)
     this.intents = this.intents.filter((i) => i !== intent)
     this.intentRt.delete(intent.label)
     await this.saveNow().catch((e) => console.error('Could not save remote.json:', e))
@@ -1171,8 +1337,6 @@ export class RentalManager implements RentalDirectory {
     }
     const hit = list.find((i) => i.label === intent.label)
     if (!hit) return false
-    // Another search found it while this one waited: it is in use already and must not be replaced.
-    if (!this.intents.includes(intent) && this.recs.has(hit.id)) return true
     await this.adoptContract(intent, hit.id, hit)
     return true
   }
@@ -1216,10 +1380,34 @@ export class RentalManager implements RentalDirectory {
     if (!inst) throw new Error('That instance is not on your vast.ai account.')
     // Taken into the list while this waited (a second click, or a lost rent that was found): keep that one.
     if (this.recs.has(instanceId)) throw new Error('That instance is already in the list.')
-    const rec = this.blankRec({ ...inst }, 'attached', { ...ATTACHED_AUTO_STOP })
+    // It is a rent whose answer was lost: taken over as that one, with the limits chosen for it.
+    const intent = this.intents.find((i) => i.label === inst.label)
+    if (intent) {
+      await this.adoptContract(intent, instanceId, inst)
+      this.lookForLost(list)
+      this.emit()
+      return this.state()
+    }
+    // One the damaged list lost is the app's own. As an attached one it would lose the limits it still has on the instance.
+    const own = APP_LABEL.test(inst.label) && (this.lost !== null || this.removed.includes(inst.label))
+    const rec = this.blankRec({ ...inst }, own ? 'app' : 'attached', { ...(own ? DEFAULT_AUTO_STOP : ATTACHED_AUTO_STOP) })
     this.recs.set(instanceId, rec)
     this.applyInstance(rec, inst)
-    this.note(instanceId, 'Attached. The app changes nothing on it except its own folder and, when auto-stop is switched on, the watchdog.')
+    if (own) {
+      // When it was started is no guide to the limits it had, so these count from now.
+      const now = this.now()
+      rec.periodStart ??= now
+      rec.lastUsedAt = now
+      if (rec.autoStop.capHours !== null) rec.capAt = now + rec.autoStop.capHours * HOUR
+    }
+    this.removed = this.removed.filter((l) => l !== inst.label)
+    this.lookForLost(list)
+    this.note(
+      instanceId,
+      own
+        ? `Taken back into the list as the app's own rental, with the usual limits from now: ${rec.autoStop.capHours} hours, and ${rec.autoStop.idleMinutes} minutes idle.`
+        : 'Attached. The app changes nothing on it except its own folder and, when auto-stop is switched on, the watchdog.'
+    )
     await this.saveNow()
     this.emit()
     return this.state()
@@ -1255,6 +1443,7 @@ export class RentalManager implements RentalDirectory {
     }
     this.deps.ops.disconnect(rentalId)
     this.recs.delete(rentalId)
+    if (rec.origin === 'app' && APP_LABEL.test(rec.inst.label)) this.removed = [...this.removed, rec.inst.label].slice(-MAX_REMOVED)
     await this.saveNow()
     this.emit()
     if (limitsLeft) {
@@ -1719,8 +1908,22 @@ export class RentalManager implements RentalDirectory {
 
   private async tickBody(): Promise<void> {
     if (this.disposed) return
+    // The PC slept: what was being waited for had no chance to come meanwhile, so the wait begins again.
+    const began = this.now()
+    if (this.lastTickAt && began - this.lastTickAt > FIRST_LOOK_MS) {
+      for (const rec of this.recs.values()) {
+        if (rec.rentalStatus === 'stopping') rec.unseenBoot = true
+        if (rec.unseenSince !== null || rec.rentalStatus === 'stopping') rec.unseenSince = began
+      }
+    }
+    this.lastTickAt = began
     if (this.unread) await this.load()
     if (this.unread) return
+    // A key file that was locked is read again, so the page does not go on without a key.
+    if (this.keyError) {
+      await this.readKeySource()
+      if (!this.keyError) this.listError = null
+    }
     await this.settleIntents()
     if (this.listDue()) await this.refreshList()
     const now = this.now()
@@ -1750,6 +1953,9 @@ export class RentalManager implements RentalDirectory {
           this.spawn(() => this.armWatchdog(rec))
         }
         await this.checkLimits(rec)
+      } else if (mayBillUnseen(rec)) {
+        // One that never comes up costs money too, and has no watchdog of its own yet.
+        await this.checkLimits(rec)
       }
     }
     this.emit()
@@ -1767,9 +1973,9 @@ export class RentalManager implements RentalDirectory {
     }
     if (now < rec.suppressUntil) return
     // Not reached yet: the limits may be those of a start before this one. Bounded, so one that stays unreachable stops too.
-    if (rec.unseenSince !== null && now - rec.unseenSince < FIRST_LOOK_MS) return
+    if (rec.unseenSince !== null && now - rec.unseenSince < (rec.unseenBoot ? LOADING_LOOK_MS : FIRST_LOOK_MS)) return
     const capDue = a.capHours !== null && rec.capAt !== null && now >= rec.capAt
-    const idleDue = a.enabled && counted === 0 && now >= (rec.lastUsedAt ?? rec.periodStart ?? now) + a.idleMinutes * MINUTE
+    const idleDue = rec.rentalStatus === 'running' && a.enabled && counted === 0 && now >= (rec.lastUsedAt ?? rec.periodStart ?? now) + a.idleMinutes * MINUTE
     const at = now + STOP_COUNTDOWN_SECONDS * 1000
     if (capDue) rec.countdown = { at, kind: 'cap', reason: `The time limit of ${a.capHours} hours is reached.` }
     else if (idleDue) rec.countdown = { at, kind: 'idle', reason: `It has been idle for ${a.idleMinutes} minutes.` }
@@ -1792,9 +1998,9 @@ export class RentalManager implements RentalDirectory {
       }
       const first = this.notDue(rec, cd)
       if (first) return veto(first)
-      let probed = true
+      let probed = rec.rentalStatus === 'running'
       try {
-        this.applyProbe(rec, await this.deps.ops.probe(id))
+        if (probed) this.applyProbe(rec, await this.deps.ops.probe(id))
       } catch {
         probed = false
       }
@@ -1833,7 +2039,9 @@ export class RentalManager implements RentalDirectory {
     const id = rec.inst.id
     try {
       const inst = await this.reread(rec)
-      if (inst.status !== 'running') {
+      // The time limit also holds for one of the app's own that never got past starting.
+      const stuck = cd.kind === 'cap' && mayBillUnseen(rec) && rec.countdown === cd
+      if (inst.status !== 'running' && !stuck) {
         rec.countdown = null
         return
       }
@@ -1873,11 +2081,13 @@ export class RentalManager implements RentalDirectory {
       })
     const unsure: string[] = []
     if (this.readFailed) unsure.push('The list of rentals could not be read.')
+    if (this.lost) unsure.push(this.lostText())
     for (const i of this.intents) {
       if (i.state !== 'unresolved') unsure.push(`The rent request ${i.label} got no clear answer yet. It may have been rented at $${i.dollarsPerHour.toFixed(2)} per hour.`)
     }
     for (const r of this.recs.values()) {
       if (r.origin === 'app' && r.rentalStatus === 'unknown' && r.inst.status !== 'offline') unsure.push(`${r.inst.label || `Instance ${r.inst.id}`}: vast.ai does not say whether it is running.`)
+      if (r.origin === 'app' && r.rentalStatus === 'gone') unsure.push(`${r.inst.label || `Instance ${r.inst.id}`}: vast.ai does not list it on the account of the key in use. If it belongs to another account, it may still cost money. Remove it from the list once you are sure it is gone.`)
     }
     return { running, unsure }
   }
@@ -1886,11 +2096,11 @@ export class RentalManager implements RentalDirectory {
   async stopAllForQuit(): Promise<string[]> {
     const errors: string[] = []
     for (const [id, rec] of this.recs) {
-      if (rec.rentalStatus !== 'running' && rec.rentalStatus !== 'starting') continue
+      if (rec.rentalStatus !== 'running' && rec.rentalStatus !== 'starting' && !mayBillUnseen(rec)) continue
       const name = rec.inst.label || `Instance ${id}`
       try {
         const inst = await this.reread(rec)
-        if (inst.status !== 'running' && rec.rentalStatus !== 'starting') continue
+        if (inst.status !== 'running' && rec.rentalStatus !== 'starting' && !mayBillUnseen(rec)) continue
         if (rec.origin === 'attached') {
           // Rented elsewhere, maybe training: only a fresh look says what runs there now.
           const p = await this.deps.ops.probe(id).catch(() => null)

@@ -539,7 +539,8 @@ def cache_region_maps(items, cfg, analysis: dict[str, dict], person_mask_fn=None
 
     person_mask_fns: optional list of (fn, device), one per GPU, splitting the images across GPUs (each fn is
     only ever called from its own thread). parts_fn: the parser (PartsParser), giving a map its parts tensor; a
-    cached map without the parts this run wants is rebuilt."""
+    cached map without the parts this run wants is rebuilt. mask_failed is counted only when a person mask could not
+    be made."""
     from .dataset import UprightPictures
     from .multigpu import run_queue
 
@@ -561,14 +562,18 @@ def cache_region_maps(items, cfg, analysis: dict[str, dict], person_mask_fn=None
         if progress:
             progress(done_n[0], len(todo))
 
-    run_queue(workers, todo, lambda w, it: _region_map_for(it, cfg, analysis, w[0], parts_fn, wprint, pictures),
+    failed: list[str] = []
+    run_queue(workers, todo, lambda w, it: _region_map_for(it, cfg, analysis, w[0], parts_fn, wprint, pictures, failed),
               on_done=done)
+    if failed:
+        counts["mask_failed"] = len(failed)
     return counts
 
 
 def _region_map_for(it, cfg, analysis: dict[str, dict], person_mask_fn, parts_fn=None, wprint: str = "",
-                    pictures=None) -> str:
-    """Build and save one item's region map; returns its kind (face | person | none)."""
+                    pictures=None, failed: list | None = None) -> str:
+    """Build and save one item's region map; returns its kind (face | person | none). failed: takes the item's key when
+    its person mask could not be made."""
     from .dataset import load_image_fit
 
     rec = analysis.get(str(it.image.resolve()))
@@ -584,6 +589,8 @@ def _region_map_for(it, cfg, analysis: dict[str, dict], person_mask_fn, parts_fn
             mask = person_mask_fn(load_image_fit(it.image, it.width, it.height, it.src_box, pictures))
         except Exception as e:  # noqa: BLE001
             log.warning("person mask failed for %s: %s", it.key, e)
+            if failed is not None:
+                failed.append(it.key)
             masks = ""
             wprint = weights_print(cfg, False)  # built without a mask, and says so: the next run with masks rebuilds it
     rm = build_weight_map(it.width, it.height, bbox_px, mask, cfg.face_loss_weight, cfg.body_loss_weight,

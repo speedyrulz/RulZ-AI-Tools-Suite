@@ -262,11 +262,16 @@ class Scale:
         return "Scale: " + "; ".join(parts)
 
 
+def likeness_file(job_dir) -> Path:
+    """The likeness.jsonl of what was typed in as the trainer run: its job folder, or that file itself."""
+    p = Path(str(job_dir).strip().strip('"'))
+    return p if p.name == "likeness.jsonl" else p / "likeness.jsonl"
+
+
 def job_scale(job_dir) -> dict:
     """The scale a trainer run used ({"face": [floor, ceiling], "body": [...], "gold": [...] with the gold face,
     "curve": {...}}) from its likeness.jsonl, with "gold_select": whether its probes' gold face was in charge."""
-    p = Path(str(job_dir).strip().strip('"'))
-    p = p if p.name == "likeness.jsonl" else p / "likeness.jsonl"
+    p = likeness_file(job_dir)
     if not p.is_file():
         raise FileNotFoundError(f"No likeness.jsonl in {p.parent} (a RulZ AI Trainer run with likeness probes)")
     scale = None

@@ -18,7 +18,7 @@ if /i "%~1"=="dev" (
 )
 
 if /i "%~1"=="build" goto :build
-if not exist "out\main\index.js" goto :build
+if not exist "out\main\boot.js" goto :build
 goto :start
 
 :build

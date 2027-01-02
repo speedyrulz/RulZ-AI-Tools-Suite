@@ -128,9 +128,11 @@ It compares that with the VRAM currently free (from `nvidia-smi`) and shows one 
 - **Likely out of memory**
 - **VRAM unknown** — `nvidia-smi` isn't available
 
-**System RAM.** Since 0.95.2 the layers left on the CPU are checked against free system RAM too: if they would need more than about 80% of it, the verdict is **Likely out of memory**. The **Weights** tile shows how much stays in RAM. With [MoE expert offload](#moe-expert-offload) on, the experts kept in system RAM are left out of the GPU total and shown there too.
+**System RAM.** Since 0.95.2 the layers left on the CPU are checked against free system RAM too: if they would need more than about 80% of it, the verdict is **Likely out of memory**. The **Weights** tile shows how much stays in RAM. With [MoE expert offload](#moe-expert-offload) on, the experts kept in system RAM are left out of the GPU total and shown there too. A vision projector or draft model set to the CPU counts as RAM too (0.115.0).
 
 **Hybrid models.** In models such as Qwen4, Qwen3.5 and Qwen3-Next, only some layers (often one in four) keep a KV cache that grows with the context. Since 0.88.3 the estimate counts only those.
+
+**Sliding-window models.** In models such as Gemma 3, most layers keep only a window of the context, one for each parallel request. Since 0.115.0 the estimate counts one window per request; before, it counted one for all of them.
 
 **Several GPUs.** Under the totals, each GPU the model would use gets its own line: its share of the model, the VRAM it needs against the VRAM it has free, and a bar that turns red when that GPU would overflow. **Fits in VRAM** only appears when *every* GPU fits on its own, so a split that overloads a smaller card is flagged even if the cards have enough room in total.
 
@@ -175,7 +177,7 @@ The fits / partly on CPU / likely out of memory verdict follows the measured or 
 - A benchmark prompt is 512 to 8192 tokens. Some buffers, such as the Inkling prompt scratch buffer, can grow on longer prompts, so a measurement may be lower than the real peak in use. The note names the prompt length that was measured.
 - Benchmarks where llama.cpp itself chose how much to load are not used for corrections: GPU layers **auto** (unless the server log shows every layer on the GPU), or an empty context length.
 - An exact match on such settings, or on **Split across all GPUs** with two or more GPUs, counts only when every GPU has at least as much free memory as it had during the benchmark.
-- Older benchmarks are not used for corrections where the estimate of that time was too high: before 0.88.3 for hybrid models (such as Qwen4) and with **Tensor overrides** set, before 0.95.1 for models with a per-layer embedding table. A benchmark of exactly the same settings still is.
+- Older benchmarks are not used for corrections where the estimate of that time was wrong: before 0.88.3 for hybrid models (such as Qwen4) and with **Tensor overrides** set, before 0.95.1 for models with a per-layer embedding table, before 0.115.0 for sliding-window models (such as Gemma 3) loaded with more than one parallel request. A benchmark of exactly the same settings still is.
 - Measurements from another llama.cpp build are used only when none exist for the current one, and the note says "from an older llama.cpp build".
 - With **Fill GPU *n* first** or the **Automatic GPU cache** the estimate is never corrected: what goes where depends on the memory that is free when you load.
 - Removing a benchmark run removes its measurements. Only the newest 100 runs are kept.

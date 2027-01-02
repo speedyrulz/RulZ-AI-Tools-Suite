@@ -215,10 +215,11 @@ def test_a_failed_side_job_is_gone_before_the_memory_is_given_back(monkeypatch, 
         raise torch.OutOfMemoryError("no room")
 
     monkeypatch.setattr(T, "free_cuda", lambda: at_clean_up.append(held[0]() is not None))
-    tr = SimpleNamespace(status=SimpleNamespace(update=lambda **k: None))
+    tr = object.__new__(T.Trainer)
+    tr.status = SimpleNamespace(update=lambda **k: None)
     gc.disable()
     try:
-        assert T.Trainer._side_job(tr, "Sampling at step 4", job, "fallback") == "fallback"
+        assert tr._side_job("Sampling at step 4", job, "fallback") == "fallback"
     finally:
         gc.enable()
     assert at_clean_up == [False]

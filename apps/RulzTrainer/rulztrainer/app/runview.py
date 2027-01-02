@@ -788,12 +788,15 @@ def log_answer(run: Run, hooks: Hooks, lines: int = LOG_DEFAULT) -> dict:
 # ---------------------------------------------------------------- saved files
 
 
-def _saved_probe_scores(raw: dict | None) -> dict[int, float]:
+def _saved_probe_scores(raw: dict | None, probe_of) -> dict[tuple, float]:
+    """{(configuration, step): likeness}: a race probes each configuration at the same steps. probe_of:
+    subruns.owners; a record it gives to nobody is left out."""
     out = {}
     for rec in (raw or {}).get("probes") or []:
         v = rec.get("combined_ema", rec.get("combined"))
-        if isinstance(v, (int, float)) and not isinstance(v, bool) and rec.get("step") is not None:
-            out[int(rec["step"])] = _round(v)
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and rec.get("step") is not None \
+                and (owner := probe_of(rec)) is not None:
+            out[owner, int(rec["step"])] = _round(v)
     return out
 
 
@@ -836,6 +839,8 @@ def saved_answer(run: Run, hooks: Hooks) -> dict:
     """The Monitor's saved files: groups of LoRA files (an expert pair is one group), the training states, the ZIPs."""
     from rulztrainer import ckptnames
 
+    from .subruns import owners
+
     if run.kind == "fleet":
         from . import remoterun
 
@@ -852,7 +857,8 @@ def saved_answer(run: Run, hooks: Hooks) -> dict:
     sub = getattr(run, "subrun", False)
     if sub:  # a race configuration: only the files attributed to it (subruns.adapter_owner), no states, no ZIPs
         loras = [(p, s) for p, s in loras if run.own_file(Path(p).name)]
-    scores = _saved_probe_scores(raw)
+    probe_of, file_of = owners(raw, Path(folder).name)
+    scores = _saved_probe_scores(raw, probe_of)
     groups = []
     rows = hooks.group_job_loras(loras) if hooks.group_job_loras is not None else \
         [{"key": str(p), "label": p.name, "files": [p], "size": s} for p, s in loras]
@@ -870,7 +876,7 @@ def saved_answer(run: Run, hooks: Hooks) -> dict:
             kind = c.kind if c else "other"
             # (a switch file holds the weights after the pull: the probe of its step scored the ones before it)
             scored = c is not None and c.step is not None and kind != "switch"
-            step, likeness = (c.step if c else None), (scores.get(c.step) if scored else None)
+            step, likeness = (c.step if c else None), (scores.get((file_of(p.name), c.step)) if scored else None)
             if kind in BEST_SCORE:  # (no step in the name: the file's own header has it, and its score)
                 step, likeness = best_file_facts(p, kind, st)
             files.append({"name": p.name, "url": _file_url(run, p.name), "size": st.st_size, "modified": st.st_mtime,

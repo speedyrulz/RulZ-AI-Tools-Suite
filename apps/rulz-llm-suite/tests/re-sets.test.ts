@@ -260,7 +260,7 @@ describe('generating a set', () => {
 
   it('builds the generator command line', () => {
     const args = generatorArgs('r-1234', 'C:\\kit\\sets\\r-1234', { label: 'My "set"', perFamily: 3, families: ['keygen', 'hash_id'], seed: 5 })
-    expect(args).toEqual(['-u', '-m', 'kit.generate', '--out', 'C:\\kit\\sets\\r-1234', '--seed', '5', '--per-family', '3', '--families', 'keygen,hash_id', '--label', 'My "set"', '--id-prefix', 'r-1234'])
+    expect(args).toEqual(['-u', '-m', 'kit.generate', '--out', 'C:\\kit\\sets\\r-1234', '--seed', '5', '--per-family', '3', '--families', 'keygen,hash_id', '--label=My "set"', '--id-prefix', 'r-1234'])
     expect(args).not.toContain('-I')
   })
 
@@ -289,7 +289,7 @@ const fs = require('fs'), path = require('path')
 const a = process.argv.slice(2)
 const get = (k) => a[a.indexOf(k) + 1]
 if (a.includes('--list-families')) { console.log(JSON.stringify(['keygen', 'hash_id'])); process.exit(0) }
-const out = get('--out'), label = get('--label'), prefix = get('--id-prefix'), fams = get('--families').split(',')
+const out = get('--out'), label = a.find((x) => x.startsWith('--label=')).slice(8), prefix = get('--id-prefix'), fams = get('--families').split(',')
 fs.mkdirSync(path.join(out, 'bin'), { recursive: true })
 console.log('TOTAL ' + fams.length * Number(get('--per-family')))
 if (label === 'fail') { console.error('error: cl.exe not found'); process.exit(3) }

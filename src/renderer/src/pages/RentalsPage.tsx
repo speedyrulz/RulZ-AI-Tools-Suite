@@ -359,7 +359,7 @@ export function RentalsPage({ onBack, onOpenSettings }: { onBack: () => void; on
             }
           >
             <p className="font-medium text-text">{mode.kind === 'no-key' ? 'No vast.ai key is saved on this PC' : 'vast.ai did not accept the key'}</p>
-            <p className="mt-0.5">{state?.message ?? (mode.kind === 'no-key' ? 'Add one in Settings, Keys, to see your instances here.' : 'Check the key in Settings, Keys.')}</p>
+            <p className="mt-0.5">{mode.kind === 'no-key' ? 'Add one in Settings, Keys, to see your instances here.' : (state?.message ?? 'Check the key in Settings, Keys.')}</p>
           </Notice>
         )}
 

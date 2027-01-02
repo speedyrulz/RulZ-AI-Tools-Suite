@@ -30,9 +30,9 @@
   {
     "file": "rulzmusic/common/machine.py",
     "source": "apps/RulzTrainer/rulztrainer/machine.py",
-    "source_version": "5.7.0",
+    "source_version": "5.38.2",
     "status": "adapted",
-    "source_sha256": "59c1a8bacb6885c604c74ee9ca349caee907ad042830535ded11dc2763c7d296"
+    "source_sha256": "c0f489eefe66e3994958e85852d020f4943e569ac02c48706901c01b9e97a0a8"
   },
   {
     "file": "rulzmusic/common/lora.py",
@@ -81,7 +81,7 @@
     "source": "apps/RulzTrainer/rulztrainer/quant.py",
     "source_version": "5.39.0",
     "status": "adapted",
-    "source_sha256": "35d2edb42ff8183f936867fa75784ae1039e30fa49d11eac4867c2e9ca15f546"
+    "source_sha256": "51098d049b8326dba9c301804d2a369c1141842c8dfeb9e95fc4e2bb41014515"
   },
   {
     "file": "rulzmusic/common/finetune.py",

@@ -1463,6 +1463,7 @@ def _summary(rec: dict) -> dict:
 # the types the page's code expects of a status.json's keys; a key of another type from an instance is left out
 _STATUS_TYPES = {"samples": list, "saved": list, "states": list, "probes": list, "face_scores": list, "losses": list,
                  "grad_norms": list, "step_times": list, "race": dict, "peak_mem": dict, "stage": str, "error": str,
+                 "side_job_error": str, "training_notice": str,
                  "run_id": str, "step": (int, float), "total": (int, float), "done": bool, "clock": dict,
                  "clock_racers": dict, "clock_of": str, "lr_pools": dict, "requests": dict}
 _ITEM_TYPES = {"samples": str, "saved": str, "states": str, "probes": dict, "face_scores": dict}
@@ -1472,8 +1473,10 @@ _ITEM_TYPES = {"samples": str, "saved": str, "states": str, "probes": dict, "fac
 _STATUS_KEYS = frozenset((
     "stage", "stage_since", "stage_frac", "resolution", "res_stage", "res_stages", "step", "total", "loss",
     "avg_loss", "lr", "lr_pools", "lr_working", "braked_share", "eta", "elapsed", "error", "done", "resume_notice",
-    "likeness_notice", "merge_notice", "slowdown", "losses", "id_losses", "grad_norm", "grad_norms", "grad_clip", "step_times", "probes", "likeness", "race",
-    "race_step", "run_id", "samples", "saved", "states", "face_scores", "region_watch", "loss_watch",
+    "likeness_notice", "side_job_error", "training_notice",
+    "merge_notice", "slowdown", "losses", "id_losses", "grad_norm", "grad_norms", "grad_clip",
+    "step_times", "probes", "likeness", "race", "race_step", "run_id", "samples", "saved", "states",
+    "face_scores", "region_watch", "loss_watch",
     "near_duplicates", "second_gpu", "peak_mem", "peak_ram", "gpu_total_gb", "optimizer",
     "clock", "clock_racers", "clock_of",  # (the training time: the charts' Time axis)
     "requests"))  # (what Save now and Sample now find: livereq.py)
@@ -1707,16 +1710,20 @@ def saved_answer(run: Run) -> dict:
     # the files are on the instance, so their headers are not read: the likeness of a step comes from the run's probe
     # records, and the best file's step and score from the newest record (the trainer rewrites it at each new best)
     from .runview import _round, _saved_probe_scores
+    from .subruns import owners
 
     st = relay.cleaned(key, str(rec.get("job") or "")) or {}
-    scores = _saved_probe_scores(st)
-    probes = [p for p in st.get("probes") or [] if isinstance(p, dict)]
-    last = probes[-1] if probes else {}
+    probe_of, file_of = owners(st, str(rec.get("job") or ""))
+    scores = _saved_probe_scores(st, probe_of)
+    newest = {probe_of(p): p for p in st.get("probes") or [] if isinstance(p, dict)}  # (each configuration's last)
+    newest.pop(None, None)
     for f in loras:
         c = ckptnames.parse(f["rel"], job=str(rec.get("job") or "") or None)  # (a job named x_switch1_y)
         kind = c.kind if c else "other"
         step = c.step if c else None
-        likeness = scores.get(step) if step is not None and kind != "switch" else None
+        owner = file_of(f["rel"])
+        last = newest.get(owner, {})
+        likeness = scores.get((owner, step)) if step is not None and kind != "switch" else None
         if kind == "best" and isinstance(last.get("best_step"), int) and not isinstance(last.get("best_step"), bool):
             step, likeness = last["best_step"], _round(last.get("best"))
         out["groups"].append({"title": f["rel"], "files": [{

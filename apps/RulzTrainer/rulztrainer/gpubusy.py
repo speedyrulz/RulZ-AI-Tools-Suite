@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import math
 
-from rulztrainer import notify
+from rulztrainer import awake, notify
 
 DEFAULT_GB = 2.5  # above what a desktop with a browser holds, well below an idle ComfyUI with a model loaded
 MAX_GB = 64.0
@@ -33,8 +33,7 @@ def load(path) -> float:
 def save(path, value) -> float:
     """Save the threshold (the caller has checked valid()); what else is under "pc" and in the file stays. Raises
     OSError when the file cannot be written."""
-    old = notify.read_key(path, "pc")
-    notify.write_key(path, "pc", {**(old if isinstance(old, dict) else {}), KEY: float(value)})
+    awake.save_pc(path, {KEY: float(value)})
     return load(path)
 
 

@@ -1,8 +1,8 @@
 # RulZ Video Upscaler
 
 A Windows app that makes videos and pictures bigger and sharper on your own NVIDIA card. Open a clip, pick what to do,
-press Start, then compare before and after. Nothing is uploaded: the work is done on your PC. Part of the RulZ AI Tools
-family.
+press Start, then compare before and after. Your videos, pictures and photos are never uploaded: the work is done on your PC. If you
+like, say in plain words what you want, and a [helper](#the-helper-say-it-in-words) sets it up. Part of the RulZ AI Tools family.
 
 **What to expect:** it was tested with real renders, mostly on one clip and one card, an RTX 4060 Ti with 16 GB.
 
@@ -35,7 +35,8 @@ model.</sub>
 - **About 55 GB of free disk space:** about 10 GB for WanGP, the program that does the rendering, and its Python, and about
   43 GB for the models. TaoMate needs about 42 GB more for its own. Finished parts and results come on top.
 - **Microsoft's Visual C++ runtime.** Most PCs have it. The app checks for it and has a link to it.
-- **An internet connection for the setup.** After that the app works without one.
+- **An internet connection for the setup.** After that the app works without one, unless you choose an online server for the
+  [helper](#the-helper-say-it-in-words).
 
 ## Install
 
@@ -223,10 +224,11 @@ it, forwards and backwards to the ends of the shot. You can drag the box where i
 - The app recognizes nobody. It never compares faces, and it does not know who is in a video: you say so. For a person with a photo
   it asks whether they agreed.
 - **Where it is:** only on your PC, in the app's data folder (`%APPDATA%\RulZ Video Upscaler`), not locked with a password. Everyone who uses
-  your Windows account can open it there.
+  your Windows account can open it there. This list is never sent to a [helper](#the-helper-say-it-in-words), but the name and words you put into a
+  box are.
 - **Getting rid of it:** in **Settings**, **Forget** takes one entry away and, if you want, its photo out of all your videos. **Remove
-  everything** deletes all entries, all photos the app keeps and what you set up for every video. Results, your own files and saved project
-  files stay. Finished parts stay too and can show faces: remove them on the Engine page.
+  everything** deletes all entries, all photos the app keeps, what you set up for every video and the talk with the helper. Results, your own
+  files and saved project files stay. Finished parts stay too and can show faces: remove them on the Engine page.
 
 ### Saving a project as a file
 
@@ -269,6 +271,116 @@ buttons to play a file, show it in its folder or open it as a new source.
 - A sound track that cannot be read is left out, and the app says so. The second track of new iPhones (Spatial Audio) is one.
   Sound with very many channels gets fewer, which the app says too.
 
+## The helper: say it in words
+
+Press **Helper** above the picture, or Ctrl+K, and write what you want, in your own language. A language model (an AI that reads and writes text) then sets it
+up in the app for you. It is off until you set it up, and everything it does can be done by hand too.
+
+Open a video or a picture first, then write for example:
+
+- "Put a box on every face and let it follow"
+- "Make it 2K, and leave out the last shot"
+- "Lay real skin on the faces, with fewer freckles. Then start."
+
+**You see what it does.** Every change stands in the talk with the app's own sentence, whatever the model says about it. Each one is a step of Undo: press
+**Undo** beside the newest change, or Ctrl+Z. While there are words of yours in the field, Ctrl+Z is for them. When an answer changed nothing, the app says so below it.
+
+**It asks before a render.** Nothing is rendered or downloaded before you press the button on a card that says what will happen: the file, the size of the
+result and how much is downloaded. It also asks before it stops a render. Your yes counts once.
+
+The app brings no language model and picks none. You choose one of these:
+
+| | Where your words go | What it takes |
+| --- | --- | --- |
+| **Ollama**, **LM Studio** or **RulZ LLM Suite** | They stay on your PC | Room for a model, often 5 GB or more, and a graphics card with room for it |
+| **OpenRouter** or another online server | To that server | An account and a key. It can cost money |
+| **Another server** in your own network | To that PC | A program there that speaks like OpenAI's chat (most do) |
+
+How well the helper understands you depends on the model. It was tried with a few free models on OpenRouter and a small one in Ollama. Changing settings,
+leaving out a shot and putting boxes on faces mostly worked. Very small models add things nobody asked for, forget half of a wish, or take back only one change of several. So
+look at what stands in the talk.
+
+### With Ollama, step by step
+
+1. Download Ollama from [ollama.com](https://ollama.com), install it and start it. It is a free program.
+2. Get a model that can use tools, which means that it can work other programs. Open the **Command Prompt** from the Start menu, type this and press Enter. `qwen3:8b`
+   is an example of about 5 GB:
+
+   ```
+   ollama pull qwen3:8b
+   ```
+
+3. Set the **context length** in the settings of Ollama to 8192 or more. This is how much text the model can keep in mind. With less it can forget what it
+   is supposed to do, and the app tells you so.
+4. In the Video Upscaler press **Helper** and choose **Ollama**. Leave the address as it is.
+5. Press **Show its models**, pick the one you got, then press **Use this model**.
+
+Ollama also offers models that run on its own servers on the internet. Their names mostly end with "cloud". The app asks Ollama about it and does not use them under **Ollama**, because your words would
+leave your PC. If you want one, choose **Another server** with the address `https://ollama.com/v1` and a key from Ollama. Then you see what is sent and agree first.
+
+### With LM Studio, step by step
+
+1. Download LM Studio from [lmstudio.ai](https://lmstudio.ai), install it and start it.
+2. Search in it for a model that can use tools, such as Qwen3 8B, and download it.
+3. Load the model with a context length of 8192 or more.
+4. Start its local server. You find it in the part of LM Studio for developers.
+5. In the Video Upscaler press **Helper** and choose **LM Studio**. Leave the address as it is, unless LM Studio shows another one.
+6. Press **Show its models**, pick yours, then press **Use this model**.
+
+**RulZ LLM Suite** works the same way: start the server on its **Developer** page, then choose **RulZ LLM Suite** in the helper.
+Its models from OpenRouter and those on rented machines are not used there, because your words would leave your PC. For OpenRouter choose **OpenRouter** in the helper.
+
+For a program on **another PC in your own network** choose **Another server** and type the number of that PC, for example `http://192.168.1.20:1234/v1`. Names that end
+with `.local` do not work with `http://`: in another network such a name can lead to somebody else.
+
+### With an online server
+
+1. Press **Helper** and choose **OpenRouter**, or **Another server** and type its address. It has to start with `https://`.
+2. Read what is sent, then press **Agree and use it**. This counts for that one server. Another one asks again.
+3. Put in your key from the website of the server and press **Save the key**. Windows encrypts it for your account, the app sends it to that server only, and it
+   is never shown again.
+4. Press **Show its models**, pick one that can use tools, then press **Use this model**.
+
+**This is sent** to the server you chose, each time you write something:
+
+- The words of the talk, also names that you type yourself.
+- What the app was told to do, and what it answered.
+- The setup of the open file: its size and length, the settings, the shots, the places of boxes and faces, the boxes with their names and words, Real skin and
+  the words for TaoMate. What you took from a [remembered](#remembered-people-and-things) person is part of the box then.
+- When the model asks for it: whether the engine and its models are ready, how a render is doing or why it failed, and the date, mode, size and length of your results.
+
+**This is never sent,** to any server:
+
+- Pictures, sound and photos. The model is told only whether a box has a photo and how many TaoMate has.
+- Names of files, folders and paths.
+- The list of remembered people and things, lines of the log, and keys of other servers.
+
+What an online server does with your words is up to its rules. Read them before you write something private. To change the server or forget the key, press the button
+**Settings of the helper** at the top of the talk. The app keeps the address, the model and the key of each server you used, so you can go back to one.
+
+### When it shares your graphics card
+
+A language model on your PC and a render both want the memory of the graphics card. So they take turns:
+
+- Before a question, WanGP gives its memory back. The next render needs a little longer to begin then.
+- While a render runs, the helper waits and says so. You can stop the render in the window as always. **Real skin** by itself does not use the graphics card, so you can
+  go on talking while it is made.
+- Before a render, also one you start yourself, the app asks Ollama to take its model off the card. Other programs have no common way for that: when a render runs out of memory, unload the model
+  in LM Studio or RulZ LLM Suite yourself and start again.
+
+When the model runs on the processor or on another card, switch off **It uses the graphics card that renders** in the settings of the helper. Then you can talk while a
+render runs.
+
+### What the helper cannot do
+
+- **See the picture.** It gets numbers and words only. It can ask the app where faces are, but not who they are or what else is in the picture. For a sign or a
+  car, tell it the place or draw the box yourself.
+- **Open, close, save or delete files,** or add photos.
+- **Agree to a license.** You do that in the window.
+- **Change the settings** of the app or the engine.
+- **Remember the talk.** It is gone when you press **New talk** or close the app. Your setup stays.
+- **Go on for ever.** After 12 rounds of thinking or 40 commands for one message it waits for you. **Stop** ends it at once, and what it changed until then stays.
+
 ## Your files are safe
 
 - **The source file is never changed or replaced.** Results go to the output folder under a new name, and nothing there is
@@ -295,6 +407,8 @@ On the **Engine** page:
 - How long the models stay in graphics memory after a render: not at all, 5 minutes, 15 minutes or 1 hour. A longer time makes
   the next render start faster, but other programs cannot use that memory meanwhile.
 
+In the [helper](#the-helper-say-it-in-words): its server, its model and its key.
+
 With the RulZ AI Tools Suite launcher running, a Windows notification tells you when a render of a minute or more ends.
 
 ## Keys
@@ -304,6 +418,7 @@ With the RulZ AI Tools Suite launcher running, a Windows notification tells you 
 | O or Ctrl+O | Open a video, a picture or a saved project |
 | Ctrl+Enter | Start |
 | Ctrl+S | Save the project as a file |
+| Ctrl+K | Open the helper, go into it, or close it |
 | Space | Play and pause |
 | Left, Right | One frame back or forward, with Shift 10 frames |
 | B | Add a box: click on the thing, or press Enter for one in the middle |
@@ -327,7 +442,8 @@ In the comparison:
 ## From the command line
 
 You can also tell the app what to do by typing. That is handy for a whole folder of videos, for a script of your own, or for an AI agent that works
-on your PC. You do not need it: everything can be done in the window too.
+on your PC. You do not need it: everything can be done in the window too. To say what you want in your own words, use the
+[helper](#the-helper-say-it-in-words) instead.
 
 The program is called `rulz-upscale.cmd` and lies in the folder the app was installed to. It uses the same app: what you type happens in its window,
 where you can watch it and undo changes to the setup. When the app is not running, it is started minimized.
@@ -407,6 +523,7 @@ guide that comes with it. For example:
 ## What it cannot do yet
 
 - It is not a video editor, and it does not serve other PCs.
+- The [helper](#the-helper-say-it-in-words) cannot see the picture, open files or add photos.
 - It uses one graphics card at a time.
 - Full HD and 2K are the only sizes. There is no 4K.
 - HDR is experimental and for videos only. A video that is HDR already is not made HDR again.
@@ -442,6 +559,7 @@ This is a summary, not legal advice. The license texts are what counts.
   [MiniMax H3 Community License](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE), and TaoMate's own files add that they
   are for academic research and demonstration only. See [TaoMate](#taomate) for who may use them. A copy of the license, with its list of
   forbidden uses, is in [licenses/MiniMax-H3-LICENSE.txt](licenses/MiniMax-H3-LICENSE.txt) and is installed with the app.
+- **The language model of the helper** is one you choose, and it has a license of its own. It is not part of this app.
 - **The skins of Real skin** come from HSRD-100 by Digital Reality Lab, under
   [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). You may use them for anything, also commercially, as long as you name them.
 
@@ -480,8 +598,9 @@ python -m pip install -r engine/tests/requirements.txt
 python -m pytest -q engine/tests
 ```
 
-How it is built is described in [docs/design.md](docs/design.md), and what the app and the engine say to each other in
-[docs/engine-protocol.md](docs/engine-protocol.md).
+How it is built is described in [docs/design.md](docs/design.md), what the app and the engine say to each other in
+[docs/engine-protocol.md](docs/engine-protocol.md), the commands in [docs/commands.md](docs/commands.md) and the helper in
+[docs/helper.md](docs/helper.md).
 
 ## License
 

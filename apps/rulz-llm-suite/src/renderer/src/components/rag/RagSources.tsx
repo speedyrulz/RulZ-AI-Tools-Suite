@@ -1,4 +1,4 @@
-import { FileText } from 'lucide-react'
+import { FileText, TriangleAlert } from 'lucide-react'
 import { useState } from 'react'
 import { sourceLabel, type RagSource } from '@shared/rag'
 
@@ -25,6 +25,16 @@ export function RagSources({ sources }: { sources: RagSource[] }) {
           ))}
         </ul>
       )}
+    </div>
+  )
+}
+
+/** Why the documents were not searched for a reply, under the reply. */
+export function RagNote({ text }: { text: string }) {
+  return (
+    <div className="mt-1.5 flex items-start gap-1.5 text-xs text-warn-text">
+      <TriangleAlert size={12} className="mt-0.5 shrink-0" aria-hidden />
+      <span className="min-w-0">{text}</span>
     </div>
   )
 }

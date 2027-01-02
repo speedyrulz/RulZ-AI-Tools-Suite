@@ -4,7 +4,8 @@ import { WHISPER_MODELS, type VoiceDownload, type VoiceSettings, type VoiceStatu
 import { errorMessage, invoke, on } from '../../lib/api'
 import { formatBytes } from '../../lib/format'
 import { useApp } from '../../stores/app'
-import { Button, Field, IconButton, Input, NumberInput, ProgressBar, Select, Switch } from '../ui'
+import { Button, Field, IconButton, NumberInput, ProgressBar, Select, Switch } from '../ui'
+import { PathInput } from './PathInput'
 
 const LANGUAGES: [string, string][] = [
   ['auto', 'Detect'],
@@ -67,7 +68,7 @@ export function VoiceSection() {
   const pathField = (label: string, hint: string, key: 'whisperServer' | 'whisperModel' | 'ttsModel' | 'ttsVocoder', ext: string[], found: string | null) => (
     <Field label={label} hint={`${hint} In use: ${shortPath(found)}`}>
       <div className="flex gap-1.5">
-        <Input value={voice[key]} placeholder="Downloaded one" onChange={(e) => set({ [key]: e.target.value })} />
+        <PathInput value={voice[key]} placeholder="Downloaded one" onCommit={(v) => set({ [key]: v })} />
         <IconButton label="Browse" onClick={() => void pickFile(label, ext, key)}>
           <FolderSearch size={15} />
         </IconButton>

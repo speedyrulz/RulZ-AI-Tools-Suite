@@ -176,7 +176,8 @@ export class CloudModelStore {
     try {
       await this.save()
     } catch (err) {
-      this.defs.pop()
+      // Not the last one: another model may have been added while this was saved.
+      this.defs = this.defs.filter((d) => d !== def)
       throw err
     }
     return { ...def }

@@ -6,7 +6,7 @@ import type { StatusView } from '@shared/commands'
 import { H3_BASES, H3_LICENCE, type Photo } from '@shared/types'
 import { toDownload } from '../../src/main/commands'
 import type { Photos } from '../../src/main/photos'
-import { clip, fakeView, put, startApp, until, type TestApp, type TestAppOptions } from './helpers'
+import { clip, fakeView, put, release, startApp, type TestApp, type TestAppOptions, until } from './helpers'
 
 vi.mock('../../src/main/files', async (load) => ({ ...(await load<typeof import('../../src/main/files')>()), freeBytes: async () => 500e9 }))
 
@@ -37,7 +37,7 @@ describe('what comes from outside', () => {
   })
 
   it('goes one after the other, but status, stop and results never wait', async () => {
-    const a = await startApp({ how: { slow: 150 } })
+    const a = await startApp({ how: { hold: true } })
     const ends: string[] = []
     const first = a.command('open', { path: clip(a.root) }).then((r) => (ends.push('open'), r))
     const second = a.command('show').then((r) => (ends.push('show'), r))
@@ -47,6 +47,7 @@ describe('what comes from outside', () => {
     expect((await a.command('results')).value).toEqual({ results: [] })
     expect((await a.command('stop')).message).toBe('No render is running.')
     expect(ends).toEqual([])
+    release(a)
     expect((await first).value).toMatchObject({ said: 'clip.mp4 is open.', file: { name: 'clip.mp4' } })
     await second
     expect(ends).toEqual(['open', 'show'])
@@ -171,12 +172,13 @@ describe('open and close', () => {
   })
 
   it('says why a file cannot be opened, and when another one came meanwhile', async () => {
-    const a = await startApp({ how: { slow: 100 } })
+    const a = await startApp({ how: { hold: true } })
     expect((await a.command('open', { path: clip(a.root, 'broken.mp4') })).message).toBe('Could not open broken.mp4.')
     expect((await a.command('open', { path: clip(a.root, 'notes.txt') })).message).toMatch(/cannot open notes\.txt/)
     const mine = a.command('open', { path: clip(a.root) })
     await until(() => a.state().source?.looking)
     await a.call('openDropped', clip(a.root, 'other.mp4'))
+    release(a)
     expect((await mine).message).toMatch(/Another file was opened/)
   })
 
@@ -382,7 +384,7 @@ describe('only', () => {
   })
 
   it('ends with a stop, also with one that found nothing to stop', async () => {
-    const a = await startApp({ how: { slow: 60 } })
+    const a = await startApp({ how: { hold: true } })
     const { stops } = (await a.command('status')).value as StatusView
     expect((await a.command('stop')).message).toBe('No render is running.')
     expect(await a.command('open', { path: clip(a.root) }, { stops })).toMatchObject({ ok: false, why: 'stopped' })
@@ -390,6 +392,7 @@ describe('only', () => {
     const mine = a.command('open', { path: clip(a.root) }, { stops: stops + 1 })
     await until(() => a.state().source?.looking)
     expect((await a.command('stop')).ok).toBe(true)
+    release(a)
     expect(await mine).toMatchObject({ ok: false, why: 'stopped' })
     expect((await a.command('stop')).ok).toBe(false)
   })
@@ -433,6 +436,27 @@ describe('save-project', () => {
     expect((await a.command('save-project', { path })).value.said).toMatch(/Share it only with people who may see the photos\.$/)
     rmSync(join(a.root, 'data', 'photos', photo.id))
     expect((await a.command('save-project', { path, replace: true })).value).toMatchObject({ photos: 0, missing: ['ana.png'], said: expect.stringMatching(/It was saved without ana\.png, because the app does not have this photo any more\.$/) })
+  })
+})
+
+describe('release', () => {
+  it('gives the graphics memory back after a render, and is refused while one runs', async () => {
+    const a = await opened({ how: { models: HERE } })
+    expect((await a.command('start')).ok).toBe(true)
+    await until(() => a.state().job?.state === 'done')
+    expect(a.state().engine.held).toBe(true)
+    expect((await a.command('release')).value.said).toBe('The models are out of the memory.')
+    expect(a.state().engine.held).toBe(false)
+    const b = await opened({ how: { models: HERE, job: 'hang' } })
+    expect((await b.command('start')).ok).toBe(true)
+    expect((await b.command('release')).message).toMatch(/^A render is running/)
+    expect((await b.command('stop')).ok).toBe(true)
+  })
+
+  it('has nothing to do when the engine does not run', async () => {
+    const a = await startApp()
+    expect((await a.command('release')).ok).toBe(true)
+    expect(a.app.host.running).toBe(false)
   })
 })
 

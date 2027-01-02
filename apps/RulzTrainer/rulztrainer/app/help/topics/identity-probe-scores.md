@@ -44,7 +44,7 @@ Neither proportions 3D nor SMPL-X counts clothing or skin.
 
 With **Normalize face and body scores** (`likeness_normalize`, default on) each score is first mapped to a scale:
 
-- 0 = a stranger's score. This is the step-0 probe, rendered with *Step-0 seeds* seeds, so keep *Probe at start* on.
+- 0 = a stranger's score. This is the step-0 probe, rendered with *Step-0 seeds* seeds, so keep *Probe at step 0 (baseline)* on.
 - 100 = what a typical reference scores against the others (the median of each one's best match; faces cut off by the frame are left out).
 
 The result is capped at 100: matching the references better than a typical one of them is no more likeness.

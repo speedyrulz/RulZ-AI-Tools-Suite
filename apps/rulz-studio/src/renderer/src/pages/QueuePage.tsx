@@ -7,6 +7,7 @@ import { useCatalog } from '../stores/catalog'
 import { FreeMemoryButton } from '../components/FreeMemoryButton'
 import { sameJob } from '../components/create/PreviewPane'
 import { JobError, RetryActions, RetryDialog } from '../components/queue/Retry'
+import { UpscalingClips } from '../components/queue/UpscalingClips'
 import { Badge, Button, Card, ConfirmDialog, EmptyState, PageTitle, ProgressBar, StatusChip } from '../components/ui'
 import { api } from '../lib/api'
 import { isRentalServer, serverLabel } from '../lib/create'
@@ -223,6 +224,7 @@ export function QueuePage() {
             <ServerCard key={s.id} server={s} status={statuses.find((t) => t.id === s.id)} />
           ))}
       </div>
+      <UpscalingClips after={heading} />
       <div className="flex items-center justify-between gap-3">
         <h2 ref={heading} tabIndex={-1} className="rounded-md font-[family-name:var(--font-display)] text-lg font-semibold">
           RulZ Render&apos;s jobs

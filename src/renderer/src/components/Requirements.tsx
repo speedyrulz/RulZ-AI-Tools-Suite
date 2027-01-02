@@ -1,7 +1,7 @@
 import { BookOpen, CheckCircle2, CircleDashed, Download, Loader2, XCircle } from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
-import { statusFor } from '@shared/requirements'
+import { installName, statusFor } from '@shared/requirements'
 import type { RequirementRef } from '@shared/types'
 import { errorMessage, invoke } from '../lib/api'
 import { cn } from '../lib/format'
@@ -73,6 +73,7 @@ export function RequirementList({ refs }: { refs: RequirementRef[] }) {
                   variant="ghost"
                   className="px-2"
                   title="How to install it by hand"
+                  aria-label={`How to install ${installName(r.id, s.label)} by hand`}
                   onClick={() => useApps.setState({ guide: r })}
                 >
                   <BookOpen className="size-3.5" />

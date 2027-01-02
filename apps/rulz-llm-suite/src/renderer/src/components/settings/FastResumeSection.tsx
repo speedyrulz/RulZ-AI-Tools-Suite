@@ -51,7 +51,7 @@ export function FastResumeSection() {
   return (
     <>
       {cache.enabled && status?.engine === 'no' && (
-        <div className="flex items-start gap-2 rounded-md border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-warn">
+        <div className="flex items-start gap-2 rounded-md border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-warn-text">
           <CircleAlert size={14} className="mt-px shrink-0" />
           This llama.cpp build is too old for fast resume. Update it to b13375 or newer under Engine, at the top of this page.
         </div>

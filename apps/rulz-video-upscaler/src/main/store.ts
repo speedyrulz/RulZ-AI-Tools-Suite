@@ -8,6 +8,8 @@ export class AppStore {
   private timer: NodeJS.Timeout | null = null
   private sentAt = Number.NEGATIVE_INFINITY
   private sentSeq: number
+  /** What follows from a change, such as why the helper cannot be asked now. It is part of the same change. */
+  follows: ((now: AppState) => Partial<Omit<AppState, 'seq'>> | null) | null = null
 
   constructor(
     initial: Omit<AppState, 'seq'>,
@@ -23,6 +25,8 @@ export class AppStore {
 
   update(change: Partial<Omit<AppState, 'seq'>>): void {
     this.now = { ...this.now, ...change, seq: this.now.seq + 1 }
+    const more = this.follows?.(this.now)
+    if (more) this.now = { ...this.now, ...more }
     if (this.timer) return
     const wait = Math.max(0, this.sentAt + EVERY_MS - performance.now())
     this.timer = setTimeout(() => this.flush(), wait)

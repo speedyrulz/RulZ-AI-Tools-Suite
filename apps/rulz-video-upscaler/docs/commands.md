@@ -16,6 +16,8 @@ something the other rules do not allow.
 - `start` without `download` has to know which models are here. After a start of the app nobody does, so it has WanGP loaded first and looks, which can take
   minutes. Meanwhile `status` says `starting`. `stop` counts then too: the render does not begin.
 - `start` is fine only when the render has begun. One that was stopped or failed before the answer is a refusal.
+- `release` does what the button on the Engine page does. Whoever needs the graphics card after a render asks for it, because the app otherwise
+  keeps its models for some minutes, as set on the Engine page.
 - After `quit` was answered, nothing begins any more, neither by a command nor by a click. Then the window closes as the person would close it, so what was
   typed last is kept.
 - Nothing asks a question in a dialog during a command from outside: what would have to be asked is refused with that sentence.
@@ -37,6 +39,12 @@ more:
 A refusal can have a `why` beside its message. It is for whoever has more files to render: `stopped` (somebody stopped it), `app` (no file can be
 rendered now, or somebody else opened another file) or `mode` (the models or a license for this mode are missing). Without it the reason is this
 one file.
+
+## Who uses it
+
+Besides the command line, **RulZ Render** (`apps/rulz-studio/src/main/clipUpscale/client.ts`) talks to the pipe directly, to upscale the clips it made. It is
+installed and updated on its own, so a change of the lines, of the answers it reads (`status`, `open`, `start`) or of `why` has to work with
+the Render that is out already, or raises `version` in `command-line.json`.
 
 ## The command line
 
@@ -63,7 +71,7 @@ Made of the commands above, in `src/cli` only:
   `why` is `app`; with `mode` only as long as no file is finished, because later ones can have another mode. `wait` and `start --wait` wait for a render and
   print its files; `wait` also for one that is about to begin.
 - The waiting asks for `status` once a second. Ctrl+C ends only the waiting: the render goes on in the app.
-- `stop`, `quit` and `wait` do not start an app that does not run. For `quit` that is fine, for the other two it is exit code 3.
+- `stop`, `quit`, `release` and `wait` do not start an app that does not run. For `quit` and `release` that is fine, for the other two it is exit code 3.
 - Results go to stdout, one path per line; progress and messages to stderr. With `--json` stdout has only lines of JSON, in plain ASCII.
   The plain paths are UTF-8, which `for /f` in cmd and Windows PowerShell do not read as such: whoever takes paths with letters like `ö` needs `--json`.
 

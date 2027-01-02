@@ -59,14 +59,16 @@ export function slashQuery(text: string): string | null {
   return m ? m[1] : null
 }
 
-const norm = (s: string): string => s.toLowerCase().replace(/[^a-z0-9]+/g, '')
+/** Only letters and digits count, of every script. */
+const norm = (s: string): string => s.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, '')
 
 /** Prompts that match a "/" query: titles starting with it first, then containing it, the most used first in each. */
 export function matchPrompts(list: SavedPrompt[], query: string, max = 8): SavedPrompt[] {
   const q = norm(query)
   const score = (p: SavedPrompt): number => {
     const t = norm(p.title)
-    if (!q) return 1
+    // Nothing typed yet lists every prompt; a query of signs alone matches none.
+    if (!q) return query ? 0 : 1
     if (t.startsWith(q)) return 2
     if (t.includes(q) || norm(p.text).includes(q)) return 1
     return 0

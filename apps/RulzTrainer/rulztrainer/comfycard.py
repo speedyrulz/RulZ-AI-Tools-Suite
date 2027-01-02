@@ -17,6 +17,7 @@ import time
 from pathlib import Path
 
 from . import __version__, ckptnames, isolation, loratest, testmeasures
+from .train_queue import read_for_write
 
 log = logging.getLogger("rulztrainer")
 
@@ -227,7 +228,7 @@ def remember_pick(test_dir, cid: str, strength: float, *, tests_root, base, wher
     store = picks_path(tests_root)
     try:
         with _picks_lock:
-            data = _picks(store)
+            data = read_for_write(store)[0]  # (a damaged file is kept under another name, never written over)
             data.pop(sha, None)
             data[sha] = entry
             for old in list(data)[:-PICKS_KEPT]:

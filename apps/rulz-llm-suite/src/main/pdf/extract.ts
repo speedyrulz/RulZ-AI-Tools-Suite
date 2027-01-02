@@ -102,7 +102,8 @@ function problemOf(err: unknown): PdfProblem {
   if (name === 'PasswordException') return new PdfProblem('password', 'This PDF is password-protected, so it cannot be read.')
   if (name === 'InvalidPDFException' || name === 'FormatError' || name === 'MissingPDFException' || name === 'UnknownErrorException')
     return new PdfProblem('damaged', 'This PDF is damaged or is not a readable PDF file.')
-  return new PdfProblem('damaged', `This PDF could not be read: ${(err as Error)?.message ?? String(err)}`)
+  // Not surely the file's fault (too little memory, for example), so it is tried again at the next update of a folder.
+  return new PdfProblem('crash', `This PDF could not be read: ${(err as Error)?.message ?? String(err)}`)
 }
 
 const cleanTitle = (t: unknown): string => (typeof t === 'string' ? t.replace(/[\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200) : '')

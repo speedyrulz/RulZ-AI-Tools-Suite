@@ -1,6 +1,6 @@
 // A stand-in for engine/service.py that speaks its protocol (docs/engine-protocol.md) without Python or WanGP. The variable
 // FAKE_ENGINE holds a JSON object that changes what it does; see `how` below.
-import { mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, extname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 
@@ -11,6 +11,8 @@ const how = {
   job: 'done',
   /** Milliseconds before cuts and preview are answered. */
   slow: 0,
+  /** true: cuts and preview are only answered once the test says so (`release` in helpers.ts). A time would be too short on a busy PC. */
+  hold: false,
   /** How often the engine ends instead of answering cuts. */
   ends: 0,
   /** How often the engine ends instead of following a face, and 'hang': it follows until nobody waits any more. */
@@ -29,6 +31,12 @@ const args = process.argv.slice(2)
 const work = args[args.indexOf('--work') + 1]
 mkdirSync(work, { recursive: true })
 const wait = (ms) => new Promise((done) => setTimeout(done, ms))
+rmSync(join(work, 'go'), { force: true })
+/** Before cuts and preview are answered. */
+const slowly = async () => {
+  await wait(how.slow)
+  while (how.hold && !existsSync(join(work, 'go'))) await wait(5)
+}
 const say = (message) => process.stdout.write(`${JSON.stringify(message)}\n`)
 
 let running = null
@@ -104,7 +112,7 @@ const commands = {
       file(`ended-${before}`)
       process.exit(5)
     }
-    await wait(how.slow)
+    await slowly()
     // The last one is too close to the end for a shot of its own.
     return { cuts: [0, 120, 235], frames: how.counted ?? 240, ...how.clock }
   },
@@ -115,7 +123,7 @@ const commands = {
     return { before: file('before.png'), after: file(`after-${skin.who}.png`), width: 900, height: 600, faces: [{ x: 0.5, y: 0.4, width: 0.1, height: 0.2 }], face: 0, frame }
   },
   async preview() {
-    await wait(how.slow)
+    await slowly()
     return { file: file('preview.mp4') }
   },
   async follow({ shot, frame, centre, size }) {

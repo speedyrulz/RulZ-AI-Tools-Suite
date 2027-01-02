@@ -268,9 +268,11 @@ export class EngineControl {
     if (this.state.status !== 'ready') throw new UserError(this.why ?? NOT_SET_UP, 'app')
   }
 
-  /** The engine is asked, and started for it when it does not run. */
-  async ask(cmd: string, fields: Record<string, unknown> = {}, timeoutMs?: number | null): Promise<unknown> {
+  /** The engine is asked, and started for it when it does not run. `check`: comes right before the question, and throws when nobody wants the
+   *  answer any more. */
+  async ask(cmd: string, fields: Record<string, unknown> = {}, timeoutMs?: number | null, check?: () => void): Promise<unknown> {
     await this.start()
+    check?.()
     return this.d.host.request(cmd, fields, timeoutMs)
   }
 
@@ -460,5 +462,5 @@ const missingModels = (list: unknown): MissingModel[] =>
 
 const bytesOf = (answer: unknown): number | null => (isRecord(answer) && typeof answer.bytes === 'number' ? answer.bytes : null)
 
-const noCard = (problem: string | null): string =>
+export const noCard = (problem: string | null): string =>
   `PyTorch cannot use the graphics card. Install the newest NVIDIA driver, restart the PC, then check again.${problem ? ` It said: ${problem.slice(0, 300)}` : ''}`

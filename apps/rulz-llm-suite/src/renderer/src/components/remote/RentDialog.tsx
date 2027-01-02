@@ -464,7 +464,7 @@ function SortTh({
 
 function Warn({ children }: { children: string }) {
   return (
-    <div className="flex items-start gap-2 rounded-md border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-warn">
+    <div className="flex items-start gap-2 rounded-md border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-warn-text">
       <CircleAlert size={14} className="mt-px shrink-0" />
       <div>{children}</div>
     </div>

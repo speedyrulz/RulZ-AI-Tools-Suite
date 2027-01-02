@@ -42,6 +42,7 @@ import {
 } from '@shared/jobNews'
 import { checkedAfterJob } from '@shared/rentals'
 import { renameRetrying } from './archive'
+import { readLocked } from './store'
 import type { Timers } from './vastApi'
 
 export interface JobNewsDeps {
@@ -128,6 +129,8 @@ export class JobNews {
   private seen = new Map<string, number>()
   private seq = 0
   private started = false
+  /** The news file was read, or there is none that can be. Nothing is saved before that: it would replace the saved list. */
+  private loaded = false
   private disposed = false
   private looking = false
   private timer: unknown = null
@@ -308,6 +311,9 @@ export class JobNews {
   /** The notes of one look: add what is new, save, then delete the files. */
   private async commit(reads: Pending[]): Promise<void> {
     if (this.disposed) return
+    // The news file was held by another program so far: the notes stay in the folder until it can be read.
+    if (!this.loaded) await this.load()
+    if (!this.loaded || this.disposed) return
     const now = this.deps.now()
     const settings = this.deps.settings()
     const items = [...this.items]
@@ -417,11 +423,22 @@ export class JobNews {
   // ---------- the news file ----------
 
   private async load(): Promise<void> {
+    let text = ''
+    try {
+      text = await readLocked(this.deps.newsFile)
+    } catch (e) {
+      if (codeOf(e) !== 'ENOENT') {
+        // Held by another program (an antivirus or sync tool): the next look tries again.
+        this.warn(`The news file can't be read yet: ${codeOf(e)}`)
+        return
+      }
+    }
+    this.loaded = true
     let data: unknown
     try {
-      data = JSON.parse(await readFile(this.deps.newsFile, 'utf8'))
+      data = JSON.parse(text)
     } catch {
-      // Missing, locked or damaged: the list starts again (the next save replaces the file).
+      // Missing or damaged: the list starts again (the next save replaces the file).
       data = null
     }
     const o = data && typeof data === 'object' && !Array.isArray(data) ? (data as Record<string, unknown>) : {}

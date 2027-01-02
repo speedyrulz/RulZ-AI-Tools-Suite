@@ -563,6 +563,7 @@ export const CATALOG: CatalogApp[] = [
       'WanGP and the LTX-2.5 models have licenses of their own. Companies with $10 million or more yearly revenue need a paid license for the models.',
       'Installs with its own setup program (silently), and can be removed from Windows Settings too. The engine folder stays until you delete it.'
     ],
+    worksWith: [{ id: 'rulz-studio', why: 'Sends its finished clips here and gets them back larger and sharper.' }],
     highlights: ['Full HD or 2K', 'Boxes for faces and objects', 'Shot by shot', 'Before and after compare', 'Finished parts are kept'],
     keywords: ['upscale', 'upscaler', 'upscaling', 'enhance', 'sharpen', 'restore', 'super resolution', 'resolution', '2k', 'hdr', 'ltx', 'wangp']
   },
@@ -980,7 +981,8 @@ export const CATALOG: CatalogApp[] = [
     phoneApp: 'studio-android',
     worksWith: [
       { id: 'comfyui-launcher', why: 'Starts the ComfyUI servers that RulZ Render sends its pictures to.' },
-      { id: 'llm-suite', why: 'Its local server writes the prompts for Expand, Rewrite and Variations.' }
+      { id: 'llm-suite', why: 'Its local server writes the prompts for Expand, Rewrite and Variations.' },
+      { id: 'rulz-video-upscaler', why: 'Makes the clips larger and sharper, one by one or every new clip by itself.' }
     ],
     highlights: ['Recipes instead of workflows', 'Batches over several servers', 'Edits, video and LoRA test grids', 'Prompt helper'],
     keywords: ['studio', 'render', 'comfy', 'recipes', 'images', 'video', 'lora test', 'gallery', 'prompt', 'ideogram', 'qwen', 'krea']

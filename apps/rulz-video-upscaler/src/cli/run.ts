@@ -34,7 +34,7 @@ export interface RunDeps {
 const STOPPED = 'The render was stopped. Finished parts are kept.'
 
 /** They would only start the app to say that nothing runs. */
-const WITHOUT_START: readonly CommandName[] = ['quit', 'stop']
+const WITHOUT_START: readonly CommandName[] = ['quit', 'release', 'stop']
 
 const isRunning = (job: JobView | null): job is JobView => job !== null && !isOver(job)
 
@@ -92,7 +92,7 @@ class Runner {
       value = cmd === 'start' ? await this.begin(args, true) : await this.client.ask(cmd, args, !WITHOUT_START.includes(cmd))
     } catch (e) {
       // Then it is closed, which is what was asked for.
-      if (cmd === 'quit' && e instanceof NotRunning) value = { said: e.message }
+      if ((cmd === 'quit' || cmd === 'release') && e instanceof NotRunning) value = { said: e.message }
       else if (cmd === 'quit' && e instanceof Lost) value = { said: 'The app was closed.' }
       else throw e
     }

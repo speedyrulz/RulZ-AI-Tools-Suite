@@ -26,7 +26,7 @@ A rental's disk has a fixed size. A save that does not fit ends the run.
 
 ## Stop the instance when the runs are done
 
-An instance bills while it sits idle. On an instance, the queue has the switch **Stop this vast.ai instance when the runs are done**.
+An instance bills while it sits idle. On an instance, switch on **Stop the instance when the runs are done** under **Settings** > **This vast.ai instance** (in the classic UI: **Stop this vast.ai instance when the runs are done**, in the Monitor's Queue section).
 
 - Three minutes after the last run ends (finished, stopped or failed) with nothing left in the queue, the instance stops itself.
 - The GPU's billing ends. The disk and its storage charge stay. **Start** on vast.ai brings the instance back with every file.
@@ -35,6 +35,7 @@ An instance bills while it sits idle. On an instance, the queue has the switch *
 - Runs waiting in a paused queue keep the instance running.
 - A LoRA test or a **Score sample folders** run keeps it running too. The three minutes start when it ends.
 - **Stop the instance now**, beside the switch, does the same at once. It asks first: a run going now ends without a final save.
+- If the stop fails, it is tried again after 1, 2, 5 and 10 minutes, then every 10 minutes. The instance goes on billing until one works. You are told once, if a notification channel has **A vast.ai instance could not stop itself after its runs** ticked. You can also stop it on vast.ai.
 
 It uses the key vast.ai gives every instance for itself, which can start, stop and destroy that instance only. Nothing here can rent or destroy anything.
 

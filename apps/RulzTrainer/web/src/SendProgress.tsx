@@ -110,7 +110,7 @@ export function SendCard({ send, local, onChanged, compact = false }: { send: Se
           desc="The instance and everything on it is deleted when the run and its download are done. This cannot be undone."
           onClose={() => setDlg(null)}
           foot={<>
-            <button type="button" className="rz-btn rz-btn--secondary" data-autofocus onClick={() => setDlg(null)}>Not destroy</button>
+            <button type="button" className="rz-btn rz-btn--secondary" data-autofocus onClick={() => setDlg(null)}>Keep the instance</button>
             <button type="button" className="rz-btn rz-btn--danger" disabled={busy} onClick={() => run(() => sendCalls.destroy(send.id), 'The instance is destroyed after the run.')}>Destroy it after the run</button>
           </>}
         />

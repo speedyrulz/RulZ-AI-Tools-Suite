@@ -10,8 +10,8 @@ afterEach(() => vi.unstubAllGlobals())
 
 describe('attachments', () => {
   it('keeps the files that could be read when another one cannot', async () => {
-    const good = { name: 'a.txt', type: 'text/plain', size: 2, text: async () => 'hi' } as unknown as File
-    const gone = { name: 'gone.txt', type: 'text/plain', size: 2, text: () => Promise.reject(new Error('The file could not be found.')) } as unknown as File
+    const good = { name: 'a.txt', type: 'text/plain', size: 2, arrayBuffer: async () => new TextEncoder().encode('hi').buffer } as unknown as File
+    const gone = { name: 'gone.txt', type: 'text/plain', size: 2, arrayBuffer: () => Promise.reject(new Error('The file could not be found.')) } as unknown as File
     const r = await filesToAttachments([good, gone, good])
     expect(r.attachments.map((a) => a.name)).toEqual(['a.txt', 'a.txt'])
     expect(r.errors).toHaveLength(1)

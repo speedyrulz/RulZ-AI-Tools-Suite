@@ -26,7 +26,7 @@ Open Settings with the gear button in the top bar. Most people never need to cha
 <details>
 <summary>More about the tray, the shortcut, the GitHub token and the keys</summary>
 
-- **Tray:** Closing the window keeps the launcher running next to the clock. Its menu has **Recently used** and **My apps** (the same apps as the taskbar jump list), **Open launcher**, **Check for updates** and **Quit**; clicking the icon opens the launcher. The tooltip says how many updates there are, and while the launcher sits there it looks for them every 6 hours (when the update check at start is on). **Quit** asks first while an app is installing. Uses about 200 MB of memory.
+- **Tray:** Closing the window keeps the launcher running next to the clock. Its menu has **Recently used** and **My apps** (the same apps as the taskbar jump list), **Open launcher**, **Check for updates** and **Quit**; clicking the icon opens the launcher. The tooltip says how many updates there are, and while the launcher sits there it looks for them every 6 hours (when the update check at start is on). **Quit** asks first while an app is installing, and while settings are restored or leftovers are cleaned up. Uses about 200 MB of memory.
 - **Quick-launch shortcut:** Click the field and press a key combination with Ctrl, Alt or the Windows key (Ctrl+Alt+Space is suggested); **Clear** removes it. The combination opens a search box over any program: type, press Enter to start the highlighted app (the top one unless you move with the arrow keys), Esc closes it.
 
   Only installed apps are listed; empty, it shows the ones you used last. An app that needs setup or repair opens its page in the launcher instead. If another program already uses the combination, Settings says so and keeps the old one.
@@ -54,6 +54,7 @@ the launcher's version and the folder its data is kept in.
 Settings and the list of installed apps are stored in `%APPDATA%\RulZ AI Tools Suite`. The list
 (`installed.json`) keeps a backup copy, `installed.json.bak`. If the list is ever damaged (for example by a power cut
 while it was being saved), the launcher sets it aside as `installed.json.damaged` and carries on from the backup.
+If another program holds the backup at that moment, the launcher says so and does not start: start it again.
 
 The window's size, place and whether it was maximized are kept in `settings.json` there too, so the launcher opens
 the way you left it.
@@ -184,7 +185,7 @@ that folder for good.
 
 - **Check all apps** looks at every installed app without starting any: its files, its setup, its Python environment,
   PyTorch against your NVIDIA driver, and free space (a warning below 20 GB, a problem below 5 GB). **Repair** appears when
-  setup is unfinished or the Python environment does not run.
+  setup is unfinished or the Python environment does not run. When the repair ends, that app is checked again.
 - **Disk use** measures each app and the shared Hugging Face, pip and PyTorch caches. It deletes nothing.
 - **Clean up** lists `.rulz-new` folders (half-unpacked updates) and the pip cache with their sizes, then sends them to the
   Recycle Bin. `.rulz-old` folders (the previous version) are only listed.
@@ -266,6 +267,8 @@ At startup (if the update check is on) the launcher checks its own latest GitHub
 
 | Version | What changed |
 | --- | --- |
+| 1.66.5 | **Fixes from an audit.** The job notifications are no longer lost when another program (an antivirus, for example) holds their file at the start, and neither is the list of installed apps when it is damaged and its backup is held. An update that stops half-way says so, and can be done again. After a dialog closes, the keyboard is back on the button that opened it. Quitting asks first while settings are restored or leftovers are cleaned up. After a repair, the Maintenance page checks that app again. The times in [Workflows](Workflows) are right while a run waits for you. Electron 44.13.4. |
+| 1.66.4 | The pages of [RulZ Render](RulZ-Render#upscale-a-clip) and [RulZ Video Upscaler](Video-Upscaler) say how the two work together. The launcher itself works as before. |
 | 1.66.3 | The pages of RulZ Image Crawler, Image Preparer, Pose and Body Match, ComfyUI Launcher, LLM Trainer, Model Merger, Music Trainer and Clip Extractor have new pictures of their current versions. The launcher itself works as before. |
 | 1.66.2 | The guides of the launcher and its apps are easier to scan: long sections and older versions fold into boxes. Corrects which Python [Prerequisites](Prerequisites) lists for RulZ Huggingface Manager, RulZ AI Trainer and RulZ Music Trainer. |
 | 1.66.1 | The pages of RulZ Image Organizer, Image Preparer, Pose and Body Match, ComfyUI Launcher, File Manager, Image Crawler, LLM Trainer, Model Merger, Music Trainer, Clip Extractor and Render have new pictures of their current versions. The launcher itself works as before. |

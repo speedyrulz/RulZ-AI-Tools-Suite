@@ -19,7 +19,8 @@ const fullA = reply('a', 10, {
   rating: 'up',
   originalContent: 'The model wrote a.',
   stats: { modelName: 'Model A', stopReason: 'stop', tokensPerSecond: 11 },
-  ragSources: [source('a.md')]
+  ragSources: [source('a.md')],
+  ragNote: 'The folder "b" was not searched.'
 })
 const fullB = reply('b', 20, { reasoning: 'Thinking of b.', reasoningMs: 222, rating: 'down', stats: { modelName: 'Model B', stopReason: 'length' }, ragSources: [source('b.md')], error: 'boom b', interrupted: true })
 const bare: ReplacedReply = { id: 'c', content: 'Answer c.', createdAt: 5 }

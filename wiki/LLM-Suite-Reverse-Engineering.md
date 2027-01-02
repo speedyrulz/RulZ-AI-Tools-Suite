@@ -153,6 +153,8 @@ On a large program the model can spend many tool rounds opening functions that d
 **How it ranks**
 
 - **The first call** on a program has REA decompile every function once, with its `decompile_all` tool, which REA has since **6.8.0**. With an older REA the tool says so. That can take a few minutes on a large program. The files are kept in `%APPDATA%\RulZ LLM Suite\re-triage\`, one folder per program, so later calls, also in other sessions, answer at once. A call that takes more than 4 minutes ranks what is done so far and says so; the next call goes on from there.
+  - Since **0.115.0** the same holds when REA times out or the connection is lost. A long list of strings also goes on where it stopped.
+  - Programs not ranked for 30 days are removed from the folder when the app starts. They are decompiled again when needed.
 - **Rules by topic**: the goal's words turn on topics such as licence, crypto, network, config, files, processes, anti-debugging and hidden strings. Each topic has its API calls (for example `RegQueryValueExW` for config, `IsDebuggerPresent` for anti-debugging) and string patterns (URLs, registry paths, "trial expired"). Crypto also looks for the constants of known algorithms: MD5, SHA-1, SHA-256, CRC-32, TEA, FNV, MurmurHash, xxHash, Blowfish, ChaCha and the AES tables. Hidden strings look for XOR loops and strings built one character at a time.
 - **Without a topic** (an overview), functions with more of their own API calls, strings and known constants rank higher.
 - **Strings shown only as an address**: when the C runtime is linked into a program, Ghidra often shows a message as a bare number, such as `FUN_140004770(0x140017368)`. Since **0.112.0** the tool reads REA's list of the program's strings once (`list_strings`, kept with the program's files) and counts the text at that address as the function's string. Since **0.113.0** it reads a long list page by page: 0.112.0 read REA 7.2's answer for a list over 32 KB as empty, and 0.113.0 reads such saved lists again.
@@ -238,9 +240,10 @@ Since **0.37.0** the tasks come in **sets**, each with its own folder and label.
 - **A seed gives other tasks since the kit version of December 25, 2026.** It repeats a set only with the same generator. Sets you already have keep working; [repair one](LLM-Suite-Troubleshooting#practice-task--cannot-start-the-kits-copy-of-its-binary-is-missing) with `--rebuild`, not with its seed.
 - **Generate** runs the kit's generator (`python -m kit.generate`), which compiles every task program and checks that its known answer passes and a wrong one fails.
 - A progress bar counts the tasks; **Cancel** stops it and removes the unfinished set.
+  - Both stay when you leave the page and come back, and also show for a set that another app started over the API server (0.115.0).
 - A kit folder with no tasks yet can get its first set here.
 
-**Remove set** moves a generated set's folder to the Recycle Bin (never the Original). Results already recorded for its tasks stay in the scores.
+**Remove set** moves a generated set's folder to the Recycle Bin (never the Original). Results already recorded for its tasks stay in the scores. It is greyed out while a batch run is going.
 
 </details>
 
@@ -320,6 +323,7 @@ Runs practice tasks on their own and keeps a score, to compare two models, or on
 **Limits**
 
 - A task still calling tools at the round limit or the time limit is graded **Failed**; a final reply that is already being checked is allowed to finish.
+- Every task gets the tool round limit the run started with, also when you change the setting or carry on later (0.115.0).
 - Since 0.49.0 a task whose reply with a tool call was cut off at the token limit (the context was full, or the reply limit was reached) is graded **Failed** too and shown as **Cut off**. The cut-off tool call is not run and the task ends there.
 - **Cut off** counts in the score like the round and time limits. Before, the next request failed and the task ended as an error that did not count.
 - If a task's model is unloaded or its connection is lost, the task goes back to the queue. When that happens to it twice, it ends as **Error** and is not counted.
@@ -334,6 +338,7 @@ Runs practice tasks on their own and keeps a score, to compare two models, or on
 - **Stop after these tasks** lets the tasks that are running finish; **Stop now** ends it at once.
 - The play button on the run's row carries on later with the tasks not run yet, including the one Stop now interrupted.
 - A run that was going when the app closed shows as stopped.
+- A run stops by itself when the kit folder cannot be read, for example because its drive was unplugged. Carry on with the play button once the folder is back (0.115.0).
 - Since 0.29.0, only the chats that belong to the run are busy: they can be watched but not changed while their task runs, and other chats can be used meanwhile.
 
 **The Batch runs list** shows every run:
@@ -414,7 +419,7 @@ RulZ LLM Trainer's **Task scores** uses this: it runs the base model on a task s
 - **One batch run at a time.** A second start is refused until the first ends.
 - **Only unsolved is always off** for these runs, so a base-model run and an adapter run on one model get the same tasks.
 - **Context:** the run uses the context length from the model's load settings. A task that fills it ends as **Cut off** or without an answer, so give a model enough context for many tool rounds.
-- **Who may call:** the routes are refused for a request with an `Origin` header or a foreign `Host`, so a web page cannot start them, and a `POST` is refused with `403` when the server listens on the network without an API key. Bodies must be JSON.
+- **Who may call:** the routes are refused for a request with an `Origin` header or a foreign `Host`, so a web page cannot start them, and a `POST` is refused with `403` when the server listens on the network without an API key. Bodies must be JSON. The kit, practice task and session calls have [a rule of their own](LLM-Suite-Local-API-Server#endpoints).
 
 The runs show up in the **Batch runs** list like any other, with their adapters next to the model name.
 

@@ -96,7 +96,9 @@ export function detailRows(item: PhoneItem, variant?: string): DetailRow[] {
   add('Prompt sent', item.sentPrompt !== v.prompt ? item.sentPrompt : undefined)
   add('Negative prompt', v.negative)
   add('Seed', v.seed)
-  if (v.width !== undefined && v.height !== undefined) add('Size', `${v.width} x ${v.height}`)
+  // An upscaled clip is larger than its settings say: a clip's size is that of its file.
+  if (item.kind === 'video' && item.width > 0 && item.height > 0) add('Size', `${item.width} x ${item.height}`)
+  else if (v.width !== undefined && v.height !== undefined) add('Size', `${v.width} x ${v.height}`)
   if (item.kind === 'video' && item.video) add('Length', `${item.video.durationS.toFixed(1)} s, ${item.video.frames} frames at ${item.video.fps} fps`)
   add('Steps', v.steps)
   add('Guidance', v.guidance)

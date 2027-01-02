@@ -116,7 +116,7 @@ export class WindowLink {
 
 export interface CommandsDeps {
   store: AppStore
-  engine: Pick<EngineControl, 'checkModels'>
+  engine: Pick<EngineControl, 'checkModels' | 'release'>
   jobs: Jobs
   sources: Sources
   photos: Photos
@@ -142,6 +142,15 @@ const QUIT_MS = 300
 const AROUND_FACE = 3
 
 const percent = (share: number, digits = 1): number => Number((share * 100).toFixed(digits))
+
+/** How much a render with this mode downloads first, in words. none: nothing. null: nobody looked yet. */
+export function downloadText(engine: Parameters<typeof toDownload>[0], mode: Mode): string | null {
+  const need = toDownload(engine, mode)
+  if (!need) return null
+  return need.models.length === 0 && !need.all ? 'none' : sizeOf(need.models, mode, need.all)
+}
+
+export const NO_TAOMATE_HERE = 'This WanGP has no TaoMate that fits this app. Let the app install its own on the Engine page, or choose upscale.'
 
 /** What a render with this mode downloads first. null: nobody looked yet. */
 export function toDownload(engine: Pick<EngineState, 'models' | 'modelsMissing' | 'hdrMissing' | 'taomateMissing'>, mode: Mode): { models: MissingModel[]; all: boolean } | null {
@@ -228,8 +237,10 @@ export class Commands {
 
   // ---------- one after the other ----------
 
-  /** Carries out what came from outside, whatever it is. Always answers. */
-  run(given: unknown): Promise<Answer<unknown>> {
+  /** Carries out what came from outside, whatever it is. Always answers. `agreed`: only for start. It comes right before the render, and
+   *  throws when what the person said yes to does not hold any more. `begins`: it is the turn of this command. It throws when nobody wants it
+   *  any more. */
+  run(given: unknown, agreed?: () => void, begins?: () => void): Promise<Answer<unknown>> {
     const asked = readCommand(given)
     if (!asked.ok) return Promise.resolve(asked)
     const { cmd, args, only = {} } = asked.value
@@ -242,8 +253,9 @@ export class Commands {
         if (this.closed) throw new UserError(CLOSING)
         if (!AT_ONCE.includes(cmd)) await this.d.begun()
         this.mustHold(only)
+        begins?.()
         try {
-          const value = await this.carryOut(cmd, args, only, stops)
+          const value = await this.carryOut(cmd, args, only, stops, agreed)
           // It took its time, and somebody may have said stop meanwhile.
           if (cmd === 'open') this.mustHold(only)
           return value
@@ -264,7 +276,7 @@ export class Commands {
     if (open !== undefined && open !== this.d.store.get().source?.turn) throw otherFile()
   }
 
-  private carryOut(cmd: CommandName, args: CommandArgs, only: Only, stops: number): Promise<unknown> | unknown {
+  private carryOut(cmd: CommandName, args: CommandArgs, only: Only, stops: number, agreed?: () => void): Promise<unknown> | unknown {
     if (COMMANDS[cmd].side === 'window') return this.inWindow(cmd, args, only.open)
     switch (cmd) {
       case 'open':
@@ -276,13 +288,15 @@ export class Commands {
       case 'box-photo':
         return this.boxPhoto(args)
       case 'start':
-        return this.start(args, stops)
+        return this.start(args, stops, agreed)
       case 'stop':
         return this.stop()
       case 'results':
         return this.results((args.most as number | undefined) ?? 10)
       case 'save-project':
         return this.saveProject(args.path as string, args.replace === true)
+      case 'release':
+        return this.release()
       case 'quit':
         return this.quit()
       default:
@@ -363,11 +377,12 @@ export class Commands {
   }
 
   /** `stops`: how often stop had come when this was asked for. */
-  private async start(args: CommandArgs, stops: number): Promise<StatusView> {
+  private async start(args: CommandArgs, stops: number, agreed?: () => void): Promise<StatusView> {
     const { turn } = this.d.sources.mustBeOpen()
     /** What was checked can be another file, mode or setup after every wait. */
     const still = (): Mode => {
       this.mustHold({ open: turn, stops })
+      agreed?.()
       return this.d.jobs.check().project.mode
     }
     /** Whatever broke first: that somebody said stop or opened another file is the reason that counts. */
@@ -401,7 +416,7 @@ export class Commands {
   /** Refuses when a render would download something first. False: nobody knows yet, and somebody has to look. */
   private isHere(mode: Mode, looked: boolean): boolean {
     const { engine } = this.d.store.get()
-    if (mode === 'taomate' && engine.taomateFits === false) throw new UserError('This WanGP has no TaoMate that fits this app. Let the app install its own on the Engine page, or choose upscale.', 'mode')
+    if (mode === 'taomate' && engine.taomateFits === false) throw new UserError(NO_TAOMATE_HERE, 'mode')
     const need = toDownload(engine, mode) ?? (looked ? { models: [], all: true } : null)
     if (!need) return false
     if (need.models.length === 0 && !need.all) return true
@@ -443,6 +458,13 @@ export class Commands {
       missing.length > 0 && `It was saved without ${missing.join(', ')}, because the app does not have ${missing.length === 1 ? 'this photo' : 'these photos'} any more.`
     ]
     return { said: said.filter(Boolean).join(' '), ...saved }
+  }
+
+  private async release(): Promise<StatusView> {
+    const busy = this.d.busy()
+    if (busy) throw new UserError(busy === 'render' ? 'A render is running. Stop it first, or wait until it is finished.' : 'The engine is being installed.')
+    await this.d.engine.release()
+    return this.status('The models are out of the memory.')
   }
 
   private async quit(): Promise<StatusView> {

@@ -10,6 +10,7 @@ import contextlib
 import functools
 import json
 import logging
+import os
 import threading
 from pathlib import Path
 
@@ -46,6 +47,8 @@ class LazyWeight:
 
 def _plain_tensor(t: torch.Tensor, scale: torch.Tensor | None, dtype) -> torch.Tensor:
     if scale is not None:  # scaled fp8: per-tensor or per-row scale
+        if scale.ndim == 1 and scale.numel() == t.shape[0]:  # a bare [out] would broadcast over the columns
+            scale = scale.reshape(-1, *([1] * (t.ndim - 1)))
         t = t.to(torch.float32) * scale.to(torch.float32)
     if t.dtype in FLOAT8:
         t = t.to(torch.float32)
@@ -475,6 +478,25 @@ def place_text_encoder(model, device: str):
 
 
 MOSS_TOKENIZER_MIN_VOCAB = 200_000  # Qwen3.5's tokenizer has 248k tokens; Qwen3-VL's (Krea 2, FIBO 2.0) 152k
+
+
+def has_tokenizer(folder: Path) -> bool:
+    """A tokenizer folder this app downloaded holds its vocabulary too: the small config arrives before the 11 MB
+    tokenizer.json, so after an interrupted download it can stand alone."""
+    return all((Path(folder) / f).is_file() for f in ("tokenizer.json", "tokenizer_config.json"))
+
+
+def copy_whole(sources: dict[str, Path], folder: Path) -> None:
+    """Copy {name: source file} into `folder` in this order, each under a temporary name and then moved into place: a
+    copy cut short (a full disk, the app closed) leaves no file that looks finished."""
+    folder.mkdir(parents=True, exist_ok=True)
+    for name, src in sources.items():
+        tmp = folder / f"{name}.{os.getpid()}.tmp"
+        try:
+            tmp.write_bytes(Path(src).read_bytes())
+            os.replace(tmp, folder / name)
+        finally:
+            tmp.unlink(missing_ok=True)
 
 
 def resolve_tokenizer(tokenizer_path: str, models_dir: str = "models") -> Path:

@@ -223,6 +223,23 @@ def _files_run(run: Run, what: str) -> Path:
     return Path(folder)
 
 
+class QueueUnread(Exception):
+    """The run queue cannot be read now: which folders its waiting runs use is not known."""
+
+
+def names_in_use(hooks: Hooks) -> set[str]:
+    """The job names a running or waiting run uses, for a caller that deletes or moves files. webui.busy_job_names
+    takes a queue file that is locked or damaged for an empty one; here that raises QueueUnread."""
+    waiting: list = []
+    if hooks.queue is not None:
+        try:
+            waiting = hooks.queue().snapshot(strict=True)["waiting"]
+        except (OSError, ValueError) as e:
+            raise QueueUnread(str(e)) from e
+    names = set(hooks.busy_job_names()) if hooks.busy_job_names is not None else set()
+    return names | {str(e["job"]) for e in waiting if e.get("job")}
+
+
 def trim_plan_view(plan) -> dict:
     return {"refused": plan.refused or None, "keep": plan.keep, "count": plan.count, "bytes": plan.bytes,
             "gb": round(plan.gb, 3), "target": plan.target.name if plan.target else None,
@@ -240,7 +257,12 @@ def trim(run: Run, hooks: Hooks, keep, apply) -> dict:
     if run.live():
         raise state_error("Keep newest: this run is running now.")
     folder = _files_run(run, "Keep newest")
-    busy = _need(hooks.busy_job_names, "Keep newest")()
+    _need(hooks.busy_job_names, "Keep newest")
+    try:
+        busy = names_in_use(hooks)
+    except QueueUnread:
+        raise state_error("Keep newest: the run queue cannot be read, so a waiting run may need these files. Nothing "
+                          "was moved. Try again in a minute.") from None
     plan = T.trim_checkpoints(folder, keep, busy, not apply)
     if apply and plan.refused and not plan.moved and not plan.move:
         raise state_error(plan.refused)

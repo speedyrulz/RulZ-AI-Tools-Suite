@@ -33,11 +33,20 @@ const errCode = (e: unknown): string | undefined => (e as { code?: string } | nu
  * file it did not create: the data goes to a temp file first, which is then hard-linked to `dest` (fails if dest
  * exists). Folders without hard links (exFAT, some network shares) get an exclusive copy instead.
  */
-export async function createExclusive(dest: string, data: Uint8Array | string): Promise<boolean> {
+export function createExclusive(dest: string, data: Uint8Array | string): Promise<boolean> {
+  return createWith(dest, (tmp) => writeFile(tmp, data, { flag: 'wx' }))
+}
+
+/** The same with a copy of `from`. */
+export function copyExclusive(dest: string, from: string): Promise<boolean> {
+  return createWith(dest, (tmp) => copyFile(from, tmp, constants.COPYFILE_EXCL))
+}
+
+async function createWith(dest: string, write: (tmp: string) => Promise<void>): Promise<boolean> {
   await mkdir(dirname(dest), { recursive: true })
   const tmp = `${dest}.${process.pid}.${++tmpCounter}.tmp`
-  await writeFile(tmp, data, { flag: 'wx' })
   try {
+    await write(tmp)
     try {
       await link(tmp, dest)
       return true

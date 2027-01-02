@@ -393,6 +393,35 @@ What it needs:
 - On the server: the **WAS node suite** (the `WASPikaH3FlexLoRA` and `WASPikaH3FlexSampling` nodes) and the **Pika H3
   Flex adapter** file in the server's `loras` folder. The recipe check names whatever is missing.
 
+### Upscale a clip
+
+Open a clip in the Gallery and press **Upscale**, or select several clips there. Choose **Full HD** or **2K** and **Fast** or
+**Full**. [RulZ Video Upscaler](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Video-Upscaler) on the same PC makes
+the clip larger and sharper. The result is a new clip in the Gallery with an **Upscaled** badge; **Show original** and **Show
+upscaled clip** lead from one to the other. To have it done by itself, switch on **Upscale new clips** on the Video page.
+
+- It needs RulZ Video Upscaler 0.5.0 or newer. Do one upscale in its own window first: it asks for the license and
+  downloads the models there. RulZ Render never agrees to a license or downloads models for you.
+- An upscale takes minutes to hours. The Queue page shows each clip with its progress, **Cancel** and **Try again**.
+
+<details>
+<summary>How it shares the graphics card, and the limits</summary>
+
+Clips are upscaled one at a time. Each starts once no ComfyUI on this PC has had anything to do for 10 seconds, whoever gave
+it work. RulZ Render then asks ComfyUI to unload its models and keeps its own jobs for this PC waiting until the clip is
+done; waiting jobs go before the next clip. Rented cards and other computers go on working. RulZ Render cannot stop
+another program from using ComfyUI meanwhile.
+
+RulZ Render starts the upscaler minimized when it does not run, and closes it afterwards if nobody else used it. An
+upscaler you opened yourself stays open and only gives the graphics memory back (from its version 0.6.1). A render of
+your own in it is never stopped: the clip waits. If you close RulZ Render, the upscale goes on and its result is fetched
+at the next start.
+
+An upscaled clip cannot be extended or upscaled again. LoRA test clips are not upscaled by the switch, and neither are clips from
+the Workflows page; those can be upscaled by hand. The phone shows upscaled clips but cannot start an upscale.
+
+</details>
+
 <details>
 <summary>Clips in the Gallery</summary>
 
@@ -612,8 +641,8 @@ Render, as before.
   memory** button, on the Queue page and under the live preview.
 
   It asks ComfyUI, and any other idle server on the same PC, to unload its models; the job then starts by itself once
-  enough RAM is free. RulZ Render never does this on your own servers without that click, and never while a job runs or
-  waits there.
+  enough RAM is free. RulZ Render does this on your own servers only after that click, or before it upscales a clip (see
+  [Upscale a clip](#upscale-a-clip)), and never while a job runs or waits there.
 
   If it was not enough, the job says so. (A rented card, which runs nothing else, is emptied without asking.)
 - **Models already loaded.** A server that just finished a RulZ Render job with the same models gets the next one first,
@@ -667,4 +696,6 @@ npm run build:win  # Windows installer
 
 `STUDIO_NO_SERVERS=1` starts the app without contacting any server. In a run from source, `STUDIO_TRAINER_DIR`,
 `STUDIO_TRAINER_PYTHON` and `STUDIO_TRAINER_MODELS` point the likeness scores at another RulZ AI Trainer. What the two
-apps say to each other is in RulZ AI Trainer's `docs/score-contract.md`.
+apps say to each other is in RulZ AI Trainer's `docs/score-contract.md`. `STUDIO_UPSCALER_APP` (a program, or the source
+folder of RulZ Video Upscaler) and `STUDIO_UPSCALER_DATA` (its data folder) do the same for the upscaler, whose side is in
+its `docs/commands.md`.

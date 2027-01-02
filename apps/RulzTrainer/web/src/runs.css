@@ -32,7 +32,8 @@
 :root:not([data-theme="light"]) .rz-btn--primary:hover:not(:disabled):not([aria-disabled="true"]) { background: color-mix(in srgb, var(--accent) 86%, var(--bg)); }
 .rz-btn--sm .rz-icon, .rz-iconbtn--sm .rz-icon { width: var(--icon-sm); height: var(--icon-sm); }
 
-/* dialog over the page (the guide's Dialog look) */
+/* dialog over the page (the guide's Dialog look); its buttons go to a second row when they do not fit (a phone) */
+.rz-dialog__foot { flex-wrap: wrap; }
 .rz-overlay { position: fixed; inset: 0; z-index: 90; display: flex; align-items: center; justify-content: center; padding: var(--space-4); background: var(--scrim); }
 .rz-overlay .rz-dialog__title, .rz-overlay .rz-dialog__desc { overflow-wrap: anywhere; }
 .rz-overlay .rz-dialog { max-height: calc(100vh - var(--space-8)); overflow: auto; }
@@ -199,7 +200,8 @@
 .cv-region .cv-chart { height: 240px; }
 .cv-cfg { display: inline-flex; align-items: center; gap: var(--space-2); margin-bottom: var(--space-2); }
 .cv-cfg .rz-select { width: 280px; height: var(--control-sm); }
-.cv-tablewrap { overflow-x: auto; }
+/* (positioned, so a header only a screen reader hears stays inside the box and does not widen the page) */
+.cv-tablewrap { position: relative; overflow-x: auto; }
 .cv-table { font: var(--text-caption); width: 100%; border-collapse: collapse; }
 .cv-table th { font: var(--text-caption); text-align: right; font-weight: 600; color: var(--muted); padding: var(--space-2) var(--space-2\.5); border-bottom: 1px solid var(--border); white-space: nowrap; }
 .cv-table .rz-tnum { white-space: nowrap; }
@@ -251,6 +253,8 @@
 .fv-btns { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--space-2); }
 .fv-act { text-align: right; white-space: nowrap; }
 .fv-act > * + * { margin-left: var(--space-2); }
+.fv-file { min-width: 200px; }
+.cv-table .fv-more td { border-bottom: 0; padding-bottom: 0; }
 .fv-best { margin-left: var(--space-2); vertical-align: middle; }
 .fv-of { font: var(--text-caption); color: var(--muted); }
 .fv-keep { width: 100px; }
@@ -281,6 +285,7 @@
 .st-count { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; padding: var(--space-2) var(--space-2\.5); border: 1px solid var(--border-strong); border-radius: var(--radius-lg); background: var(--bg); font: var(--text-ui); }
 .st-note { display: flex; align-items: center; gap: var(--space-2); margin: 0; color: var(--text); font: var(--text-caption); overflow-wrap: anywhere; }
 .st-err { display: flex; align-items: center; gap: var(--space-2); margin: 0; color: var(--danger-text); font: var(--text-caption); }
+.st-body .rz-input[aria-invalid="true"] { border-color: var(--danger); }
 .st-path { overflow-wrap: anywhere; }
 .st-pathrow { display: flex; gap: var(--space-2); align-items: center; }
 .st-body .rz-input, .st-body .rz-select, .st-body .mv-f { width: 100%; }
@@ -301,9 +306,13 @@
   .mv-f .rz-select { min-width: 140px; }
   .rs-row { grid-template-columns: 1fr; gap: 0; }
   .st-grid { grid-template-columns: 1fr; }
-  .fv-act { white-space: normal; }
+  .cv-table .fv-act { text-align: left; white-space: normal; }
+  .fv-act > * { margin: 0 var(--space-2) 0 0; }
+  .fv-act > * + * { margin-left: 0; }
   .rn-qbar { margin-left: var(--space-1); }
 }
+/* a name keeps its room on a small window: the buttons take a second line before they leave the card */
+@media (max-width: 1239.98px) and (min-width: 700px) { .fv-act { white-space: normal; } .fv-act > * { margin-bottom: var(--space-1); } }
 .fv-grouprow th { padding-top: var(--space-2); color: var(--muted); font-weight: 600; }
 /* Touch targets: every hit area is the guide's control-lg (the tick box stays 18px to look at, inside a bigger hit area). */
 @media (pointer: coarse), (max-width: 699.98px) {

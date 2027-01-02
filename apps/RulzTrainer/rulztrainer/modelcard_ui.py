@@ -97,7 +97,7 @@ async def open_for_job(job_dir, name: str, image_url) -> None:
             title.value, repo_file.value, trigger.value = opts.title, opts.repo_file, opts.trigger_word
             lic.value, lic_name.value, lic_link.value = opts.license_id, opts.license_name, opts.license_link
             widget.value = ""
-            sc = modelcard.matching_scores(job_dir, d["scored_step"])
+            sc = modelcard.matching_scores(job_dir, d["scored_step"], file=d["name"])
             scores_note.text = ("Scores recorded at this step: " + ", ".join(f"{k} {v:.3g}" for k, v in sc.items())
                                 if sc else "None recorded for this step.")
             fill_thumbs()

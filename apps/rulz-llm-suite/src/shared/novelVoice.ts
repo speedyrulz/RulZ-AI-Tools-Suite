@@ -2,6 +2,7 @@
 // any case) up to the next heading of the same or a higher level. Pure and free of node: imports, because the
 // renderer edits the entry buffer with these. Design: docs/writing-mode-design.md, "Voice notes".
 import { splitParagraphs } from './novelText'
+import { cutAt } from './tools'
 
 const NOTE_MAX = 500
 
@@ -96,7 +97,7 @@ function majorityEol(text: string, fallback: string): string {
 function cleanNote(note: string): string {
   let text = note.replace(/\s+/g, ' ').trim()
   text = text.replace(/^#+\s*/, '')
-  if (text.length > NOTE_MAX) text = text.slice(0, NOTE_MAX).trimEnd()
+  if (text.length > NOTE_MAX) text = text.slice(0, cutAt(text, NOTE_MAX)).trimEnd()
   return text
 }
 
@@ -143,7 +144,7 @@ export function appendVoiceNote(fileText: string, note: string): string {
 function cut(text: string, max: number): string {
   if (text.length <= max) return text
   if (max <= 1) return ''
-  return `${text.slice(0, max - 1).trimEnd()}…`
+  return `${text.slice(0, cutAt(text, max - 1)).trimEnd()}…`
 }
 
 // Cuts a block of lines to `max` characters at a line end where it can.

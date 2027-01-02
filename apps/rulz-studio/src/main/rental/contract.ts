@@ -40,8 +40,9 @@ export interface RentalService extends RentalApi {
   begin(deps: RentalDeps): Promise<void>
   /** The rental as a server, once its ComfyUI has answered; undefined with no rental, before that and after it stopped. */
   server(): ServerConfig | undefined
-  /** Why a server id of a rental cannot take jobs now: `wait` while it can come back by itself, `gone` when it cannot. */
-  unavailable(serverId: string): { state: 'wait' | 'gone'; reason: string } | null
+  /** Why a server id of a rental cannot take jobs now: `wait` while it can come back by itself, `gone` when it cannot.
+   *  `down`: it may still come back, but has been away for so long that its jobs end. They would keep it until its limit. */
+  unavailable(serverId: string): { state: 'wait' | 'down' | 'gone'; reason: string } | null
   /** Asks for files; starts the uploads that are needed. Called again at every look of the queue. */
   files(serverId: string, refs: readonly RentalFileRef[]): RentalFiles
   /** Whether a rental can get this model file from the shipped list. Only looks; starts nothing. LoRAs are not in it. */

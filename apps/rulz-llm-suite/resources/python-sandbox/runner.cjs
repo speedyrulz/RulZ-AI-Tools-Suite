@@ -38,9 +38,11 @@ async function main() {
   const { loadPyodide } = require(require('path').join(pyodideDir, 'pyodide.js'))
   let stdout = ''
   let stderr = ''
+  // Once the text is full, a line costs nothing: joining it first would copy the whole text for every line.
+  const grow = (text, s) => (text.length >= MAX_OUT ? text : text + (s + '\n').slice(0, MAX_OUT - text.length))
   const add = (which) => (s) => {
-    if (which === 'out') stdout = (stdout + s + '\n').slice(0, MAX_OUT)
-    else stderr = (stderr + s + '\n').slice(0, MAX_OUT)
+    if (which === 'out') stdout = grow(stdout, s)
+    else stderr = grow(stderr, s)
   }
   const py = await loadPyodide({ indexURL: pyodideDir + require('path').sep, stdout: add('out'), stderr: add('err'), env: { HOME: '/home/pyodide' } })
   // Lock down: nothing of Node is reachable from Python after this.

@@ -28,7 +28,7 @@ ul { padding: 0; list-style: none; }
 .vu-skip:focus { transform: none; }
 
 /* ---------- the frame ---------- */
-:root { --panel-width: 372px; }
+:root { --panel-width: 372px; --helper-width: 372px; }
 #root { height: 100vh; display: grid; grid-template-columns: var(--rail-width-collapsed) minmax(0, 1fr); }
 .vu-rail { min-height: 0; position: relative; z-index: 30; }
 .vu-rail .rz-rail { height: 100%; }
@@ -72,7 +72,7 @@ ul { padding: 0; list-style: none; }
 
 .vu-options { display: flex; flex-direction: column; gap: var(--space-2); }
 .vu-options--row { display: grid; grid-template-columns: 1fr 1fr; }
-.vu-option { display: flex; align-items: flex-start; gap: var(--space-3); padding: var(--space-2\.5) var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--panel); text-align: left; cursor: pointer; }
+.vu-option { position: relative; display: flex; align-items: flex-start; gap: var(--space-3); padding: var(--space-2\.5) var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--panel); text-align: left; cursor: pointer; }
 .vu-option:hover { border-color: var(--border-strong); }
 .vu-option[aria-checked="true"] { border-color: var(--accent); background: var(--panel-2); box-shadow: inset 0 0 0 1px var(--accent); }
 .vu-option[aria-disabled="true"] { cursor: not-allowed; border-style: dashed; background: transparent; }
@@ -84,9 +84,14 @@ ul { padding: 0; list-style: none; }
 .vu-option__title .rz-badge { height: 24px; padding: 0 var(--space-2); }
 .vu-option__text { font: var(--text-ui); color: var(--muted); font-variant-numeric: tabular-nums; }
 .vu-option[aria-checked="true"] .vu-option__text { color: var(--body); }
+/* Where the keyboard can be on another one than the chosen, the sign tells them apart: the ring of the focus is as red as the border. */
+.vu-option__on { position: absolute; right: var(--space-2\.5); bottom: var(--space-2\.5); display: grid; place-items: center; width: 22px; height: 22px; border-radius: var(--radius-full); background: var(--accent); color: var(--accent-fg); }
+.vu-option__on .rz-icon { width: 14px; height: 14px; stroke-width: 3; }
 
 /* ---------- Upscale, with a file open ---------- */
-.vu-work { height: 100%; display: grid; grid-template-columns: minmax(0, 1fr) var(--panel-width); }
+.vu-work { height: 100%; display: grid; grid-template-columns: minmax(0, 1fr) var(--panel-width); grid-template-rows: minmax(0, 1fr) auto; }
+.vu-work.is-empty:not(.has-helper) { grid-template-columns: minmax(0, 1fr); }
+.vu-main, .vu-empty { grid-area: 1 / 1 / -1 / auto; }
 .vu-main { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; min-height: 0; padding: var(--space-3) var(--space-4) var(--space-3); }
 .vu-head { display: flex; align-items: center; gap: var(--space-2); flex: none; min-height: 48px; }
 .vu-head__name { font: var(--text-comfortable-label); color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -157,7 +162,8 @@ ul { padding: 0; list-style: none; }
 .vu-shot__tick[aria-checked="false"] { background: var(--panel); }
 
 /* ---------- the right column ---------- */
-.vu-panel { display: flex; flex-direction: column; min-height: 0; border-left: 1px solid var(--border); background: var(--panel); }
+/* Its two rows are those of the page, so that the helper can lie over the upper one and leave Start and Stop in view. */
+.vu-panel { grid-area: 1 / 2 / -1 / auto; display: grid; grid-template-rows: subgrid; min-height: 0; border-left: 1px solid var(--border); background: var(--panel); }
 .vu-panel__scroll { flex: 1 1 0; min-height: 0; overflow: hidden auto; padding: 0 var(--space-5); scrollbar-width: thin; }
 .vu-section { display: flex; flex-direction: column; gap: var(--space-2\.5); padding: var(--space-4) 0; }
 .vu-section + .vu-section { border-top: 1px solid var(--border); }
@@ -197,6 +203,69 @@ ul { padding: 0; list-style: none; }
 .vu-copy { display: flex; gap: var(--space-2); }
 .vu-copy .rz-btn { padding: 0 var(--space-3); }
 
+/* ---------- the helper ---------- */
+.vu-helper { grid-area: 1 / 2; z-index: 2; display: flex; flex-direction: column; min-width: 0; min-height: 0; border-left: 1px solid var(--border); background: var(--panel); }
+.vu-work.is-empty .vu-helper { grid-row: 1 / -1; }
+.vu-helperbtn { position: relative; }
+.vu-helperbtn[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); }
+.vu-helperbtn__dot { position: absolute; top: -5px; right: -5px; width: 14px; height: 14px; border: 2px solid var(--bg); border-radius: var(--radius-full); background: var(--accent); }
+.vu-helper__head { flex: none; display: flex; align-items: center; gap: var(--space-1); padding: var(--space-2\.5) var(--space-3) var(--space-2\.5) var(--space-5); border-bottom: 1px solid var(--border); }
+.vu-helper__head > .rz-iconbtn:first-child { margin-left: calc(-1 * var(--space-3)); }
+.vu-helper__head h2 { font: var(--text-comfortable-label); color: var(--text); }
+.vu-helper__head .rz-iconbtn[aria-pressed="true"] { background: var(--panel-2); color: var(--text); }
+.vu-helper__place { display: flex; align-items: center; gap: var(--space-1\.5); min-width: 0; font: var(--text-caption); color: var(--body); }
+.vu-helper__place .rz-icon { width: 14px; height: 14px; }
+/* Its own background: without a graphics card Chromium leaves parts of the setup standing behind the talk. */
+.vu-helper__scroll { background: var(--panel); flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; gap: var(--space-3); overflow: hidden auto; padding: var(--space-4) var(--space-5); scrollbar-width: thin; }
+.vu-helper__scroll:focus-visible { outline-offset: -3px; }
+.vu-helper__scroll > * { flex: none; }
+.vu-helper__scroll h3 { font: var(--text-comfortable-label); color: var(--text); }
+.vu-helper h3:focus { outline: none; }
+.vu-helper__setup { gap: var(--space-5); }
+.vu-helper__setup h4 { font: var(--text-body); font-weight: 600; margin: 0; color: var(--text); }
+.vu-helper__line { display: flex; gap: var(--space-2); }
+.vu-helper__line .rz-btn { padding: 0 var(--space-3); }
+.vu-agree { display: flex; flex-direction: column; gap: var(--space-2\.5); padding: var(--space-4); border: 1px solid var(--border-strong); border-radius: var(--radius-lg); font: var(--text-ui); color: var(--body); }
+.vu-agree h3 { display: flex; align-items: center; gap: var(--space-2); overflow-wrap: anywhere; }
+.vu-agree .vu-list { font: var(--text-ui); gap: var(--space-1); }
+.vu-models { display: flex; flex-direction: column; max-height: 232px; overflow: auto; padding: var(--space-1); border: 1px solid var(--border); border-radius: var(--radius-lg); scrollbar-width: thin; }
+.vu-models__note { padding: var(--space-2) var(--space-2\.5); }
+.vu-model { display: flex; align-items: center; gap: var(--space-2); width: 100%; min-height: 38px; padding: var(--space-1) var(--space-2\.5); border: 0; border-radius: var(--radius-md); background: none; color: var(--body); font: var(--text-ui); text-align: left; cursor: pointer; }
+.vu-model span { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.vu-model:hover { background: var(--hover); }
+.vu-model:focus-visible { outline-offset: -2px; }
+.vu-model[aria-pressed="true"] { background: var(--panel-2); color: var(--text); font-weight: 600; }
+
+.vu-helper__hello { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-3); }
+.vu-examples { display: flex; flex-direction: column; gap: var(--space-2); width: 100%; }
+.vu-example { width: 100%; padding: var(--space-2\.5) var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-lg); background: none; color: var(--body); font: var(--text-ui); text-align: left; cursor: pointer; }
+.vu-example:hover { border-color: var(--border-strong); color: var(--text); }
+.vu-talk { display: flex; flex-direction: column; gap: var(--space-3); margin: 0; padding: 0; list-style: none; }
+.vu-say { max-width: 92%; white-space: pre-wrap; overflow-wrap: anywhere; font: var(--text-body); color: var(--text); }
+.vu-say--person { align-self: flex-end; padding: var(--space-2) var(--space-3); border-radius: var(--radius-xl) var(--radius-xl) var(--radius-sm) var(--radius-xl); background: var(--panel-2); }
+.vu-say--helper { align-self: flex-start; padding: var(--space-2) var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-xl) var(--radius-xl) var(--radius-xl) var(--radius-sm); }
+.vu-step, .vu-note { display: flex; align-items: flex-start; gap: var(--space-2); font: var(--text-ui); color: var(--muted); overflow-wrap: anywhere; }
+.vu-step .rz-icon, .vu-note .rz-icon { width: var(--icon-sm); height: var(--icon-sm); margin-top: 2px; }
+.vu-step--done > .rz-icon { color: var(--ok-text); }
+.vu-step--refused > .rz-icon { color: var(--warn-text); }
+.vu-step .rz-btn { height: 30px; margin-top: -3px; padding: 0 var(--space-2\.5); }
+.vu-step .rz-btn .rz-icon { margin: 0; }
+.vu-step__back { flex: none; color: var(--body); font-weight: 600; }
+.vu-note--error { color: var(--danger-text); }
+.vu-helper__busy { display: flex; align-items: center; gap: var(--space-2); font: var(--text-ui); color: var(--muted); }
+.vu-helper__busy .rz-icon { width: var(--icon-sm); height: var(--icon-sm); }
+.vu-helper__foot { flex: none; display: flex; flex-direction: column; gap: var(--space-2); max-height: 70%; padding: var(--space-3) var(--space-5); border-top: 1px solid var(--border); }
+.vu-ask { display: flex; flex-direction: column; gap: var(--space-2\.5); min-height: 0; padding: var(--space-3) var(--space-4); border: 1px solid var(--accent); border-radius: var(--radius-lg); background: var(--panel-2); }
+.vu-ask h3 { font: var(--text-body); font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
+.vu-ask__lines { display: flex; flex-direction: column; gap: var(--space-1); min-height: 0; overflow: auto; font: var(--text-ui); color: var(--body); overflow-wrap: anywhere; scrollbar-width: thin; }
+.vu-ask .vu-row { flex: none; }
+.vu-write { flex: none; display: flex; align-items: flex-end; gap: var(--space-2); }
+.vu-write__text { flex: 1 1 auto; height: auto; min-height: 60px; max-height: 148px; padding: var(--space-2) var(--space-3); resize: none; field-sizing: content; font: var(--text-body); scrollbar-width: thin; }
+.vu-write__go { flex: none; width: 44px; height: 44px; }
+.vu-write__go .lucide-square { width: 16px; height: 16px; fill: currentColor; }
+[data-density="comfortable"] .vu-write__go { padding: 0; }
+.vu-helper__hint { font: var(--text-caption); color: var(--muted); }
+
 /* ---------- a running and an ended render ---------- */
 .vu-job { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
 .vu-job__top { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-3); }
@@ -212,7 +281,8 @@ ul { padding: 0; list-style: none; }
 .vu-job__close { position: absolute; top: 2px; right: 2px; }
 
 /* ---------- Upscale, empty ---------- */
-.vu-empty { height: 100%; overflow: auto; display: grid; }
+.vu-empty { position: relative; height: 100%; overflow: auto; display: grid; }
+.vu-empty__bar { position: absolute; top: var(--space-3); right: var(--space-4); z-index: 1; }
 .vu-empty__in { width: min(960px, 100%); margin: auto; padding: var(--space-8); display: flex; flex-direction: column; gap: var(--space-6); }
 .vu-setup { flex-direction: row; align-items: center; gap: var(--space-4); padding: var(--space-5); border-color: var(--border-strong); }
 .vu-setup h2 { font: var(--text-comfortable-label); }
@@ -330,7 +400,9 @@ ul { padding: 0; list-style: none; }
 .vu-log { margin: 0; padding: var(--space-3); border-radius: var(--radius-lg); background: var(--code-bg); color: var(--body); font: var(--text-code); white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto; height: min(56vh, 560px); }
 .vu-toasts { position: fixed; right: var(--space-6); bottom: var(--space-6); z-index: 120; display: flex; flex-direction: column; align-items: flex-end; gap: var(--space-2); }
 /* Over the picture where there is one, as everything around it has buttons. */
-body:has(.vu-work) .vu-toasts { left: var(--rail-width-collapsed); right: var(--panel-width); top: 88px; bottom: auto; align-items: center; pointer-events: none; }
+body:has(.vu-main) .vu-toasts { left: var(--rail-width-collapsed); right: var(--panel-width); top: 88px; bottom: auto; align-items: center; pointer-events: none; }
+/* Without a file the field of the helper is where the messages would be. */
+body:has(.is-empty.has-helper) .vu-toasts { right: calc(var(--helper-width) + var(--space-6)); }
 body:has(.vu-compare) .vu-toasts { left: var(--rail-width-collapsed); right: 0; top: 144px; bottom: auto; align-items: center; pointer-events: none; }
 .vu-toasts > * { pointer-events: auto; }
 /* Beside a dialog, so that none of its buttons is covered. */
@@ -338,15 +410,23 @@ body:has(.vu-dialog:not(.vu-dialog--wide)) .vu-toasts { left: var(--space-3); ri
 body:has(.vu-dialog:not(.vu-dialog--wide)) .vu-toasts .rz-toast { min-width: 0; max-width: none; }
 
 @media (max-width: 1180px) {
-  :root { --panel-width: 360px; }
+  :root { --panel-width: 360px; --helper-width: 360px; }
   .vu-time--frame { display: none; }
   /* The places of a box go by frames, so these are more use than the time. */
   .vu-transport.is-counting .vu-time { display: none; }
   .vu-transport.is-counting .vu-time--frame { display: inline; }
   .vu-page { padding-inline: var(--space-6); }
 }
+/* A column of its own for the helper. The same number is in UpscalePage.tsx. */
+@media (min-width: 1500px) {
+  .vu-work.has-helper { grid-template-columns: minmax(0, 1fr) var(--helper-width) var(--panel-width); }
+  .vu-work.has-helper.is-empty { grid-template-columns: minmax(0, 1fr) var(--helper-width); }
+  .has-helper .vu-helper { grid-row: 1 / -1; }
+  .has-helper .vu-panel { grid-column: 3; }
+  body:has(.vu-main):has(.vu-helper) .vu-toasts { right: calc(var(--helper-width) + var(--panel-width)); }
+}
 @media (min-width: 1700px) {
-  :root { --panel-width: 420px; }
+  :root { --panel-width: 420px; --helper-width: 420px; }
   .vu-shot { width: 152px; }
 }
 /* a low window: the picture gets the room */
@@ -359,7 +439,7 @@ body:has(.vu-dialog:not(.vu-dialog--wide)) .vu-toasts .rz-toast { min-width: 0; 
 /* A contrast theme of Windows takes away backgrounds and shadows, which say here what is chosen, how far something is and where a
    switch is. */
 @media (forced-colors: active) {
-  .vu-option[aria-checked="true"], .rz-seg__b[aria-pressed="true"], .rz-chip[aria-pressed="true"], .vu-zoom .rz-chip[aria-pressed="true"] {
+  .vu-option[aria-checked="true"], .rz-seg__b[aria-pressed="true"], .rz-chip[aria-pressed="true"], .vu-zoom .rz-chip[aria-pressed="true"], .vu-helperbtn[aria-pressed="true"], .vu-model[aria-pressed="true"] {
     forced-color-adjust: none; border-color: Highlight; background: Highlight; color: HighlightText; box-shadow: none;
   }
   .vu-option[aria-checked="true"] :is(.vu-option__title, .vu-option__text, .vu-option__icon) { color: HighlightText; }

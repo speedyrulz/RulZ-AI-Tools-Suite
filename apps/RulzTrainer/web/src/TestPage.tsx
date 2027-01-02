@@ -213,6 +213,9 @@ export function TestPage({ where, id }: { where: string; id: string }) {
   }, [v, ordered, extra])
   const openIndex = openAt == null ? -1 : viewer.keys.indexOf(openAt)
 
+  // why it failed or was refused: in the error look, not as one of the notes
+  const whyEnded = v?.state === 'failed' ? v.error : v?.state === 'refused' ? v.reason || v.error : null
+
   const back = `/app/compare${search}`
   const measured = !!v?.results?.measures // false for a test of an older Trainer: none of the measures is shown
 
@@ -266,7 +269,9 @@ export function TestPage({ where, id }: { where: string; id: string }) {
             {t.gone && <p className="cp-banner tr-note" role="alert">This test is gone: the Trainer no longer has it. What is shown is the last answer.</p>}
             {t.refreshError && !t.gone && <p className="cp-banner tr-note" role="status">{t.refreshError} <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" onClick={t.reload}>Read again</button></p>}
             {t.gaveUp && <p className="cp-banner tr-note" role="status">{gaveUpText(v)} <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" onClick={t.reload}>Read again</button></p>}
-            {headerNotes(v).map((n) => <p key={n} className="cp-banner tr-note" role="note">{n}</p>)}
+            {headerNotes(v).map((n) => n === whyEnded
+              ? <p key={n} className="gp-err tr-note" role="alert"><I.Error className="rz-icon" aria-hidden /><span>{n}</span></p>
+              : <p key={n} className="cp-banner tr-note" role="note">{n}</p>)}
 
             {v.results && (
               <section className="rp-card tr-summary" aria-label="Result">

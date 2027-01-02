@@ -1,7 +1,7 @@
 // Dialogs for a run on a vast.ai instance: Stop run (confirmed with the job and instance the page showed; the server answers 202 and the outcome is remote.stop) and Download
 // now (which kinds, and where to: this PC or Google Drive). The same kinds dialog serves the Runs list's past Fleet runs.
 import { useEffect, useState } from 'react'
-import { ApiError, getJson, runPath, sendJson } from './api'
+import { getJson, runPath, sendJson } from './api'
 import { CheckBox, Dialog } from './ui'
 import { toast } from './toast'
 import { DEFAULT_KINDS, DOWNLOAD_KINDS, kindsToSend, onSalad, saladStopText, worded } from './remoteModel'
@@ -18,7 +18,7 @@ const DESC: Record<Destination, string> = {
   both: "The files are copied into the Fleet's downloads folder on this PC, and sent from the instance straight to Google Drive."
 }
 
-const errText = (e: unknown): string => (e instanceof ApiError ? e.message : 'The request failed')
+const errText = (e: unknown): string => (e instanceof Error ? e.message : 'The request failed')
 
 /** Which parts of the run to download, and where to once Google Drive was connected. `send` answers the text to show when
  * it worked, or throws the server's refusal. */

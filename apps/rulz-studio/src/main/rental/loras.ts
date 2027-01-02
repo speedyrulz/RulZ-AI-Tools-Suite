@@ -44,7 +44,21 @@ interface Entry {
   unreadSince: number
   done: number
   total: number
+  /** When a job last asked for it. */
+  askedAt: number
+  /** How long it has been wanted without getting any further. */
+  idleMs: number
+  /** The most of it that was sent when that was last progress, and how often it began again from nothing. */
+  best: number
+  again: number
+  /** Why the last try failed. */
+  why: string
+  /** Size and time of the file here when it was last looked at. */
+  version: string
 }
+
+/** What starts anew with another file, or another start of the job. */
+const FROM_NOTHING = { idleMs: 0, best: 0, again: 0, why: '' }
 
 /** A file that was looked at longer ago is looked at again before a job may use it: it can have been trained anew. */
 const FRESH_MS = 15_000
@@ -52,6 +66,14 @@ const MISSING_MS = 10_000
 const REFUSED_MS = 60_000
 /** A file this PC cannot read for this long ends the job: a rental costs money while it waits. */
 const UNREAD_MS = 5 * 60_000
+/** One that gets no further for this long ends its jobs, for the same reason. */
+const HOPELESS_MS = 30 * 60_000
+/** Jobs ask every few seconds; one that nobody asked for this long is not waited for. */
+const WANTED_MS = 60_000
+/** Less than this share of the file is no progress. */
+const STEP_THAT_COUNTS = 0.01
+/** So many times a file may begin again from nothing and count from there. */
+const AGAIN_THAT_COUNT = 2
 const PAUSES_MS = [15_000, 30_000, 60_000, 120_000, 300_000]
 /** Reasons of transfer.ts that waiting does not change. */
 const FOR_GOOD = /reads differently each time|is empty on this PC|does not fit on the rental/
@@ -69,6 +91,8 @@ export function remoteName(file: string): string | null {
 export class LoraSender {
   private readonly entries = new Map<string, Entry>()
   private queue: string[] = []
+  /** When an upload last got further. */
+  movedAt = 0
   private sending: { name: string; abort: AbortController } | null = null
 
   constructor(private readonly deps: LoraSenderDeps) {}
@@ -78,7 +102,8 @@ export class LoraSender {
     if (name === null) return refuse(`The LoRA name ${file.slice(0, 120)} cannot be used on a rental.`)
     const now = this.deps.now()
     const e = this.entries.get(name)
-    if (!e) return this.look(name, { file, state: 'looking', at: now, path: '', reason: '', fails: 0, nextAt: 0, unreadSince: 0, done: 0, total: 0 })
+    if (!e) return this.look(name, { file, state: 'looking', at: now, path: '', reason: '', fails: 0, nextAt: 0, unreadSince: 0, done: 0, total: 0, askedAt: now, version: '', ...FROM_NOTHING })
+    e.askedAt = now
     const age = now - e.at
     switch (e.state) {
       case 'here':
@@ -86,7 +111,7 @@ export class LoraSender {
       case 'missing':
         return age <= MISSING_MS ? refuse(`${name} is not on this PC, so it cannot be sent to the rental.`) : this.look(name, e)
       case 'refused':
-        return age <= REFUSED_MS ? refuse(e.reason) : this.look(name, e)
+        return age <= REFUSED_MS ? refuse(e.reason) : this.look(name, Object.assign(e, FROM_NOTHING))
       case 'failed':
         return now < e.nextAt ? wait(e.reason) : this.look(name, e)
       case 'sending':
@@ -96,6 +121,43 @@ export class LoraSender {
       case 'looking':
         return wait(`Checking ${name} on this PC`)
     }
+  }
+
+  /** Time has passed in which the rental could be reached. Gives up what is wanted and has got no further for too long. */
+  passed(ms: number): void {
+    const now = this.deps.now()
+    for (const [name, e] of this.entries) {
+      // One in the queue waits for another. That one counts even when its own job is gone: it holds them up.
+      const blocks = e.state === 'sending' && this.queue.length > 0
+      if ((e.state !== 'looking' && e.state !== 'sending' && e.state !== 'failed') || (now - e.askedAt > WANTED_MS && !blocks)) continue
+      e.idleMs += ms
+      if (e.idleMs < HOPELESS_MS) continue
+      const reason = `${name} could not be sent to the rental for ${HOPELESS_MS / 60_000} minutes: ${e.why || 'nothing of it arrived.'} Start the job again to try once more.`
+      // A new object: what still runs for the old one changes nothing any more.
+      this.entries.set(name, { ...e, state: 'refused', at: now, reason, fails: 0, unreadSince: 0, ...FROM_NOTHING })
+      this.deps.note(reason)
+      if (this.sending?.name !== name) continue
+      // It would hold up the others. What arrived stays there for the next try.
+      const { abort } = this.sending
+      this.sending = null
+      abort.abort()
+      this.deps.changed()
+      this.pump()
+    }
+  }
+
+  /** What was sent so far. Going on where an earlier try had been before is no progress. */
+  private sent(e: Entry, done: number, total: number): void {
+    if (done < e.done && e.again < AGAIN_THAT_COUNT) {
+      e.again++
+      e.best = done
+    }
+    if (done - e.best >= total * STEP_THAT_COUNTS) {
+      e.best = done
+      e.idleMs = 0
+      this.movedAt = this.deps.now()
+    }
+    Object.assign(e, { done, total })
   }
 
   /** Finds the file on this PC and compares it with what was sent. */
@@ -128,9 +190,11 @@ export class LoraSender {
       }
       const s = this.deps.sent().find((x) => x.name === name)
       if (s && s.size === stat.size && s.mtimeMs === stat.mtimeMs) {
-        e.state = 'here'
+        Object.assign(e, { state: 'here', idleMs: 0 })
         return
       }
+      const version = `${stat.size} ${stat.mtimeMs}`
+      if (e.version !== version) Object.assign(e, { version }, FROM_NOTHING)
       Object.assign(e, { state: 'queued', path, done: 0, total: stat.size })
       this.queue.push(name)
       this.pump()
@@ -160,18 +224,19 @@ export class LoraSender {
           signal: abort.signal,
           onProgress: (p) => {
             // Reading and checking count bytes as well; only what was sent is progress here.
-            if (p.stage.startsWith('Uploading') && this.sending === turn) Object.assign(e, { done: p.bytesDone, total: p.bytesTotal })
+            if (p.stage.startsWith('Uploading') && this.sending === turn) this.sent(e, p.bytesDone, p.bytesTotal)
           }
         })
         if (this.sending !== turn) return
         // The times from before the upload: a file that changed since then is sent again.
         this.deps.remember({ name, size: r.size, mtimeMs: before.mtimeMs, sha256: r.sha256 })
-        Object.assign(e, { state: 'here', at: this.deps.now(), fails: 0 })
+        Object.assign(e, { state: 'here', at: this.deps.now(), fails: 0, ...FROM_NOTHING })
         this.deps.note(`${name} is on the rental.`)
       } catch (err) {
         if (this.sending !== turn) return
         const why = this.deps.say(err)
         e.at = this.deps.now()
+        e.why = why
         if (FOR_GOOD.test(why)) Object.assign(e, { state: 'refused', reason: why })
         else {
           const pauseMs = PAUSES_MS[Math.min(e.fails, PAUSES_MS.length - 1)]

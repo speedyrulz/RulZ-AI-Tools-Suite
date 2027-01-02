@@ -2,7 +2,7 @@
 // A saved value is never shown: the box is a password box that is emptied after a save, and no text here repeats it.
 import { useCallback, useEffect, useState } from 'react'
 import * as I from './icons'
-import { ApiError, getJson, sendJson } from './api'
+import { getJson, sendJson } from './api'
 import { toast } from './toast'
 import { Dialog } from './ui'
 
@@ -25,7 +25,7 @@ export const KEYS_REMOVE_WARNING = 'The other RulZ apps and the vast.ai / Huggin
 const ELSEWHERE = 'Only from a browser on this PC'
 const ENV_REASON = 'This key comes from an environment variable. Remove it there; it cannot be removed here.'
 
-const errText = (e: unknown): string => (e instanceof ApiError ? e.message : 'The request failed')
+const errText = (e: unknown): string => (e instanceof Error ? e.message : 'The request failed')
 
 /** `removeNote`: what else a removal means (SaladCloud's key is this app's only, and has its row in the SaladCloud card). */
 export function KeyRow({ def, st, onChanged, removeNote = KEYS_REMOVE_WARNING }: { def: { id: KeyName; label: string }; st: KeyStatus; onChanged: () => void; removeNote?: string }) {
@@ -36,7 +36,7 @@ export function KeyRow({ def, st, onChanged, removeNote = KEYS_REMOVE_WARNING }:
   const off = !st.local
   const save = async () => {
     const token = value.trim()
-    if (!token) return
+    if (!token || busy) return
     setBusy(true)
     setError('')
     try {
@@ -72,7 +72,7 @@ export function KeyRow({ def, st, onChanged, removeNote = KEYS_REMOVE_WARNING }:
         <span className="kd-row__name">{def.label}</span>
         <span className={`rz-badge rz-badge--sm${st.set ? ' rz-badge--ok' : ''}`}>{st.set ? 'Set' : 'Not set'}</span>
       </div>
-      <p className="cv-hint kd-line">{st.line}</p>
+      {!(st.set === false && /not set\.?$/i.test(st.line)) && <p className="cv-hint kd-line">{st.line}</p>}
       <div className="kd-row__ctl">
         <input
           className="rz-input kd-input"
@@ -82,11 +82,12 @@ export function KeyRow({ def, st, onChanged, removeNote = KEYS_REMOVE_WARNING }:
           aria-label={`New ${def.label}`}
           placeholder={st.set ? 'Paste a new value to replace it' : 'Paste it here'}
           value={value}
-          disabled={off || busy}
+          disabled={off}
+          readOnly={busy}
           onChange={(e) => setValue(e.target.value)}
           onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void save() } }}
         />
-        <button type="button" className="rz-btn rz-btn--secondary" disabled={off || busy || !value.trim()} onClick={() => void save()}>Set</button>
+        <button type="button" className="rz-btn rz-btn--secondary" disabled={off} aria-disabled={busy || !value.trim() || undefined} onClick={() => void save()}>Set</button>
         <button type="button" className="rz-btn rz-btn--ghost" disabled={removeOff} onClick={() => setConfirm(true)}><I.Trash className="rz-icon" aria-hidden />Remove</button>
       </div>
       {off && <p className="st-off"><I.Info className="rz-icon" aria-hidden />{ELSEWHERE}</p>}

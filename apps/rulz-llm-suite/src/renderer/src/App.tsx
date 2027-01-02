@@ -29,6 +29,7 @@ import { DiscoverPage } from './pages/DiscoverPage'
 import { openTarget } from './hooks/usePageTarget'
 import { useShortcuts } from './hooks/useShortcuts'
 import { on } from './lib/api'
+import { watchDamagedFiles } from './lib/damagedFiles'
 import { useApp, type Page } from './stores/app'
 import { useChat } from './stores/chat'
 import { useModels } from './stores/models'
@@ -105,6 +106,7 @@ export function App() {
   useEffect(() => {
     if (!ready) return
     for (const msg of startFailures.current.splice(0)) toast.error(msg)
+    return watchDamagedFiles()
   }, [ready])
 
   if (!ready) {

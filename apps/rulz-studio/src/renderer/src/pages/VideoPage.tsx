@@ -12,6 +12,7 @@ import {
   VideoLoraStack,
   VideoPreview
 } from '../components/video/VideoPanels'
+import { AutoUpscaleCard } from '../components/upscale/AutoUpscaleCard'
 import { useCatalog } from '../stores/catalog'
 import { useVideo } from '../stores/video'
 import { onCtrlEnter } from '../lib/pageKeys'
@@ -51,17 +52,20 @@ export function VideoPage() {
                 The MiniMax H3 video recipes are not in this install.
               </EmptyState>
             ) : (
-              <fieldset disabled={submitting} className="m-0 min-w-0 space-y-4 border-0 p-0">
-                <NeedsNote />
-                {note && <p className="text-xs text-warn-text">{note}</p>}
-                <ReferenceCard />
-                <ClipCard />
-                <PromptCard />
-                <LengthSizeCard />
-                <VideoLoraStack />
-                <SeedCardGpu />
-                <AdvancedCard />
-              </fieldset>
+              <>
+                <fieldset disabled={submitting} className="min-w-0 space-y-4 border-0 p-0">
+                  <NeedsNote />
+                  {note && <p className="text-xs text-warn-text">{note}</p>}
+                  <ReferenceCard />
+                  <ClipCard />
+                  <PromptCard />
+                  <LengthSizeCard />
+                  <VideoLoraStack />
+                  <SeedCardGpu />
+                  <AdvancedCard />
+                </fieldset>
+                <AutoUpscaleCard />
+              </>
             )}
           </div>
           <VideoBar />

@@ -87,7 +87,9 @@ export interface JudgeIpcEvents {
 export function clipForJudge(text: string, max = 12000): string {
   if (text.length <= max) return text
   const half = Math.floor((max - 40) / 2)
-  return `${text.slice(0, half)}\n\n[... ${(text.length - 2 * half).toLocaleString()} characters left out ...]\n\n${text.slice(-half)}`
+  const head = cutAt(text, half)
+  const tail = cutAt(text, text.length - half)
+  return `${text.slice(0, head)}\n\n[... ${(tail - head).toLocaleString()} characters left out ...]\n\n${text.slice(tail)}`
 }
 
 /** The messages that ask the judge for a verdict. `first`/`second` are the answers in the order shown. */

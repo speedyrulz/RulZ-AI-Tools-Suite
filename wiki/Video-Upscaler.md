@@ -1,7 +1,7 @@
 # RulZ Video Upscaler
 
 A Windows app that makes videos and pictures bigger and sharper on your own NVIDIA card. Open a clip, pick what to do,
-press Start, then compare before and after. Nothing is uploaded: the work is done on your PC.
+press Start, then compare before and after. Your videos, pictures and photos are never uploaded: the work is done on your PC.
 
 **What to expect:** it was tested with real renders, mostly on one clip and one card, an RTX 4060 Ti with 16 GB.
 
@@ -18,6 +18,10 @@ press Start, then compare before and after. Nothing is uploaded: the work is don
 
 ## Recent versions
 
+- **0.6.1**: works with [RulZ Render](RulZ-Render#upscale-a-clip) 0.24.0, which sends its clips here with one click. The new command `release` gives the
+  graphics memory back without closing the app (`RulZ-Video-Upscaler-Setup-0.6.1.exe`).
+- **0.6.0**: adds a helper: say in words what you want, and a language model you choose sets it up. It can run on your PC or online, asks before a render, and
+  each change can be undone. Pictures and file names are never sent (`RulZ-Video-Upscaler-Setup-0.6.0.exe`).
 - **0.5.0**: adds a command line, `rulz-upscale`, which renders a whole folder of videos in a row, sets everything up that the window can, and lets an AI
   agent such as Claude Code use the app (`RulZ-Video-Upscaler-Setup-0.5.0.exe`).
 - **0.4.0**: a box can follow a face by itself. People and things can be remembered with their words and photo and used again in other videos.
@@ -38,7 +42,7 @@ press Start, then compare before and after. Nothing is uploaded: the work is don
 | Graphics card | NVIDIA RTX with driver 580 or newer. Tested on an RTX 4060 Ti with 16 GB, where a Full HD render left more than half of it free |
 | Main memory | About 45 GB were in use on the test PC during a render. PCs with 32 GB or less were not tried |
 | Free disk space | About 55 GB: about 10 GB for WanGP and its Python, about 43 GB for the models. TaoMate needs about 42 GB more |
-| Internet | For the setup only |
+| Internet | For the setup only, unless you choose an online server for the helper |
 
 ## Install
 
@@ -157,10 +161,10 @@ A box is cut out of the picture, enlarged, refined on its own and laid back with
 - The app recognizes nobody. It never compares faces, and it does not know who is in a video: you say so. For a person with a photo
   it asks whether they agreed.
 - **Where it is:** only on your PC, in the app's data folder (`%APPDATA%\RulZ Video Upscaler`), not locked with a password. Everyone who uses
-  your Windows account can open it there.
+  your Windows account can open it there. This list is never sent to a helper, but the name and words you put into a box are.
 - **Getting rid of it:** in **Settings**, **Forget** takes one entry away and, if you want, its photo out of all your videos. **Remove
-  everything** deletes all entries, all photos the app keeps and what you set up for every video. Results, your own files and saved project
-  files stay. Finished parts stay too and can show faces: remove them on the Engine page.
+  everything** deletes all entries, all photos the app keeps, what you set up for every video and the talk with the helper. Results, your own
+  files and saved project files stay. Finished parts stay too and can show faces: remove them on the Engine page.
 
 </details>
 
@@ -201,6 +205,35 @@ A box is cut out of the picture, enlarged, refined on its own and laid back with
 </details>
 
 <details>
+<summary>The helper: say in words what you want</summary>
+
+Press **Helper** above the picture, or Ctrl+K, and write for example "Put a box on every face and let it follow", "Make it 2K, and leave out the last shot" or
+"Lay real skin on the faces". A language model you choose sets it up in the app. It is off until you set it up. It was tried with a few small and free
+models: very small ones get things wrong, so look at what stands in the talk.
+
+- **You see what it does.** Every change stands in the talk with the app's own sentence, and each one can be undone. Below an answer that changed nothing the app says so.
+- **It asks before a render** and before it stops one. A card says what will happen and how much is downloaded, and nothing begins before you press the button.
+- **With Ollama:** install it, open the **Command Prompt** and get a model that can use tools, for example with `ollama pull qwen3:8b` (about 5 GB). Set the
+  context length in the settings of Ollama to 8192 or more. Then choose **Ollama** in the helper, press **Show its models**, pick it and press **Use this model**.
+- **With LM Studio:** download a model that can use tools, load it with a context length of 8192 or more and start the local server. Then choose **LM Studio**
+  in the helper and go on in the same way. **RulZ LLM Suite** works too: start the server on its **Developer** page.
+- **With an online server,** such as OpenRouter: you read what is sent, agree once for that server and put in your key. It can cost money.
+  - **Sent:** the words of the talk, what the app was told to do and its answers, the setup of the open file (size and length, settings, shots, faces as places, boxes
+    with their names and words and whether they have a photo, Real skin, the words for TaoMate and how many photos it has), whether the engine and its models are ready, how a render is doing or why it failed, and the date,
+    mode, size and length of results.
+  - **Never sent,** to any server: pictures, sound and photos, names of files and folders, the list of remembered people and things. A name and words you took from it are part of the box.
+- **Cloud models of Ollama** run on the internet, and their names mostly end with "cloud". The app does not use them under **Ollama**. For one of those choose **Another server**
+  with `https://ollama.com/v1`, where you see what is sent and agree first. Models that RulZ LLM Suite takes from OpenRouter or from a rented machine are not used under **RulZ LLM Suite** either.
+- **Another PC in your network:** choose **Another server** and type its number, such as `http://192.168.1.20:1234/v1`. A name that ends with `.local` does not work there.
+- **The graphics card:** a model on your PC and a render take turns. The helper waits while a render runs (not for Real skin by itself), and Ollama is asked to take its model off the card
+  before one begins. In other programs unload the model yourself when a render runs out of memory.
+- **It cannot** see the picture, open or save files, add photos, agree to a license or change the app's settings. The talk is gone when you close the app.
+
+The [README](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/blob/main/apps/rulz-video-upscaler/README.md#the-helper-say-it-in-words) explains each step.
+
+</details>
+
+<details>
 <summary>From the command line: whole folders, scripts and AI agents</summary>
 
 `rulz-upscale.cmd`, in the folder the app was installed to, lets you type what the app should do. It works in the same app, so you see everything in its
@@ -232,6 +265,7 @@ rulz-upscale --help
 | O or Ctrl+O | Open a video, a picture or a saved project |
 | Ctrl+Enter | Start |
 | Ctrl+S | Save the project as a file |
+| Ctrl+K | Open the helper, go into it, or close it |
 | Space | Play and pause |
 | Left, Right | One frame back or forward, with Shift 10 frames |
 | B | Add a box: click on the thing, or press Enter for one in the middle |
@@ -274,6 +308,7 @@ In the comparison:
 - Only faces are followed by themselves. The app does not know who somebody is, so after a cut you choose again.
 - TaoMate is experimental and for videos only.
 - Real skin gives every face the same skin, and does not find a face that is small or turned fully to the side.
+- The helper cannot see the picture, open files or add photos.
 - DLSS and Fast HDR were left out. The
   [README](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/blob/main/apps/rulz-video-upscaler/README.md#what-it-cannot-do-yet)
   says why.
@@ -294,7 +329,8 @@ In the comparison:
 - The skins of Real skin are made from
   [HSRD-100: 100 High-Quality 3D Human Scans Dataset](https://huggingface.co/datasets/digitalrealitylab/HSRD-100) by Digital Reality Lab, under
   [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Faces are followed with MediaPipe by Google (Apache License 2.0).
-- WanGP and the models are not part of the app. They are downloaded to your PC after you accepted their licenses. Neither
+- The language model of the helper is one you choose, with a license of its own. It is not part of the app.
+- WanGP and its models are not part of the app. They are downloaded to your PC after you accepted their licenses. Neither
   their makers nor Crisálida Pictures made this app or endorse it.
 
 ## Run it from source

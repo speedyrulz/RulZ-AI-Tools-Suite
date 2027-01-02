@@ -74,7 +74,7 @@ export function CloudPanel({ model, onDone }: { model: ModelEntry; onDone: () =>
             {GOES_TO_OPENROUTER} {info.free ? 'This model is free.' : 'Every message costs money; the daily limit on the OpenRouter page stops spending.'}
           </div>
         </div>
-        {!keySaved && <p className="text-xs text-warn">No OpenRouter key is saved yet. Save one on the OpenRouter page first.</p>}
+        {!keySaved && <p className="text-xs text-warn">There is no OpenRouter key to use. Save one on the OpenRouter page first.</p>}
         <Button size="sm" onClick={() => { onDone(); useApp.getState().setPage('openrouter') }}>
           Change limits on the OpenRouter page
         </Button>

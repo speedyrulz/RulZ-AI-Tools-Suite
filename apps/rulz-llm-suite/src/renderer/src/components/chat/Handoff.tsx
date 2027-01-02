@@ -98,7 +98,7 @@ export function HandoffDialogs() {
         }
       >
         <div className="space-y-3 px-5 py-4">
-          {handoff?.status === 'error' && <div className="rounded-md border border-danger/40 bg-danger/10 p-2 text-xs whitespace-pre-wrap text-danger">{handoff.error}</div>}
+          {handoff?.status === 'error' && <div className="rounded-md border border-danger/40 bg-danger/10 p-2 text-xs whitespace-pre-wrap text-danger-text">{handoff.error}</div>}
           {handoff?.promptProgress !== null && handoff?.promptProgress !== undefined && (
             <div className="flex items-center gap-2 text-xs text-muted">
               Reading the chat… {runningPercent(handoff.promptProgress)}%

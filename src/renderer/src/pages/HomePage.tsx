@@ -215,7 +215,7 @@ export function HomePage({
       ) : (
         <div className="flex flex-col items-center gap-3 py-20 text-faint">
           <SearchX className="size-8" />
-          <p className="text-sm">{emptyText(filter, searching)}</p>
+          <p className="text-sm">{emptyText(filter, searching, apps.some((a) => a.held && a.newerAvailable))}</p>
           {(searching || filter !== 'all') && (
             <button
               className="cursor-pointer text-[13px] text-link hover:underline"
@@ -371,10 +371,11 @@ function Movable({
   )
 }
 
-function emptyText(filter: HomeFilter, searching: boolean): string {
+/** `heldBack`: a held app has a newer version, which the list leaves out. */
+export function emptyText(filter: HomeFilter, searching: boolean, heldBack: boolean): string {
   if (searching) return filter === 'all' ? 'No apps match your search.' : 'No apps match your search in this group.'
   if (filter === 'installed') return 'Nothing is installed yet. Pick an app and press Install.'
-  if (filter === 'updates') return 'Every installed app is up to date.'
+  if (filter === 'updates') return heldBack ? 'No updates to install. Held apps with a newer version are left out.' : 'Every installed app is up to date.'
   return 'No apps here.'
 }
 

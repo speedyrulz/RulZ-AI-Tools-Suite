@@ -51,6 +51,7 @@ def read_ingredient(path) -> dict[str, tuple]:
     """{module name: (kind, first, second, scale)} of a LoRA, LoKr or LoHa file (ComfyUI, PEFT or LyCORIS keys). The
     factors are bf16 or fp16 where that holds them exactly, else fp32: compute with .float()."""
     from . import lycoris_kinds as LY
+    from .averaging import conv_refusal
     from .lora import parse_comfy_lora, read_peft_metadata
 
     state = load_file(str(path))
@@ -69,10 +70,16 @@ def read_ingredient(path) -> dict[str, tuple]:
     if "glora" in LY.file_entries(state).values():
         raise ValueError(f"{Path(path).name}: a GLoRA change is W @ a1 @ a2 + b1 @ b2, so it depends on the base "
                          "weights and cannot be averaged from the files alone; soup LoRA, LoKr or LoHa files")
+    why = conv_refusal(Path(path).name, {k: tuple(v.shape) for k, v in state.items()})
+    if why:
+        raise ValueError(why)
     peft = read_peft_metadata(path)
     entries = parse_comfy_lora(state, default_alpha=peft.get("lora_alpha"), alpha_pattern=peft.get("alpha_pattern"))
     if not entries:
         raise ValueError(f"{Path(path).name}: no LoRA, LoKr or LoHa layers found")
+    # a 1x1 convolution's factors [r, in, 1, 1] and [out, r, 1, 1] are the linear layer's
+    entries = {n: (kind, *(t.flatten(1) if t.dim() > 2 else t for t in (first, second)), scale)
+               for n, (kind, first, second, scale) in entries.items()}
     return _halved(entries)
 
 
@@ -98,6 +105,27 @@ def _in_small_basis(deltas: list[tuple], device="cpu"):
     return small, q_up, q_down
 
 
+def _one_name_a_layer(ingredients: list[dict]) -> list[dict]:
+    """The ingredients with each layer under one name: a kohya file's blocks_0_attn_q_proj becomes another file's
+    blocks.0.attn.q_proj (lora.match_layers treats them as one too), so the two are averaged, not kept side by side."""
+    best: dict[str, str] = {}
+
+    def flat(name: str) -> str:
+        return name.removeprefix("unet.").replace(".", "_")
+
+    for ing in ingredients:
+        seen: dict[str, str] = {}
+        for name in sorted(ing):
+            key = flat(name)
+            if key in seen:
+                raise ValueError(f"a soup file holds {seen[key]} and {name}, two names of the same layer: average files "
+                                 "that name each layer once")
+            seen[key] = name
+            if key not in best or name.count(".") > best[key].count("."):
+                best[key] = name
+    return [{best[flat(name)]: entry for name, entry in ing.items()} for ing in ingredients]
+
+
 def is_lora(entry: tuple) -> bool:
     return entry[0] == "lora"
 
@@ -120,6 +148,7 @@ def cook(ingredients: list[dict], weights=None, rank: int = 32, strength: float 
     from .finetune import lowrank_factors
 
     w = normalize_weights(len(ingredients), weights)
+    ingredients = _one_name_a_layer(ingredients)
     names = sorted(set().union(*ingredients))
     exact = int(rank) <= 0
     if exact and not all(is_lora(e) for ing in ingredients for e in ing.values()):

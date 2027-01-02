@@ -1,7 +1,7 @@
 // The series and tables of the Charts view and the Overview's charts: built against the step, then (in Time mode)
 // moved onto the run's clock. Ported from the classic Monitor (webui.py: probe_chart_series, sweep_*_series, poll()).
 import type { ProbeRec, RunRecord, RunStatusData } from './runTypes'
-import { ema, probeRacer, type Pt } from './statusModel'
+import { ema, likenessNow, probeRacer, type Pt } from './statusModel'
 import { clockPending, ClockSource, pickClock, remapPoints } from './xaxis'
 import type { XMode } from './xaxis'
 
@@ -312,6 +312,7 @@ export function probeChips(st: RunStatusData | null): Chip[] {
   const last = probes[probes.length - 1]
   if (!last) return []
   const lk = (st?.likeness ?? {}) as Record<string, unknown>
+  const best = likenessNow(st, null) // (the Overview's best: a race has no best of the controller's own)
   const people = probePeople(probes, st).length > 0
   const normed = finite(last.face_norm_ema) || finite(last.body_norm_ema)
   const face = normed ? last.face_norm_ema : last.face_ema
@@ -324,7 +325,7 @@ export function probeChips(st: RunStatusData | null): Chip[] {
   const gold = probeNum(last, 'gold_norm_ema', 'gold_ema')
   if (gold != null) out.push({ label: `${String(last.gold_name ?? 'Gold')} face${last.gold_select ? ' (in charge)' : ''}`, value: f1(gold) })
   out.push({ label: people ? 'Body (weakest)' : 'Body', value: f1(body as number | null) })
-  out.push({ label: 'Best', value: finite(lk.best) ? `${(lk.best as number).toFixed(1)}% at step ${Math.round(lk.best_step as number).toLocaleString('en-US')}` : 'n/a' })
+  out.push({ label: 'Best', value: best.best == null ? 'n/a' : `${best.best.toFixed(1)}%${best.bestStep != null ? ` at step ${Math.round(best.bestStep).toLocaleString('en-US')}` : ''}` })
   if (finite(lk.since_improve)) out.push({ label: 'Since best', value: `${lk.since_improve} ${lk.since_improve === 1 ? 'probe' : 'probes'}` })
   if (finite(lk.lr_factor)) out.push({ label: 'Learning rate', value: `x${(lk.lr_factor as number).toFixed(2)}` })
   if (finite(lk.face_bias)) out.push({ label: 'Face bias', value: `${(lk.face_bias as number) >= 0 ? '+' : '-'}${Math.abs(lk.face_bias as number).toFixed(2)}` })

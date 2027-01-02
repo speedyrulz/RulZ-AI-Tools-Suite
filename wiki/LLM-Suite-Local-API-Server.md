@@ -167,7 +167,14 @@ Requests are forwarded to that model's `llama-server`, so behaviour, parameters 
 - Since 0.95.11 web pages also can't change load settings (`POST …/load-config`), unload a model (`POST …/unload`) or change the MoE cache (`POST /v1/moe-cache`), even with CORS on. Chat, the model list and reading load settings stay open to them.
 - Without an API key, the reverse-engineering `GET` requests are also refused under an internet-style host name (such as `pc.example.com`). Set a key to use them there.
 - The skill, task set and batch run routes are refused for any web page: an `Origin` header, or a host name that is not this computer's.
-- A `POST` to the task set or batch run routes is refused with `403` when the server listens on the network without an API key.
+- When the server listens on the network **without an API key**:
+  - a `POST` to the task set or batch run routes is refused with `403`, from any program;
+  - a `POST` to the kit, practice task and session routes is refused with `403` from another computer (0.115.0). Programs on this PC can still make them.
+
+**Pictures, video and sound by web address**
+
+- A web page or another computer can name them only at public web addresses (0.115.0). An address on this PC or the local network, or one that is not found, gets a `403` before a model is loaded.
+- Send such a file itself, as a `data:` URL or base64. Programs on this PC are not limited.
 
 **Limits and errors**
 
@@ -297,7 +304,7 @@ Other programs can read and change a model's saved load settings. RulZ Coding Ag
 <details>
 <summary>More details</summary>
 
-Since **0.3.5**, other programs can read and change a model's saved load settings (the same defaults that **Remember settings for this model** saves; see [Loading Models](LLM-Suite-Loading-Models)). RulZ Coding Agent's **Settings → Model settings** uses this.
+Since **0.3.5**, other programs can read and change a model's saved load settings (the same defaults that **Save as this model's default settings** saves; see [Loading Models](LLM-Suite-Loading-Models)). RulZ Coding Agent's **Settings → Model settings** uses this.
 
 ```
 curl http://127.0.0.1:1234/v1/models/YOUR-MODEL-NAME/load-config
@@ -547,7 +554,7 @@ With CORS on (the default) and no API key, a web page open in your browser could
 | Setting | Meaning |
 | --- | --- |
 | **Reachable from** | **This computer only** (default) binds to `127.0.0.1`. **Local network** binds to all interfaces so other devices can connect. Windows Firewall may ask to allow it. |
-| **API key** | Empty means no authentication. If set, requests must send it as `Authorization: Bearer <key>` or `x-api-key: <key>`, or they get `401`. **Generate** makes a random one. |
+| **API key** | Empty means no authentication. If set, requests must send it as `Authorization: Bearer <key>` or `x-api-key: <key>`, or they get `401`. **Generate** makes a random one, and asks first when there is a key already: programs with the old key stop working. |
 | **Allow browser apps (CORS)** | Lets web pages on any origin call the API. On by default. |
 | **Start the server when the app starts** | Off by default. |
 

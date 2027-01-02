@@ -85,6 +85,7 @@ export function pickServer(cands: PickCandidate[], req: PickRequest): PickResult
   const ok = cands.filter((c) => blocker(c, req) === undefined)
   if (ok.length > 0) return { id: [...ok].sort(compareCandidates(req))[0].id }
   if (cands.length === 1 && !cands[0].online) return { reason: `${cands[0].name} is offline` }
-  const parts = cands.map((c) => blocker(c, req) as string)
+  // one reason can be about several servers
+  const parts = [...new Set(cands.map((c) => blocker(c, req) as string))]
   return { reason: `Waiting: ${parts.join(', ')}` }
 }

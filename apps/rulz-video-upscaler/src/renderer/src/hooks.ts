@@ -44,6 +44,19 @@ export function useTheme(theme: 'dark' | 'light' | 'system'): 'dark' | 'light' {
   return shown
 }
 
+/** The window is at least this wide. */
+export function useWide(px: number): boolean {
+  const query = `(min-width: ${px}px)`
+  return useSyncExternalStore(
+    (listener) => {
+      const list = window.matchMedia(query)
+      list.addEventListener('change', listener)
+      return () => list.removeEventListener('change', listener)
+    },
+    () => window.matchMedia(query).matches
+  )
+}
+
 /** Keeps the place of the keyboard in a part whose buttons can go away when they are pressed: without it the next key would move a box
  *  or step through the video. `to`: where it goes on, the last one that fits this selector. Spread the answer on the part. */
 export function useKeptFocus<T extends HTMLElement>(to: string): { ref: RefObject<T | null>; onFocus(): void; onBlur(): void } {

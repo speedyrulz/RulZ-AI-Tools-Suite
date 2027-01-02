@@ -747,7 +747,9 @@ export class Engine {
       if (!(await this.cleanUp(step, file, ran))) {
         return this.fail(step, { code: 'failed', message: `${why} It is not certain that nothing of it still runs.` })
       }
-      if (at.crashedAt !== null && this.d.now() - at.crashedAt <= CRASH_MS) {
+      // (a crash "in the future": the clock was put back since, so it says nothing about how long ago that was)
+      const since = at.crashedAt === null ? -1 : this.d.now() - at.crashedAt
+      if (since >= 0 && since <= CRASH_MS) {
         return this.fail(step, { code: 'failed', message: `${why} It was tried twice, and its log says more.` })
       }
       at.crashedAt = this.d.now()

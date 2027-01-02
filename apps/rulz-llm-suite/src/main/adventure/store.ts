@@ -27,6 +27,7 @@ import {
   type StateChanges,
   type StatValue
 } from '@shared/adventure'
+import { cutAt } from '@shared/tools'
 import { corruptName, readJson, writeJsonAtomic } from '../util/jsonFile'
 
 export const CONFLICT_MESSAGE = 'This passage was changed somewhere else. Reload it and try again.'
@@ -55,7 +56,10 @@ export interface AdventureStoreDeps {
 const LIMITS = { title: 120, genre: 80, premise: 4000, character: 1000, tone: 200, choice: 300 }
 const LENGTHS: PassageLength[] = ['short', 'medium', 'long']
 
-const clip = (v: unknown, max: number): string => (typeof v === 'string' ? v.trim().slice(0, max) : '')
+const clip = (v: unknown, max: number): string => {
+  const t = typeof v === 'string' ? v.trim() : ''
+  return t.slice(0, cutAt(t, max))
+}
 
 const nodeAt = (adv: Adventure, id: unknown): AdventureNode | undefined =>
   typeof id === 'string' && Object.hasOwn(adv.nodes, id) ? adv.nodes[id] : undefined
@@ -128,6 +132,7 @@ export class AdventureStore {
   private readonly newId: () => string
   /** Writes to one adventure run one after another. */
   private chains = new Map<string, Promise<unknown>>()
+  private notRead = 0
 
   constructor(private readonly deps: AdventureStoreDeps) {
     this.now = deps.now ?? Date.now
@@ -160,16 +165,31 @@ export class AdventureStore {
     return v
   }
 
+  /** How many adventures the last list() left out because their files could not be read (locked by another program, say). */
+  unread(): number {
+    return this.notRead
+  }
+
   /** Every adventure, most recently played first. Corrupt files and files named like no adventure are left out. */
   async list(): Promise<AdventureMeta[]> {
-    const names = await fs.readdir(this.deps.dir).catch(() => [] as string[])
+    const names = await fs.readdir(this.deps.dir).catch((e: NodeJS.ErrnoException) => {
+      // No folder yet: nothing was saved. Any other error must not look like that.
+      if (e.code === 'ENOENT') return [] as string[]
+      throw e
+    })
     const out: AdventureMeta[] = []
+    let notRead = 0
     for (const name of names) {
       const m = /^(.+)\.json$/.exec(name)
       if (!m || !ADVENTURE_ID.test(m[1])) continue
-      const adv = await this.read(m[1]).catch(() => null)
+      const adv = await this.read(m[1]).catch((e) => {
+        console.warn(`The adventure ${m[1]} could not be read:`, e)
+        notRead++
+        return null
+      })
       if (adv) out.push(metaOf(adv))
     }
+    this.notRead = notRead
     return out.sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))
   }
 

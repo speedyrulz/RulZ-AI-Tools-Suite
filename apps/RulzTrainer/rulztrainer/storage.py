@@ -376,6 +376,20 @@ def validate_root(text, *, kind: str, old, default, trusted=(), output_dir=None)
     return new, warnings
 
 
+def bytes_to_copy(old: Path, new: Path) -> int:
+    """The bytes _copy_tree still has to find room for: old's files that are not in new yet. A half-copied file of an
+    interrupted move (.rulzmove) is written over, so its bytes count as room."""
+    need = 0
+    for rel, src in _files(old):
+        dst = new / rel
+        if _same_file(src, dst):
+            continue
+        need += src.stat().st_size
+        with contextlib.suppress(OSError):
+            need -= dst.with_name(dst.name + ".rulzmove").stat().st_size
+    return max(0, need)
+
+
 def check_space(source_bytes: int, old, new) -> None:
     """Free space on the target volume covers the data (plus a margin) when the target is on another volume."""
     probe = nearest_existing(new)
@@ -385,7 +399,7 @@ def check_space(source_bytes: int, old, new) -> None:
     except OSError:
         return
     if other_volume and free < source_bytes + MARGIN_BYTES:
-        raise StorageError(f"Not enough free space there: {human_size(source_bytes)} to move, "
+        raise StorageError(f"Not enough free space there: {human_size(source_bytes)} to copy, "
                            f"{human_size(free)} free.")
 
 
@@ -549,7 +563,7 @@ def move_folder(old, new, *, kind: str, switch, set_move, clear_move, journal: d
                 if clash and not journal.get("target_was_empty"):
                     raise StorageError(f"{len(clash)} file(s) in {new} differ from the ones in {old} with the same "
                                        f"name (first: {clash[0]}). Nothing was copied. Pick another folder.")
-                check_space(result["bytes"], old, new)
+                check_space(bytes_to_copy(old, new), old, new)  # (a resumed move: only what is left)
                 _copy_tree(old, new, progress)
                 _verify(old, new)
                 result["method"] = "copy"

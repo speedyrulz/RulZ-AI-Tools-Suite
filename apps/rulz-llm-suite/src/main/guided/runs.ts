@@ -27,6 +27,7 @@ import type { NovelProject } from '@shared/novel'
 import type { ModelGateLike } from '../modelGate'
 import { chatBackend, JobEvents } from '../writing/jobEvents'
 import type { WritingChat, WritingModels, WritingStore } from '../writing/runs'
+import { canonUnreadWarning } from './store'
 import { loadSlotModel, pickSlot, type GuidedModelSlot } from './twoModels'
 import { JobStopped, preparePlanJob, runPlanJob, type PlanCounters, type PlanCtx, type PlanGuidedStore, type PlanStart } from './planRuns'
 
@@ -544,14 +545,16 @@ export class GuidedRuns {
     }
   }
 
-  /** 0.59.0 (14): the story's canon rules ([] without a guided store, a story or valid rules; never throws). */
-  private async canonRules(folder: string): Promise<string[]> {
+  /** 0.59.0 (14): the story's canon rules ([] without a guided store, a story or valid rules; a warning when the story file cannot be read). */
+  private async canonRules(rec: JobRec, folder: string): Promise<string[]> {
     const guided = this.deps.guided
     if (!guided) return []
     try {
       const g = await guided.read(resolve(folder))
+      if (g.damaged) this.warn(rec, canonUnreadWarning(g.damaged))
       return canonRulesOf(g.story?.setup)
-    } catch {
+    } catch (e) {
+      this.warn(rec, canonUnreadWarning(errorMessage(e)))
       return []
     }
   }
@@ -572,7 +575,7 @@ export class GuidedRuns {
     const { countText, countPrompt } = counting.counters
     const taken = takenNames(st.bible.filter((e) => e.id !== req.entryId))
     // 0.59.0 (14): the canon rules, fixed text in every kind but Describe my style.
-    const canon = req.kind === 'describeStyle' ? [] : await this.canonRules(req.folder)
+    const canon = req.kind === 'describeStyle' ? [] : await this.canonRules(rec, req.folder)
     const tooLarge = canon.length > 0 ? GUIDED_CANON_TOO_LARGE_MESSAGE : null
     const bare = buildAssistPrompt({ req, context: '', taken, canon })
     const margin = Math.max(256, Math.ceil(contextLength * 0.03))

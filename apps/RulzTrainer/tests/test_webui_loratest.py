@@ -517,6 +517,12 @@ def test_instance_listing_becomes_picks_and_a_spec_with_instance_paths():
         assert text in webui.lt_remote_precheck({**spec, **bad}), bad
 
 
+def remote_start(remote, instance, spec, pulls):
+    """lt_start_remote on one route: (the test id a page follows or None, the message)."""
+    got = webui.lt_start_remote(lambda _iid: remote, instance, spec, pulls)
+    return (got["test_id"] if got["folder"] else None), got["message"]
+
+
 def test_remote_start_shows_the_instances_refusal_verbatim_and_follows_a_started_test(tmp_path, monkeypatch):
     pulls = _fleet(tmp_path, monkeypatch)
     picks = [{"path": "output/j/j.safetensors", "config": "output/j/config.yaml", "spec_lora": "output/j/j.safetensors",
@@ -524,17 +530,17 @@ def test_remote_start_shows_the_instances_refusal_verbatim_and_follows_a_started
     spec = webui.lt_build_spec("r", picks, [{"text": "p", "kind": "both"}], [1], [1.0], [], ["cuda:0"])
     refusal = "A training job is running; its GPU use cannot be determined safely"
     refusing = FakeRemote({"test-start": FakeDone(err=refusal + "\n", code=1)})
-    tid, msg = webui.lt_remote_start(refusing, 42, spec, pulls)
+    tid, msg = remote_start(refusing, 42, spec, pulls)
     assert tid is None and msg == "Not started: " + refusal
     assert refusing.calls[0][0] == ("test-start",) and refusing.calls[0][2] is False  # never retried
     assert json.loads(refusing.calls[0][1])["contestants"][0]["lora"] == "output/j/j.safetensors"
     assert not (pulls / "42").exists()
     junk = FakeRemote({"test-start": FakeDone(out="not json")})  # a success it could not read: may have started
-    tid, msg = webui.lt_remote_start(junk, 42, spec, pulls)
+    tid, msg = remote_start(junk, 42, spec, pulls)
     assert tid == json.loads(junk.calls[0][1])["test_id"] and msg.startswith("May have started")
     assert json.loads((pulls / "42" / "_tests" / tid / "remote.json").read_text(encoding="utf-8"))["unconfirmed"]
     good = FakeRemote({"test-start": FakeDone(out=json.dumps({"test_id": "t20261122-140000-beef", "state": "queued"}))})
-    tid, msg = webui.lt_remote_start(good, 42, spec, pulls)
+    tid, msg = remote_start(good, 42, spec, pulls)
     assert tid == "t20261122-140000-beef" and "instance 42" in msg
     dest = pulls / "42" / "_tests" / tid
     mark = json.loads((dest / "remote.json").read_text(encoding="utf-8"))
@@ -543,7 +549,7 @@ def test_remote_start_shows_the_instances_refusal_verbatim_and_follows_a_started
     assert json.loads((dest / "spec.json").read_text(encoding="utf-8"))["test_id"] == tid
     # a local precheck refusal never reaches the instance
     silent = FakeRemote({})
-    assert webui.lt_remote_start(silent, 42, {**spec, "prompts": []}, pulls)[0] is None and not silent.calls
+    assert remote_start(silent, 42, {**spec, "prompts": []}, pulls)[0] is None and not silent.calls
 
 
 def test_remote_status_mapping_poll_stop_and_pull(tmp_path, monkeypatch):
@@ -885,12 +891,12 @@ def test_remote_start_refuses_a_download_folder_that_is_a_link_before_and_after_
     # the instance folder is a link: refused before the instance is asked to start anything
     monkeypatch.setattr(Path, "is_symlink", lambda self: self == pulls / "42" or real(self))
     remote = FakeRemote({"test-start": started})
-    tid, msg = webui.lt_remote_start(remote, 42, spec, pulls)
+    tid, msg = remote_start(remote, 42, spec, pulls)
     assert tid is None and "cannot be used" in msg and remote.calls == []
     # the test's own folder is a link: said so, and nothing is written there
     dest = pulls / "42" / "_tests" / "t20261122-140000-beef"
     monkeypatch.setattr(Path, "is_symlink", lambda self: self == dest or real(self))
-    tid, msg = webui.lt_remote_start(FakeRemote({"test-start": started}), 42, spec, pulls)
+    tid, msg = remote_start(FakeRemote({"test-start": started}), 42, spec, pulls)
     assert tid is None and "folder here could not be used" in msg and "link" in msg
     assert not dest.exists()
 

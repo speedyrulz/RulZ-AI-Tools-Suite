@@ -1112,8 +1112,8 @@ starts). That is why every multi-step call has a written replay rule.
   | --- | --- |
   | Version text | 200,000 characters |
   | Versions per scene | 100 (then: "This scene has 100 versions. Approve one, or remove the scene's guided folder.") |
-  | Rounds per scene | 30 |
-  | Plans per scene | 60 |
+  | Rounds per scene | 30 (since 0.115.0 checked when the job is asked for, before answers are stored and the model runs) |
+  | Plans per scene | 60 (checked at the same moment) |
   | Pending changes per scene | 1 (a new change replaces the waiting one) |
   | Answer, extra note, change note | 4,000 characters each |
   | Plan text fields | beats 7 × 1,000, `where` / `mood` / `ending` 1,000, `mustInclude` / `avoid` 10 × 300 |
@@ -2071,6 +2071,10 @@ Update continuity).
 that is not `blocked` or `ended`) is finished without the model. Every `planned` item is applied with the same guarded call, which recognizes an apply
 that already happened (last column). Steps still `todo` or `failed` wait for **Retry continuity**. Retry never
 repeats a `done` step and never touches an `undone` item.
+
+Since 0.115.0, when a run with a model starts, steps that are `notSaved` because the scene was too long for the last
+model go back to `todo` and their note is removed. So Retry with a longer context saves them. An `ended` record is not
+changed.
 
 | Kind | Apply (one guarded store call) | Already applied when |
 | --- | --- | --- |
@@ -4490,6 +4494,9 @@ request do not fit. Shorten the rules or load a model with a longer context." (p
 packer; AI help: the same; scenes: fitRequest, and the Check's whole-scene check). With rules, this sentence replaces
 the usual one even when the request would not fit without them either (a very short context, an overview that alone
 does not fit); shortening the rules then does not help, a longer context does.
+
+When `guided.json` cannot be read, wizard and scene jobs still run, with a warning that gives the reason and ends "The
+canon rules were not used." (0.115.0).
 
 ### 14.7 Room
 

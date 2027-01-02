@@ -369,8 +369,9 @@ class Api:
                     return row
         return None
 
-    def show_instance(self, instance_id: int) -> dict | None:
-        """One instance's raw row (it carries the environment: parse it with parse_instance); None when gone."""
+    def show_instance(self, instance_id: int, strict: bool = False) -> dict | None:
+        """One instance's raw row (it carries the environment: parse it with parse_instance); None when gone. `strict`:
+        only a 404 and an empty `instances` mean that; any other answer without its row raises (`unreadable`)."""
         try:
             data = self.get(f"/api/v0/instances/{int(instance_id)}/")
         except MarketError as e:
@@ -379,9 +380,11 @@ class Api:
             raise
         rows = data.get("instances") if isinstance(data, dict) else None
         row = rows[0] if isinstance(rows, list) and rows else rows
-        if not isinstance(row, dict):
-            return None
-        return row if _pos_int(row.get("id")) == int(instance_id) else None
+        if isinstance(row, dict) and _pos_int(row.get("id")) == int(instance_id):
+            return row
+        if strict and not (isinstance(data, dict) and "instances" in data and (rows is None or rows == [])):
+            raise MarketError("vast.ai gave an answer about the instance that this app cannot read.", "unreadable", False)
+        return None
 
     def instances_raw(self) -> list[dict]:
         """Every instance of the account, raw (so with `extra_env`: in memory only), all pages of /api/v1/instances/
@@ -1150,6 +1153,14 @@ def parse_instance(raw) -> dict | None:
     }
 
 
+def at_rest(inst: dict) -> bool | None:
+    """Whether vast.ai reports an instance (parse_instance) as stopped: a known resting status, and it is not meant to run.
+    One that is meant to run waits for its GPU and bills once it has it. None: no actual status, so nobody can tell."""
+    if not inst["actual_status"]:
+        return None
+    return inst["actual_status"] in STOPPED_STATUSES and inst["intended_status"] != "running"
+
+
 def account(api: Api, now=time.time) -> dict:
     """{"credit", "instances": [parsed], "burn": {"per_hour", "running", "stopped", "gpus", "disks",
     "running_per_hour", "stopped_per_hour"}, "hours_left", "empty_at"}.
@@ -1767,11 +1778,32 @@ class Market:
 
     # -- start, stop, destroy, bid
 
+    def _listed_rental(self, iid: int) -> dict | None:
+        """The row vast.ai's whole list has for a machine whose own page shows none. That page can answer 200 with no
+        row for a machine that runs, and then it must still be stopped or deleted. Raises unless the whole list was
+        read."""
+        return next((i for i in map(parse_instance, self.api.instances_raw()) if i and i["id"] == iid), None)
+
+    def look(self, instance_id: int) -> dict | None:
+        """The instance as it is now (in the shape of instances()): from its own page, else from the whole list. None:
+        vast.ai does not have it. Raises MarketError when that is not clear."""
+        iid, problem, inst = int(instance_id), None, None
+        try:
+            inst = parse_instance(self.api.show_instance(iid, strict=True))
+        except MarketError as e:
+            if e.kind != "unreadable":
+                raise
+            problem = e
+        inst = inst or self._listed_rental(iid)
+        if inst is None and problem is not None:
+            raise problem
+        return inst
+
     def _instance(self, instance_id: int) -> dict:
         iid = _pos_int(instance_id)
         if iid is None:
             raise MarketError("That instance id is not valid.", "bad", True)
-        inst = parse_instance(self.api.show_instance(iid))
+        inst = self.look(iid)
         if inst is None:
             raise MarketError(f"Instance {iid} is not on your vast.ai account (any more).", "gone", True)
         return inst
@@ -1808,17 +1840,18 @@ class Market:
     def stop_state(self, instance_id: int) -> dict:
         """One look at a stop: {"stopped": bool, "status", "known": bool}. Stopped only when vast.ai reports a
         known resting status (exited, stopped, offline, inactive) and the intended status is not running, or the
-        instance is gone. A look that failed, or an answer with no actual status, is unknown (not stopped)."""
+        instance is gone (neither its page nor the whole list has it). A look that failed, or an answer with no
+        actual status, is unknown (not stopped)."""
         try:
-            inst = parse_instance(self.api.show_instance(int(instance_id)))
+            inst = self.look(instance_id)
         except MarketError:
             return {"stopped": False, "status": "unknown", "known": False}
         if inst is None:
             return {"stopped": True, "status": "gone", "known": True}
-        actual, intended = inst["actual_status"], inst["intended_status"]
-        if not actual:
-            return {"stopped": False, "status": intended or "unknown", "known": False}
-        return {"stopped": actual in STOPPED_STATUSES and intended != "running", "status": actual, "known": True}
+        rests = at_rest(inst)
+        if rests is None:
+            return {"stopped": False, "status": inst["intended_status"] or "unknown", "known": False}
+        return {"stopped": rests, "status": inst["actual_status"], "known": True}
 
     def watch_stop(self, instance_id: int, every: float = STOP_EVERY, limit: float = STOP_LIMIT) -> dict:
         """Follow a stop until vast.ai no longer reports the instance running (a look every `every` seconds, for
@@ -1856,8 +1889,8 @@ class Market:
         except MarketError as e:
             if e.definite:
                 raise
-            try:  # no clear answer: it counts as destroyed only when the instance is gone
-                gone = self.api.show_instance(inst["id"]) is None
+            try:  # no clear answer: it counts as destroyed only when neither its page nor the whole list has it
+                gone = self.api.show_instance(inst["id"]) is None and self._listed_rental(inst["id"]) is None
             except MarketError:
                 gone = False
             if not gone:

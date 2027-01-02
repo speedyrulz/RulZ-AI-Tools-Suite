@@ -1,15 +1,18 @@
 // The picture library: pictures + settings files on disk are the truth, the sqlite index is a cache of them.
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
-import { mkdir, readdir, readFile, rm } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { GalleryQuery } from '@shared/gallery'
-import type { LibraryItem, LibraryPage, PromptPattern, StudioSettings, TestRun, VideoInfo } from '@shared/types'
+import type { ClipUpscaleHow, LibraryItem, LibraryPage, PromptPattern, StudioSettings, TestRun, VideoInfo } from '@shared/types'
 import { EXTEND_MAX_TOTAL_FRAMES, VIDEO_FPS } from '@shared/video'
 import { WORKFLOW_RECIPE_ID } from '@shared/workflows'
 import { writeAtomic } from '../atomicFile'
 import type { Library, NewResult } from '../contracts'
+import { makeId } from '../scheduler/ids'
+import { readMp4FileFacts } from '../workflows/mp4'
 import { LibraryIndex } from './db'
 import {
+  copyExclusive,
   createExclusive,
   dateFolder,
   extOf,
@@ -145,6 +148,12 @@ function readSidecar(file: string): { item: LibraryItem } | { reason: string; un
     if (item.kind === 'video' && item.settings.recipeId !== WORKFLOW_RECIPE_ID && joins) item.clip = { joins }
     else delete item.clip
   }
+  // How RulZ Video Upscaler made a clip: a bad one is dropped like the join list.
+  if (item.upscaled !== undefined) {
+    const how = validHow(item.upscaled)
+    if (item.kind === 'video' && how) item.upscaled = how
+    else delete item.upscaled
+  }
   if (typeof item.testId !== 'string' || !item.testId) delete item.testId
   // M3: the gallery picture an edit started from; settings files from before M3 have none
   if (typeof item.sourceItemId !== 'string' || !item.sourceItemId) delete item.sourceItemId
@@ -163,6 +172,11 @@ function validJoins(v: unknown): number[] | undefined {
   if (!Array.isArray(v) || v.length === 0 || v.length > 200) return undefined
   const ok = v.every((j, i) => Number.isInteger(j) && j > 0 && j <= EXTEND_MAX_TOTAL_FRAMES && (i === 0 || j > v[i - 1]))
   return ok ? (v as number[]) : undefined
+}
+
+function validHow(v: unknown): ClipUpscaleHow | undefined {
+  const { size, speed } = (v ?? {}) as Partial<ClipUpscaleHow>
+  return (size === 'fullhd' || size === '2k') && (speed === 'fast' || speed === 'full') ? { size, speed } : undefined
 }
 
 /** A prompt pattern as it was written to a settings file, or undefined when it is not one. */
@@ -590,6 +604,67 @@ export function createLibrary(opts: LibraryOptions): Library {
     throw new Error(`No free file name for ${base} in ${dir}`)
   }
 
+  /** Ids of this run, so that two clips filed in one second never get the same. */
+  const usedIds = new Set<string>()
+
+  async function addUpscaledNow({ source, file: from, how, now: created }: Parameters<Library['addUpscaled']>[0]): Promise<LibraryItem> {
+    if (closed) throw new Error('The library is closed')
+    const facts = await readMp4FileFacts(from)
+    const { width, height, frames } = facts
+    if (!width || !height || !frames) throw new Error('The upscaled clip could not be read.')
+    const fps = positive(facts.fps) ? facts.fps : (source.video?.fps ?? VIDEO_FPS)
+    let jobId = makeId(created, Math.random, usedIds)
+    while (index.hasJob(jobId)) jobId = makeId(created, Math.random, usedIds)
+    const dir = join(libDir(), dateFolder(created))
+    const s = source.settings
+    const base = `${timePrefix(created)}_${safeName(s.recipeId)}_${s.values.seed ?? 0}_upscaled`
+    await mkdir(dir, { recursive: true })
+    for (let attempt = 0; attempt < 1000; attempt++) {
+      if (closed) throw new Error('The library is closed')
+      const stem = uniqueStem(dir, base)
+      const file = join(dir, `${stem}.mp4`)
+      const sidecar = join(dir, `${stem}.json`)
+      const item: LibraryItem = {
+        id: `${jobId}-1`,
+        file,
+        sidecar,
+        kind: 'video',
+        video: { fps, frames, durationS: Math.round((facts.durationS ?? frames / fps) * 1000) / 1000 },
+        upscaled: { size: how.size, speed: how.speed },
+        sourceItemId: source.id,
+        width,
+        height,
+        createdAt: created,
+        jobId,
+        batchId: source.batchId,
+        promptId: '',
+        settings: structuredClone(s),
+        sentPrompt: source.sentPrompt,
+        ...(source.promptPattern ? { promptPattern: structuredClone(source.promptPattern) } : {}),
+        family: source.family,
+        recipeLabel: `${source.recipeLabel} (upscaled)`,
+        server: { ...source.server },
+        timings: {},
+        rating: 0,
+        tags: cleanTags([...source.tags, 'upscaled']),
+        apiPrompt: structuredClone(source.apiPrompt)
+      }
+      if (!(await copyExclusive(file, from))) continue
+      let sideOk = false
+      try {
+        // the other program may have been at the file while it was copied
+        if ((await stat(file)).size !== (await stat(from)).size) throw new Error('The upscaled clip changed while it was copied.')
+        sideOk = await createExclusive(sidecar, JSON.stringify(item, null, 2))
+      } finally {
+        if (!sideOk) await rm(file, { force: true }).catch(() => undefined) // the copy made just now
+      }
+      if (!sideOk) continue
+      upsertNew(item)
+      return item
+    }
+    throw new Error(`No free file name for ${base} in ${dir}`)
+  }
+
   async function rebuildNow(): Promise<{ items: number; skipped: Skipped[] }> {
     // a missing or unreadable library folder (unplugged drive, network share down) must not empty the index
     const dir = libDir()
@@ -691,6 +766,11 @@ export function createLibrary(opts: LibraryOptions): Library {
     },
     addGrid(r) {
       const run = addChain.then(() => addGridNow(r))
+      addChain = run.catch(() => undefined)
+      return run
+    },
+    addUpscaled(r) {
+      const run = addChain.then(() => addUpscaledNow(r))
       addChain = run.catch(() => undefined)
       return run
     },
