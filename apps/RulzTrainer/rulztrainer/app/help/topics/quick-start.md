@@ -34,7 +34,7 @@ Press **Start**. The first run caches VAE latents and text embeddings. The text 
 **Add to queue** instead starts the run after the current one, and any queued before it, is done. In **Runs** you can reorder, remove, pause and resume the waiting runs.
 
 - **Kill** pauses the queue when runs are waiting.
-- **Stop** saves after the current step and goes on to the next run.
+- **Stop and save** (**Stop** in the classic UI) saves after the current step and goes on to the next run.
 - Keep the WebUI open to start the next run.
 
 ### Notifications and the end of the queue

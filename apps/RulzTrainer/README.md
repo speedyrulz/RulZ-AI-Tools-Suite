@@ -96,7 +96,9 @@ For another PyTorch build, pass its index URL as the first argument, e.g.
 **Manual**
 
 ```bash
+pip install "torch>=2.9" torchvision --index-url https://download.pytorch.org/whl/cu128
 pip install -r requirements.txt
+python scripts/fix_onnxruntime.py   # keeps the GPU build of onnxruntime: face scoring needs it
 ```
 
 Cloud GPUs: see [Running on vast.ai](#running-on-vastai) and [Running on Google Colab](#running-on-google-colab).
@@ -513,8 +515,8 @@ The left rail came with 4.130.0 (a top bar before).
 
 </details>
 
-New to LoRA training? Start on the **Wizard** tab. It sets up a character / person LoRA (or, since 4.19.0, a style or
-an object) in seven short pages:
+New to LoRA training? Start with **Guided** on the **Train** page. In the classic UI (`/classic`) the same help is the
+**Wizard** tab: it sets up a character / person LoRA (or, since 4.19.0, a style or an object) in seven short pages:
 
 1. **Start:** what you are training (character / person, style or object), the job name, the trigger word, and for a
    character what the likeness should cover.
@@ -659,8 +661,8 @@ button then reads *Start the race*.
 </details>
 
 **Dark or light.** The WebUI has a dark look (the default) and a light one. The first time you open it in a browser it
-asks which one you want (*Choose your look*); the sun / moon button at the top right switches between them at any
-time. The choice is kept per browser (its local storage).
+asks which one you want (*Choose a look*); the sun / moon button beside Help switches between them at any time. The
+choice is kept per browser (its local storage).
 
 **The usual path on the Train tab**
 
@@ -673,7 +675,8 @@ time. The choice is kept per browser (its local storage).
    - With a diffusers folder (`model_source: hf`) the button is *Download / verify model* and the folder goes into
      `models/`.
    - PAN 2 has no single files to download: make them once with `scripts/pan2/convert_pan2.py` (see [PAN 2](#pan-2)).
-3. **Start training**. The *Monitor* tab shows progress, loss curve, log tail and sample images.
+3. **Start training**. The run's page under **Runs** (the *Monitor* tab in the classic UI) shows progress, loss curve,
+   log and sample images.
 4. Results: `output/<job>/<job>_<step>.safetensors` (checkpoints) and `output/<job>/<job>.safetensors` (final).
 
 <details><summary>What is checked before the start</summary>
@@ -753,9 +756,9 @@ is what starts the next run, so keep it running.
 
 ## Notifications and after-queue actions
 
-New in 4.15.0. The *Notifications* button in the Monitor's *Queue* section opens the settings. Add a channel (ntfy, a
-Discord webhook or a generic JSON webhook), paste its URL and pick what it should tell you. *Send a test* checks the
-channel.
+New in 4.15.0. Open **Settings** (the gear) and its *Notifications* card; in the classic UI, the *Notifications* button
+in the Monitor's *Queue* section. Add a channel (ntfy, a Discord webhook or a generic JSON webhook), paste its URL and
+pick what it should tell you. Send a test message to check the channel.
 
 **The URLs are secrets.** The channels are saved in `.rulz_settings.json` in the app folder (kept out of git), so do
 not share that file.
@@ -1297,7 +1300,7 @@ your ssh key on your vast.ai account (the rent dialog can add it). Nothing of th
 *Not tried yet on a real rental: it was built and tested against stand-ins, with only the reading calls (search,
 credit, templates, instances) run against vast.ai.*
 
-**Rent GPUs tab**
+**Renting GPUs** (the **GPUs** page; in the classic UI the **Rent GPUs** tab)
 
 - **Credit**: what is left, what bills now per hour and when the credit runs out at that rate.
 - **Spend** (new in 4.20.0): what your rentals cost today, over the last 7 days and the last 30, per instance and per
@@ -1363,9 +1366,10 @@ credit, templates, instances) run against vast.ai.*
 
 </details>
 
-**Run on: This PC | vast.ai**, beside the buttons on Train, Dataset and Monitor and on the wizard's last page, turns
-the red button into **Send to vast.ai**. The dialog asks where (a running instance, a stopped one it starts, or a new
-one), then lists what goes up and what it costs.
+**Send to vast.ai** is a button beside the start button on the Train page. In the classic UI, **Run on: This PC |
+vast.ai**, beside the buttons on Train, Dataset and Monitor and on the wizard's last page, turns the red button into
+it. The dialog asks where (a running instance, a stopped one it starts, or a new one), then lists what goes up and what
+it costs.
 
 One send goes through these steps:
 
@@ -3512,7 +3516,7 @@ sample captions.
 
 **Add a training dataset** (since 3.49.0), under each reference field on the Likeness section and in the wizard, lists
 the datasets ticked for the run and adds the chosen one's folder as a new line (a folder counts as all its images), so
-you need not type its path; typed paths work as before:
+you need not type its path. Typed paths still work.
 
 <details><summary>How each score is measured</summary>
 
@@ -4223,7 +4227,8 @@ Heatmaps over a few training pictures that show where training is going right or
 port of [Fizgig's training maps](https://github.com/shootthesound/Fizgig/blob/master/docs/TRAINING_MAPS.md)
 (Apache-2.0). They only observe: nothing about training changes with them on.
 
-Turn on **Training maps** (Train tab, Likeness section, or `training_maps: true`).
+Turn on **Training maps** (Train, *Previews and saving*; in the classic UI the Likeness section; or
+`training_maps: true`).
 
 - `training_maps_images` pictures (3 by default; at least one per dataset, plus one of LoRA Isolation's side-by-side
   pairs when the run has them, always the same ones for the same dataset).
@@ -4369,7 +4374,7 @@ Nov 2026.
     ([keel-optimizer.md](docs/keel-optimizer.md)).
   - Measured here once, on Qwen-Image 2.1 with a rank-32 LoRA: level with adamw8bit on every likeness score at about
     twice the time per step ([test results](docs/experimental-test-results.md#qwen-image-21-optimizers-and-oft)), so the
-    Wizard keeps recommending adamw8bit.
+    Wizard keeps recommending adamw8bit for most characters.
 - **Memory.** One fp32 momentum per weight: less than `adamw`, a little more than `adamw8bit`.
   - Matrices of the same shape are orthogonalized together in batched multiplies (a LoRA's hundreds of small matrices
     one at a time made the optimizer step the slow part), at most `2^26` numbers at a time, so a full fine-tune's large
@@ -4413,8 +4418,8 @@ Never run in a real training here: race `normuon` against `muon` and `adamw8bit`
 AdamW's at the same rate on a LoRA-shaped toy, so an AdamW-sized rate can overtrain: Fizgig uses 5e-5, and RulZ AI
 Trainer warns above 1e-4.
 
-A full fine-tune refuses it (use `adafactor`). The Wizard never picks it: it is only a choice. Race it against
-`adamw8bit` before relying on it.
+A full fine-tune refuses it (use `adafactor`). The Wizard picks it at 5e-5 for a style on most models (see *A style
+trains on CAME at 5e-5* above), not for a character. Race it against `adamw8bit` before relying on it.
 
 <details><summary>How it works, memory and source</summary>
 
@@ -4683,8 +4688,8 @@ measured, so watch the lr in the log.
 
 </details>
 
-Whether either beats adamw8bit on the likeness probes is not measured, so the Wizard keeps recommending adamw8bit; race
-them (`race` rows with `optimizer`).
+Whether either beats adamw8bit on the likeness probes is not measured, so the Wizard recommends adamw8bit for most
+characters (Automagic 3 for one on Ideogram 4); race them (`race` rows with `optimizer`).
 
 A reasonable start:
 
@@ -4945,8 +4950,8 @@ Not raced yet: race it against `keel5` and `automagic3` before relying on it (`d
 All of it can be raced.
 
 Against adamw8bit on one small Krea 2 set, the first Keel (on Automagic 4) repeated a face gain on two seeds but not a
-body gain, so the Wizard keeps recommending adamw8bit. [Results](docs/experimental-test-results.md) for this and the
-other experimental settings.
+body gain, so the Wizard keeps recommending adamw8bit for most characters, and never Keel.
+[Results](docs/experimental-test-results.md) for this and the other experimental settings.
 
 <details><summary>Which settings can be raced, and resuming under another optimizer</summary>
 
@@ -5102,8 +5107,9 @@ In the Wizard, *Character / person* then asks how much of the person the likenes
 | Body focus | 1.5 / 3 | 30% / 70% | face + bust | both |
 | Body only | 1 / 3 | 0 / 100% | none | body only (no face references) |
 
-The curriculum is on for the three in the middle. The wizard also recommends the adapter (OFT for a person on Krea 2, a LoRA otherwise),
-block swap for a card the model does not fit, LoRA Isolation, the look warm-up and how many checkpoints to keep.
+The curriculum is on for the three in the middle. The wizard also recommends the adapter (OFT for a person on Krea 2,
+LoKr factor 4 for one on Ideogram 4, a LoRA otherwise), block swap for a card the model does not fit, LoRA Isolation,
+the look warm-up and how many checkpoints to keep.
 
 ### Experimental: direct identity loss
 
@@ -8010,8 +8016,9 @@ of your own) without first making a merged checkpoint.
 - **What it does.** Each listed LoRA is added to the model's own weights as the model loads, before it is quantized,
   in list order, each at its own strength. Nothing is written to disk. It is on for training, for samples and for the
   likeness probes, on this PC and on vast.ai alike, for every model family.
-- **How to use it.** Train tab, Model section, "Merge LoRAs into the model": press "Add a LoRA", pick the file, set
-  the strength (-10 to 10, default 1.0), and use the arrows to reorder or the cross to remove a row.
+- **How to use it.** Train page, Adapter section, "Merge LoRAs before training" (classic UI: LoRA section, "Merge LoRAs
+  into the model"): press "Add a LoRA", pick the file, set the strength (-10 to 10, default 1.0), and use the arrows to
+  reorder or the cross to remove a row.
   - For Wan 2.2 A14B each row also picks the high-noise expert, the low-noise one or both. In a config file:
     `merge_loras: [{path: style.safetensors, strength: 0.8}, {path: body.safetensors}]` (`expert` is `both`, `high` or
     `low`; the last two only for Wan 2.2 A14B).
@@ -8132,7 +8139,7 @@ it:
 
 </details>
 
-<details><summary>Look consistency filter (faces)</summary>
+<details><summary>Cleaning up a dataset, and ignore areas (new UI)</summary>
 
 **Cleaning up a dataset (new UI).** On a dataset's Pictures tab:
 - **Filter the whole dataset**, not only the page shown: *Caption contains* (any case) and *Show* (All, No caption,
@@ -8173,6 +8180,10 @@ painted area as context around the rest, so this strongly reduces learning it an
   edit pairs (FIBO 2.0) and regularisation pictures do not use masks, and the log says that too. Likeness references
   still read the whole photo.
 - *Not tried yet on a real GPU or a rented instance: tested with small runs on the CPU.*
+
+</details>
+
+<details><summary>Look consistency filter (faces)</summary>
 
 **Look consistency filter** (after Fizgig's), in the opened dataset: finds the pictures whose face drifts from the
 look you want.
@@ -10511,15 +10522,17 @@ python -m rulztrainer.checkrun queue --config my_wan22_14b.yaml --only wan22_14b
 
 - **Not available for Wan 2.2 A14B.** Refused by `capabilities.py` / `runplan.py`:
   - block swap, compile, kept blocks, model split, data parallel
-  - races, remote render, async probes
-  - EMA, fine-tune
+  - races, async probes
+  - fine-tune
   - region weights / watch / steer / sweeps, held-out photos
   - identity loss and alignment, attention localization
   - training maps, Keel face gain, `keel5_fb` / `keel3_fb` / Hull
   - LoRA Isolation, block audit, activation offload, self-training, region and identity features
   - reward steps, and text-embedder training
 
-  Also not available for A14B LoRAs yet: Test LoRAs, Seed soup, Post-hoc EMA and Probe noise check.
+  Skipped without an error, since both are on by default: the weight average (EMA) and remote render.
+
+  Also not available for A14B LoRAs yet: Test LoRAs, Intruder reduction, Seed soup, Post-hoc EMA and Probe noise check.
 
 </details>
 

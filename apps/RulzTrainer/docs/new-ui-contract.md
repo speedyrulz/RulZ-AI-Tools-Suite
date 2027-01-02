@@ -171,8 +171,8 @@ across restarts, and never holds a file path.
   that fits 640 px (`Hooks.grid_picture`: webui's `sample_thumb`, kept in the job's or the test's
   `.rulz_cache/thumbs`, on a vast.ai instance in `output/_crops/thumbs`). 640 is the only size. The file itself is
   sent for any other number, and when there is no copy: a picture that is not larger, is transparent, moves or cannot
-  be read, any other type, and a run on an instance. The page asks for it in Pictures, Compare and a test's results
-  while a tile is no larger than about 800 device pixels (`web/src/TileImg.tsx`); the viewer takes the file.
+  be read, any other type, and a run on an instance. The page asks for it on the Overview, in Pictures, Compare and a test's
+  results while a tile is no larger than about 800 device pixels (`web/src/TileImg.tsx`); the viewer takes the file.
 - The resolver (`rulztrainer/app/runs.py`) gives the API objects with operations (`summary`, `status`, `log_tail`,
   `list_files`, `open_file`), never folder paths, so a remote resolver can answer the same calls in phase 6.
 
@@ -689,11 +689,13 @@ current job (the canonical row, never twice). `Row`:
 | `files` | true while a job folder on this PC holds this run (Files, Log, Samples, the loss chart need it) |
 | `race` | true for a race run (Compare, release 4a, does not take it) |
 
-`Queue` (also the `queue` topic): `{"paused": bool, "hold": "<text>", "waiting": [QueueRow], "recent": [{"job", "started"? , "error"?}],
+`Queue` (also the `queue` topic): `{"paused": bool, "hold": "<text>", "problem": "<text>", "waiting": [QueueRow], "recent": [{"job", "started"? , "error"?}],
 "after": After | null, "autostop": Autostop | null}`. `QueueRow`: `{"id": "queue:<entry>", "entry": "<entry id>",
 "job", "label", "added", "position" (0 first), "steps", "model", "adapter", "error"}` (`error`, since 5.37.0: why its last try to start failed, while the queue is paused; else
 null). `hold`: the automatic LoRA test the next
-run waits for, `""` for none, with nothing waiting or while paused.
+run waits for, `""` for none, with nothing waiting or while paused. `problem` (absent from an older server): the queue
+file is damaged (and the name it is kept under) or cannot be read, `""` when it is fine; the Runs page says it over the
+list, with nothing waiting too.
 
 `After` (only to a browser on this PC, null otherwise, as the classic page shows it only there): `{"action":
 "nothing|sleep|hibernate|shutdown|command", "counting": bool, "held": bool, "seconds_left": int|null, "notice":
@@ -718,7 +720,12 @@ the `current` topic, which the list lays over its row.
   path) is made relative to the run's folder (`samples/x.png`), and a path outside the folder is dropped.
   - A bare file name in one of those keys (the watch tables' `image`, beside their dropped `path`) has no folder in it
     and stays. A `queue:` run has none.
-  - The page computes the Monitor's charts, chips, tables and banners from it, as the classic Monitor does.
+  - The page computes the Monitor's charts, chips, tables and banners from it, as the classic Monitor does. Two keys are
+    warning banners: `side_job_error` (a save, a probe or a sample round that failed while training went on; the trainer
+    drops it once the same job works again) and `training_notice` (the settings of this run that are off or have no
+    effect, and why).
+  - The best likeness is the controller's (`likeness.best`), else the highest combined score of the probes (a race has no
+    best of the controller's own). The Overview and the Best chip of Charts take it from the same place (`likenessNow`).
 - `record`: for a `history:` run, the record without `config_all`: `identity`, `probes`, `probe_raw`, `sweeps`,
   `clock`, `clock_racers`, `clock_of`, `config`, `maps`, `state`, `step`, `total`, `source`. When `status` is null (the
   job folder is gone or holds a later run) the page draws the likeness and identity charts and the region sweeps from
@@ -795,7 +802,7 @@ default]}` (`history.full_config`). The page labels keys with `/api/v1/schema`.
 | `POST /api/v1/runs/remove` `{"ids": [...]}` | Remove from the list; the files stay (since 4.136.1 a `local:` row too; see "Removing runs from the list" below). Answer `{"ok": true, "removed": N, "skipped": [{"id", "why"}]}`. The page asks first |
 | `POST /api/v1/runs/remove-plan` `{"ids": [...]}` | What Remove **with the files** would do to each run, changing nothing (since 4.137.0; "Removing runs with their files" below) |
 | `POST /api/v1/runs/remove` `{"ids", "files": true, "plan": {id: token}}` | Remove from the list and delete the job folders the plan named (since 4.137.0). Answer `{"ok", "removed", "skipped", "failed", "deleted": {"folders", "bytes", "recycled"}}` |
-| `POST /api/v1/runs/{id}/trim` `{"keep": N, "apply": false}` | Keep newest N (`trim.trim_checkpoints`): `apply: false` answers the plan (files, bytes, refusal), `apply: true` moves them. The page shows the plan before it applies |
+| `POST /api/v1/runs/{id}/trim` `{"keep": N, "apply": false}` | Keep newest N (`trim.trim_checkpoints`): `apply: false` answers the plan (files, bytes, refusal), `apply: true` moves them. The page shows the plan before it applies; its button is off while the number's box is empty |
 | `POST /api/v1/runs/{id}/report` | the run report (`runreport.generate`) into the run folder; answers the files' URLs |
 | `GET /api/v1/runs/{id}/likeness.xlsx` | the likeness spreadsheet (`likeness_export.export`), for a run with probes |
 | `POST /api/v1/runs/{id}/comfyui` `{"name", "how"?: "replace"\|"both"}` | Copy to ComfyUI, as the classic Files box does: `{"result": "copied"\|"same", "targets", "copied", "note"}` (`copied`: the files it wrote; the page words it as the classic: "Copied X to <folder>" or "Already in ComfyUI: X", then the `note`). With the info card on, also `"card": {"written": bool, "note": str}` (see "The info card" below); the page shows `card.note` as its own toast |
@@ -4702,6 +4709,8 @@ chart code works their place out from the element's own box.
 
 ### A run's page
 
+- **The viewer of the Overview** keeps the picture that was opened, and its step's set, when a newer step arrives. A
+  `Viewer` whose picture is gone closes itself (the page behind is inert while it is open).
 - **Pictures.** The grids use `--pv-size` (`repeat(auto-fill, minmax(min(var(--pv-size, 280px), 100%), 1fr))`); a
   picture is drawn with `object-fit: contain`, so one that is not square is shown whole on the tile's own background.
 - **Folding.** Every card of Overview, Charts, Pictures, LoRA files and Settings is a `FoldCard`: a chevron button
@@ -4711,8 +4720,9 @@ chart code works their place out from the element's own box.
 - **Elapsed time.** The band says "<time> elapsed" before the time left while the run trains (not in the setup, not
   while a stage counts its own work, not once the run ended): from `run.elapsed_seconds` for a run on this PC, from
   the run summary's `elapsed` for a run on a vast.ai instance.
-- **LoRA files.** A best file's badge names which best it is (Best, Best face, Best body, Best held-out) and its
-  likeness cell says what was scored when that is not the probe likeness. For a run on a vast.ai instance the files
+- **LoRA files.** On a phone a file is three rows of the table: its name over the full width, its numbers, its buttons;
+  a name may break after each `-` and `_`. A best file's badge names which best it is (Best, Best face, Best body, Best
+  held-out) and its likeness cell says what was scored when that is not the probe likeness. For a run on a vast.ai instance the files
   are on the instance and no header is read: a step file's likeness comes from the run's probe records, and the
   `best` file's step and score from the newest probe record (`best_step`, `best`); its other best files stay empty.
 
