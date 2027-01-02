@@ -99,6 +99,24 @@ const COMFY_LIMIT_MS = 5 * MINUTE
 const DOWNLOAD_PAUSE_MS = 5 * MINUTE
 /** The rental stops itself after this long without Studio and without work. */
 export const IDLE_MINUTES = 30
+/** A download that brings nothing for this long does not keep the rental: curl alone can wait for more than an hour. */
+const DOWNLOAD_STALLED_MS = 15 * MINUTE
+/** A file that is fetched again and again, such as one with a wrong checksum, is work only for so many times its size. */
+const FETCHES_THAT_COUNT = 3
+/** Less than this share of a file is no progress yet: a trickle would keep the rental until its limit. */
+const STEP_THAT_COUNTS = 0.01
+/** Downloads that bring nothing for this long end the jobs that wait for them: they would keep the rental until its limit. */
+const DOWNLOAD_HOPELESS_MS = 30 * MINUTE
+/** Two looks at the rental further apart than this say nothing about the time between them: the PC slept, or ssh was gone. */
+const LOOKS_APART_MS = MINUTE
+/** A rental that runs but cannot be reached for this long ends its jobs: they would keep it until its limit. */
+const DOWN_MS = 30 * MINUTE
+/** vast.ai has said so this recently that the rental runs; without that it may be this PC that has no internet. */
+const VAST_FRESH_MS = 2 * MINUTE
+/** An upload got further this recently: the rental can be reached. */
+const UPLOAD_MOVES_MS = 5 * MINUTE
+/** A connection that holds for less than this is no return: each short one would give it the whole time again. */
+const BACK_MS = 2 * MINUTE
 const ASK_AFTER_WORK_MS = 2 * MINUTE
 const ASK_WITHOUT_WORK_MS = 15 * MINUTE
 const ASK_AFTER_FAILURE_MS = 15 * MINUTE
@@ -213,6 +231,19 @@ interface Link {
   filesDone: number
   nextDownloadAt: number
   downloadWhy: string
+  /** When a download last brought something new, or was asked for. */
+  movedAt: number
+  /** What arrived of each file so far, with everything that was fetched again, and how much of it was counted as progress. */
+  fetched: Map<string, { got: number; counted: number }>
+  /** How long the looks at the rental, once it was ready, saw nothing new of the files that are still to come. */
+  stalledMs: number
+  lookedAt: number
+  /** Why a file got no link, by file. */
+  noLink: Map<string, string>
+  /** Files that were asked for at least once. One that waits for a running worker to end was not tried yet. */
+  tried: Set<string>
+  /** Files that began again, with what was there before, until more of them arrives. */
+  again: Map<string, number>
   diskFree: number | null
 }
 
@@ -246,6 +277,13 @@ const newLink = (): Link => ({
   filesDone: -1,
   nextDownloadAt: 0,
   downloadWhy: '',
+  movedAt: 0,
+  fetched: new Map(),
+  stalledMs: 0,
+  lookedAt: 0,
+  noLink: new Map(),
+  tried: new Set(),
+  again: new Map(),
   diskFree: null
 })
 
@@ -315,6 +353,12 @@ export class RentalManager implements RentalService, RentalDirectory {
   private vastStatus = ''
   /** Since when vast.ai says it runs; null while it does not. */
   private upSince: number | null = null
+  /** When vast.ai last said how the rental is. */
+  private vastAt = 0
+  /** How long the ready rental has been running without an answer from its ComfyUI. */
+  private downMs = 0
+  /** How long it has answered since. */
+  private backMs = 0
   private routes: SshRoute[] = []
   private nextPollAt = 0
   private misses = 0
@@ -546,7 +590,7 @@ export class RentalManager implements RentalService, RentalDirectory {
   }
 
   /** It costs more than it did: the dollars are used up sooner, so the end moves forward. It never moves back. */
-  private tighten(rec: RentalRecord): void {
+  private tighten(rec: RentalRecord, why = 'It costs more than it did'): void {
     const set = rec.pending ?? rec.held
     if (!set) return
     const now = this.now()
@@ -554,7 +598,7 @@ export class RentalManager implements RentalService, RentalDirectory {
     if (stopsAt >= set.stopsAt - MINUTE) return
     rec.pending = { ...set, stopsAt: Math.max(stopsAt, now + LEAST_TIME_MS) }
     this.link.nextArmAt = 0
-    this.addNote('It costs more than it did, so its limit in dollars is reached sooner.')
+    this.addNote(`${why}, so its limit in dollars is reached sooner.`)
   }
 
   /** When Studio ends it: the earlier of what the rental confirmed and what it was asked for. */
@@ -613,7 +657,7 @@ export class RentalManager implements RentalService, RentalDirectory {
       connected: rec.phase === 'ready' && this.link.connected,
       step: this.stepOf(rec),
       error: problems.length ? this.deps.secrets.scrub(problems.join(' ')) : null,
-      canRetry: rec.failedAt !== null || rec.problems.comfy !== undefined,
+      canRetry: rec.failedAt !== null || rec.problems.comfy !== undefined || this.tooLongDown(rec),
       hostKeyChanged: rec.hostKeyChanged,
       choices: rec.choices.map((c) => ({ ...c })),
       dollarsPerHour: hourlyRate(rec.prices, rec.gone ? 'none' : rec.phase === 'stopped' ? 'stopped' : rec.billing),
@@ -1211,6 +1255,7 @@ export class RentalManager implements RentalService, RentalDirectory {
     const was = key()
     this.bill(rec, billingOf(inst.status, rec.billing))
     this.upSince = isUp(inst.status) ? (this.upSince ?? this.now()) : null
+    this.vastAt = now
     if (inst.status !== this.vastStatus) this.addNote(`vast.ai: ${inst.status}${inst.statusMessage ? ` (${inst.statusMessage.slice(0, 160)})` : ''}`)
     this.vastStatus = inst.status
     this.routes = inst.routes
@@ -1610,7 +1655,8 @@ export class RentalManager implements RentalService, RentalDirectory {
   /** Ends everything that hangs on the connection and starts from nothing. */
   private drop(): void {
     const l = this.link
-    this.link = newLink()
+    // A connection that drops now and then must not start that wait again each time.
+    this.link = { ...newLink(), stalledMs: l.stalledMs, tried: l.tried }
     this.openedPort = null
     l.abort.abort()
     l.tunnel?.stop()
@@ -1715,7 +1761,7 @@ export class RentalManager implements RentalService, RentalDirectory {
     }
     if (now - link.keepAt < KEEP_EVERY_MS) return
     link.keepAt = now
-    const working = (rec.phase !== 'ready' && rec.failedAt === null) || link.downloading || this.loras.active() !== null
+    const working = (rec.phase !== 'ready' && rec.failedAt === null) || this.fetching(link) || this.loras.active() !== null
     link.keep.write(working ? WORK_LINE : KEEP_LINE)
     rec.lastSeenAt = now
   }
@@ -1735,15 +1781,42 @@ export class RentalManager implements RentalService, RentalDirectory {
     if (this.link !== link || !st.complete || st.steps.length !== this.steps.length) return
     if (st.diskFreeBytes !== null) link.diskFree = st.diskFreeBytes
     link.installed = st.steps.every((s) => s.state === 'done')
+    let moved = false
+    let again = ''
+    if (rec.phase !== 'ready') link.tried.clear()
     for (const f of st.files) {
       const k = keyOf(f)
+      const was = link.files.get(k)
+      if (f.state === 'done' && was && was.state !== 'done') moved = true
       link.files.set(k, f)
+      if (f.state === 'running' || f.state === 'failed') link.tried.add(k)
       // A file that starts again from nothing is paid for again, so what is new is added and never taken away.
-      const before = rec.seenBytes[k] ?? 0
+      let before = rec.seenBytes[k] ?? 0
+      // Just put in its place: a look in between saw no bytes, but nothing was fetched again.
+      if (f.state === 'done' && before === 0 && link.again.get(k) === f.bytes) before = f.bytes
       if (f.bytes > before) rec.downBytes += f.bytes - before
-      if (f.bytes !== before) rec.seenBytes[k] = f.bytes
+      if (f.bytes !== rec.seenBytes[k]) rec.seenBytes[k] = f.bytes
+      // Only once more of it comes: a file that is just put in its place has no bytes for a moment either.
+      if (f.state === 'done') link.again.delete(k)
+      else if (f.bytes < before) link.again.set(k, before)
+      else if (f.bytes > before && link.again.delete(k)) again = f.name
+      if (f.bytes > before) {
+        const so = link.fetched.get(k) ?? { got: 0, counted: 0 }
+        so.got += f.bytes - before
+        link.fetched.set(k, so)
+        if (so.got <= f.size * FETCHES_THAT_COUNT && so.got - so.counted >= f.size * STEP_THAT_COUNTS) {
+          so.counted = so.got
+          moved = true
+        }
+      }
     }
+    if (again) this.tighten(rec, `${again} is downloaded again`)
     const open = files.filter((f) => !this.isThere(f))
+    const now = this.now()
+    if (moved || rec.phase !== 'ready' || !open.length) link.stalledMs = 0
+    else if (now - link.lookedAt <= LOOKS_APART_MS) link.stalledMs += Math.max(0, now - link.lookedAt)
+    link.lookedAt = now
+    if (moved) this.downloadMoved(rec, link)
     // With nothing left to fetch, a worker that is just ending is no work any more: it must not keep the rental busy.
     link.downloading = st.downloadRunning && open.length > 0
     const phase = link.installed ? 'downloading' : 'installing'
@@ -1771,6 +1844,22 @@ export class RentalManager implements RentalService, RentalDirectory {
     if (open.length && !st.downloadRunning && this.now() >= link.nextDownloadAt) await this.download(rec, link, open, files.length - open.length)
   }
 
+  /** Something new arrived: that is work, so the question is taken back at once. It could act before the next tick. */
+  private downloadMoved(rec: RentalRecord, link: Link): void {
+    link.movedAt = this.now()
+    if (rec.phase !== 'ready') return
+    this.lastOpenAt = this.now()
+    if (!rec.ask) return
+    rec.ask = null
+    this.save()
+    this.emit()
+  }
+
+  /** Whether a download runs that is worth keeping the rental for. */
+  private fetching(link: Link): boolean {
+    return link.downloading && this.now() - link.movedAt < DOWNLOAD_STALLED_MS
+  }
+
   private async download(rec: RentalRecord, link: Link, open: readonly ManifestFile[], done: number): Promise<void> {
     const failed = open.map((f) => link.files.get(keyOf(f))).find((f) => f?.state === 'failed')
     if (failed) link.downloadWhy = `${failed.name}: ${failed.reason ?? 'the download failed.'}`
@@ -1787,6 +1876,13 @@ export class RentalManager implements RentalService, RentalDirectory {
     if (link.downloads >= 3) return giveUp(link.downloadWhy || 'The downloads ended before they were finished.')
     link.downloads++
     const items: DownloadItem[] = []
+    let needsUser = ''
+    link.noLink.clear()
+    for (const k of open.map(keyOf)) {
+      // Its first try: the time before it was for other files.
+      if (!link.tried.has(k)) link.stalledMs = 0
+      link.tried.add(k)
+    }
     for (const f of open) {
       let url: string
       try {
@@ -1795,7 +1891,12 @@ export class RentalManager implements RentalService, RentalDirectory {
       } catch (e) {
         const why = this.say(e)
         if (this.link !== link) return
-        if (e instanceof HfLinkError && e.needsUser) return giveUp(why)
+        link.noLink.set(keyOf(f), why)
+        if (e instanceof HfLinkError && e.needsUser) {
+          if (rec.phase !== 'ready') return giveUp(why)
+          // The other files do not need it, and the jobs that use them can run.
+          needsUser ||= why
+        }
         link.downloadWhy = why
         this.addNote(why)
         continue
@@ -1804,6 +1905,7 @@ export class RentalManager implements RentalService, RentalDirectory {
     }
     if (this.link !== link) return
     if (!items.length) {
+      if (needsUser) return giveUp(needsUser)
       link.nextDownloadAt = this.now() + 30 * SECOND
       return
     }
@@ -1832,9 +1934,10 @@ export class RentalManager implements RentalService, RentalDirectory {
 
   async retrySetup(): Promise<RentalState> {
     const rec = this.rec
-    if (rec && this.live(rec) && (rec.failedAt !== null || rec.problems.comfy)) {
+    if (rec && this.live(rec) && (rec.failedAt !== null || rec.problems.comfy || this.tooLongDown(rec))) {
       rec.failedAt = null
       rec.ask = null
+      this.downMs = 0
       this.problem(rec, 'setup', null)
       this.problem(rec, 'comfy', null)
       Object.assign(this.link, {
@@ -1842,6 +1945,8 @@ export class RentalManager implements RentalService, RentalDirectory {
         downloads: 0,
         nextDownloadAt: 0,
         downloadWhy: '',
+        movedAt: this.now(),
+        stalledMs: 0,
         comfySince: null,
         comfyUp: false,
         nextComfyAt: 0,
@@ -1969,7 +2074,7 @@ export class RentalManager implements RentalService, RentalDirectory {
       rec.pending = set
       this.link.nextArmAt = 0
     }
-    Object.assign(this.link, { downloads: 0, nextDownloadAt: 0, downloadWhy: '' } satisfies Partial<Link>)
+    Object.assign(this.link, { downloads: 0, nextDownloadAt: 0, downloadWhy: '', movedAt: this.now(), stalledMs: 0 } satisfies Partial<Link>)
     this.save()
   }
 
@@ -1992,7 +2097,7 @@ export class RentalManager implements RentalService, RentalDirectory {
 
   files(serverId: string, refs: readonly RentalFileRef[]): RentalFiles {
     const off = this.unavailable(serverId)
-    if (off) return { state: off.state === 'gone' ? 'refuse' : 'wait', reason: off.reason }
+    if (off) return { state: off.state === 'wait' ? 'wait' : 'refuse', reason: off.reason }
     const rec = this.rec
     if (!rec) return { state: 'refuse', reason: 'This rental is gone.' }
     // All names first: when one file can never come, nothing is started for the others.
@@ -2019,7 +2124,16 @@ export class RentalManager implements RentalService, RentalDirectory {
       return { state: 'refuse', reason: this.say(e) }
     }
     const link = this.link
-    if (link.downloadWhy && !link.downloading) return { state: 'wait', reason: `A download to the rental failed and is tried again: ${link.downloadWhy}` }
+    const seen = link.files.get(keyOf(f))
+    const own = link.noLink.get(keyOf(f)) ?? (seen?.state === 'failed' ? seen.reason : undefined)
+    if (link.stalledMs >= DOWNLOAD_HOPELESS_MS && link.tried.has(keyOf(f))) {
+      return {
+        state: 'refuse',
+        reason: `${f.name} could not be downloaded to the rental for ${DOWNLOAD_HOPELESS_MS / MINUTE} minutes: ${own ?? (link.downloadWhy || 'nothing arrived.')} RulZ Render goes on trying while the rental runs. Start the job again once the model is there.`
+      }
+    }
+    const why = link.noLink.get(keyOf(f)) ?? (link.downloading ? '' : link.downloadWhy)
+    if (why) return { state: 'wait', reason: `A download to the rental failed and is tried again: ${why}` }
     return { state: 'wait', reason: `Downloading ${f.name} to the rental, ${Math.floor(((link.files.get(keyOf(f))?.bytes ?? 0) / f.size) * 100)} %` }
   }
 
@@ -2033,7 +2147,7 @@ export class RentalManager implements RentalService, RentalDirectory {
     return { id, name: `Rental ${rec.gpuName}`.trim(), url: `http://127.0.0.1:${this.openedPort}`, source: 'rental', enabled: true, machineId: id }
   }
 
-  unavailable(serverId: string): { state: 'wait' | 'gone'; reason: string } | null {
+  unavailable(serverId: string): ReturnType<RentalService['unavailable']> {
     if (!isRentalServerId(serverId)) return null
     // Nothing may fail before it is certain that the rental is gone.
     if (!this.begun || this.lost) return { state: 'wait', reason: 'RulZ Render is looking for the rental.' }
@@ -2045,6 +2159,9 @@ export class RentalManager implements RentalService, RentalDirectory {
       case 'ending':
         return { state: 'gone', reason: rec.endAction === 'destroy' ? 'The rental is being destroyed.' : 'The rental is being stopped.' }
       case 'ready':
+        if (this.tooLongDown(rec)) {
+          return { state: 'down', reason: `ComfyUI on the rental could not be reached for ${DOWN_MS / MINUTE} minutes. RulZ Render goes on trying while the rental runs. Start the job again once it is connected.` }
+        }
         if (!this.link.connected) return { state: 'wait', reason: 'The connection to the rental is being made again.' }
         if (this.now() >= this.dueAt(rec) - LAST_JOBS_MS) return { state: 'wait', reason: 'The rental is about to reach its limit. Give it more time on the Rental page to go on.' }
         return null
@@ -2087,10 +2204,10 @@ export class RentalManager implements RentalService, RentalDirectory {
     const j = this.jobsOf(rec)
     // Jobs that wait for a setup that failed cannot run, so they do not keep it: it would bill until its limit.
     const failed = rec.failedAt !== null && rec.phase !== 'ready'
-    if (!failed && (j.open > 0 || this.link.downloading)) this.lastOpenAt = now
+    if (!failed && (j.open > 0 || this.fetching(this.link))) this.lastOpenAt = now
     let due: number | null = null
     if (failed) due = (rec.failedAt ?? now) + ASK_AFTER_FAILURE_MS
-    else if (rec.phase === 'ready' && j.open === 0 && !this.link.downloading) due = Math.max(rec.readyAt ?? now, this.lastOpenAt) + (j.done > 0 ? ASK_AFTER_WORK_MS : ASK_WITHOUT_WORK_MS)
+    else if (rec.phase === 'ready' && j.open === 0 && !this.fetching(this.link)) due = Math.max(rec.readyAt ?? now, this.lastOpenAt) + (j.done > 0 ? ASK_AFTER_WORK_MS : ASK_WITHOUT_WORK_MS)
     if (due === null || now < rec.noAskUntil) {
       if (rec.ask) {
         rec.ask = null
@@ -2186,9 +2303,22 @@ export class RentalManager implements RentalService, RentalDirectory {
     }
   }
 
+  /** Adds up the time the rental costs money without taking a job. Time the PC slept or had no internet does not count. */
+  private watchDown(rec: RentalRecord, passed: number): void {
+    this.backMs = this.link.connected ? this.backMs + Math.max(0, passed) : 0
+    if (rec.phase !== 'ready' || this.backMs >= BACK_MS) this.downMs = 0
+    // An upload that gets on shows that it is there; on a slow line it can leave no room for an answer of ComfyUI.
+    else if (!this.link.connected && this.now() - this.loras.movedAt > UPLOAD_MOVES_MS && passed <= LOOKS_APART_MS && !isDown(this.vastStatus) && this.now() - this.vastAt <= VAST_FRESH_MS) this.downMs += Math.max(0, passed)
+  }
+
+  private tooLongDown(rec: RentalRecord): boolean {
+    return rec.phase === 'ready' && !this.link.connected && this.downMs >= DOWN_MS
+  }
+
   private tickNow(): void {
     const now = this.now()
-    const slept = now - this.lastTickAt >= SLEPT_MS
+    const passed = now - this.lastTickAt
+    const slept = passed >= SLEPT_MS
     this.lastTickAt = now
     if (this.lost) {
       if (now < this.nextLostAt) return
@@ -2225,6 +2355,8 @@ export class RentalManager implements RentalService, RentalDirectory {
       const link = this.link
       if (this.canSsh(rec) && now >= link.nextSshAt) void this.job('work', () => this.work(rec, link))
       this.keepAlive(rec, link)
+      this.watchDown(rec, passed)
+      if (rec.phase === 'ready' && link.connected && passed <= LOOKS_APART_MS) this.loras.passed(Math.max(0, passed))
       this.askStep(rec)
       if (now - this.savedAt >= SAVE_EVERY_MS) this.save()
     }
