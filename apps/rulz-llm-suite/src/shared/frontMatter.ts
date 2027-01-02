@@ -52,6 +52,12 @@ function stripComment(s: string): string {
   return s.trimEnd()
 }
 
+/** Whether a block is a [ list that has not been closed yet. */
+function listIsOpen(b: Block): boolean {
+  const parts = [b.value, ...b.lines.slice(1).map((l) => stripComment(l.trim()))].filter((l) => l !== '')
+  return b.key !== '' && !!parts[0]?.startsWith('[') && !parts.some((l) => l.endsWith(']'))
+}
+
 function toBlocks(front: string[]): Block[] {
   const blocks: Block[] = []
   let cur: Block | null = null
@@ -60,7 +66,8 @@ function toBlocks(front: string[]): Block[] {
     if (m && !/^\s/.test(line)) {
       cur = { key: m[1].toLowerCase(), lines: [line], value: stripComment(m[2].trim()), items: [] }
       blocks.push(cur)
-    } else if (cur && (/^\s/.test(line) || /^-(\s|$)/.test(line) || line.trim() === '')) {
+    } else if (cur && (/^\s/.test(line) || /^-(\s|$)/.test(line) || line.trim() === '' || (!line.startsWith('#') && listIsOpen(cur)))) {
+      // The last case: the items or the ] of an open [ list may stand at the left edge.
       cur.lines.push(line)
       const item = /^\s*-\s+(.*)$/.exec(line)
       if (item) cur.items.push(stripComment(item[1].trim()))
@@ -129,7 +136,12 @@ function splitList(inner: string): string[] {
 }
 
 function listOf(b: Block, problems: string[]): string[] {
-  const v = b.value
+  let v = b.value
+  // A [ list may go on over the next lines. They are all read here, because writing the entry again replaces them.
+  if ((v.startsWith('[') && !v.endsWith(']')) || (v === '' && b.items.length === 0)) {
+    v = [v, ...b.lines.slice(1).map((l) => stripComment(l.trim()))].filter((l) => l !== '').join(' ')
+    if (!v.startsWith('[')) v = b.value
+  }
   if (v.startsWith('[')) {
     if (!v.endsWith(']')) {
       problems.push(`"${b.key}" has an opening [ without a closing ].`)

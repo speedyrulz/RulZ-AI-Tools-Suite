@@ -120,7 +120,7 @@ export function AdapterConvertDialog({ open, onClose }: { open: boolean; onClose
       >
         <div className="space-y-4 px-5 py-4">
           {status && !status.available && (
-            <div className="flex items-start gap-2 rounded-md border border-danger/40 bg-danger/10 p-2 text-xs text-danger">
+            <div className="flex items-start gap-2 rounded-md border border-danger/40 bg-danger/10 p-2 text-xs text-danger-text">
               <AlertTriangle size={14} className="mt-px shrink-0" />
               <span>Converting is not available: {status.error ?? 'the converter script or Python was not found.'}</span>
             </div>
@@ -195,7 +195,7 @@ export function AdapterConvertDialog({ open, onClose }: { open: boolean; onClose
                 </div>
               </div>
             ) : (
-              <div className="flex items-start gap-2 rounded-md border border-danger/40 bg-danger/10 p-2 text-xs text-danger">
+              <div className="flex items-start gap-2 rounded-md border border-danger/40 bg-danger/10 p-2 text-xs text-danger-text">
                 <AlertTriangle size={14} className="mt-px shrink-0" />
                 <span className="break-words whitespace-pre-wrap">{result.error ?? 'The conversion failed.'}</span>
               </div>

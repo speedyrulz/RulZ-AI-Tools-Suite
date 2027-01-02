@@ -6,10 +6,11 @@ The Chat page (Ctrl+1) has your chats on the left, the conversation in the middl
 
 ## Chats
 
-- **New chat** (Ctrl+N) starts an empty chat with your default system prompt and sampling settings, or the selected model's own [Chat settings](LLM-Suite-Loading-Models#settings-per-mode). A chat is saved as you go.
-- Each chat has a **⋯** button with rename, pin, move to a folder, duplicate, export and delete. Double-clicking the chat also renames it. **Delete moves the chat to the Recycle Bin.**
+- **New chat** (Ctrl+N) starts an empty chat with your default system prompt and sampling settings, or the selected model's own [Chat settings](LLM-Suite-Loading-Models#settings-per-mode). A chat is saved as you go, and a reply about every 2 seconds while it is written (0.115.0).
+- Each chat has a **⋯** button with rename, pin, move to a folder, duplicate, export and delete. Double-clicking the chat also renames it. **Delete moves the chat to the Recycle Bin.** If Windows cannot move it there, the chat stays and a message says why.
 - Use **New folder** to group chats, and the search box to find one. Pinned chats stay at the top. A folder's **⋯** menu has **Project settings**, **Rename** (both 0.104.0+) and **Delete folder (keeps chats)**.
 - Click the chat's title above the conversation to rename it.
+- A chat that could not be saved is tried again every few seconds. If you close the app before that worked, it asks **Some text could not be saved. Close anyway?** and names the chats (0.115.0).
 
 ## Project folders
 
@@ -168,6 +169,7 @@ Click the paperclip, drag files onto the window, or paste.
 
 - **Images** (up to 20 MB) are sent to the model **if it was loaded with a vision projector**. Otherwise you get a warning and the images are ignored. See [Model Library](LLM-Suite-Model-Library#sidecar-files).
 - **Text and code files** (up to 2 MB) are inserted into your message as fenced code blocks.
+  - They can be UTF-8, UTF-16 or Windows-1252, as Notepad and PowerShell write them (0.115.0).
 - **PDFs** (up to 50 MB, since 0.32.0): their text is inserted the same way, with a marker for each page, so it works with any model.
   - The text is cut at 400,000 characters, with a note.
   - A scanned PDF has no text to read, so nothing is attached (there is no OCR).
@@ -320,6 +322,8 @@ A chat can draw on folders of your own files: notes, Markdown, text, code, PDFs 
 
 Each message then gets the parts of those files most related to it, placed before your message. The reply shows **From your documents:** with the files and lines (or PDF pages and slides); click it for the list and scores.
 
+For a web page (`.html`, `.htm`) it shows only the file name. When folders could not be searched, a note under the reply says why (0.115.0), for example that one is not indexed yet or was indexed with another embedding model.
+
 <details>
 <summary>Indexing and settings</summary>
 
@@ -332,7 +336,7 @@ Each message then gets the parts of those files most related to it, placed befor
 
 </details>
 
-Chats with OpenRouter models get no parts unless you switch on **Also for OpenRouter chats**, because the text would then leave your PC.
+Chats with OpenRouter models get no parts unless you switch on **Also for OpenRouter chats**, because the text would then leave your PC. A note under the reply says that the folders were not searched.
 
 ## Voice (0.81.0)
 

@@ -986,7 +986,8 @@ export class GuidedScenes {
   /** Edit, Save as a new version (saveVersion). */
   saveVersion(folder: string, sceneId: string, baseVersionId: unknown, rawText: unknown): Promise<GuidedSceneResult> {
     if (typeof rawText !== 'string') return Promise.resolve({ ok: false, reason: 'error', error: 'The text is missing.' })
-    const text = lf(rawText)
+    // A byte order mark at the start is not kept when the file is read back: the saved hash would never match the text.
+    const text = lf(rawText).replace(/^\uFEFF+/, '')
     if (text.length > GUIDED_SCENE_LIMITS.versionChars) return Promise.resolve({ ok: false, reason: 'error', error: 'A version can hold at most 200,000 characters.' })
     return this.change(folder, sceneId, async ({ tx, disk, file, check }) => {
       const refused = check('saveVersion')

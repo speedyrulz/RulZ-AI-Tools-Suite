@@ -4,6 +4,7 @@
 import { randomBytes } from 'node:crypto'
 import { existsSync, promises as fs, watch, type FSWatcher } from 'node:fs'
 import { basename, isAbsolute, join, parse, relative, sep } from 'node:path'
+import { decodeText } from '@shared/decodeText'
 import {
   embedPrefixes,
   isRagFile,
@@ -17,6 +18,7 @@ import {
 import { cutAt } from '@shared/tools'
 import { retryTransient } from '../novel/files'
 import type { OfficeText } from '../pdf/office'
+import { PdfProblem } from '../pdf/text'
 import { readJson } from '../util/jsonFile'
 import { htmlToText } from '../web/html'
 import { chunkOffice, chunkPages, chunkText } from './chunk'
@@ -47,6 +49,9 @@ const CHECKPOINT_WAIT_FACTOR = 20
  * update of a watched folder waits CHECKPOINT_WAIT_FACTOR times as long, at most this.
  */
 const WATCH_REST_MAX_MS = 60_000
+/** A search of a big folder lets the rest of the app go on after this long, looking at the clock once per this many parts. */
+const SEARCH_SLICE_MS = 8
+const SEARCH_CLOCK_EVERY = 512
 
 const LIST_FILE = 'folders.json'
 
@@ -123,31 +128,7 @@ export async function listRagFiles(root: string, max = MAX_FILES): Promise<strin
   return out
 }
 
-/** Whether a buffer looks like text (no NUL bytes in its first 8 KB). */
-function looksText(b: Buffer): boolean {
-  return !b.subarray(0, 8192).includes(0)
-}
-
 const isTextFile = (rel: string): boolean => !RAG_PDF_EXTENSIONS.has(ragExtension(rel)) && !RAG_OFFICE_EXTENSIONS.has(ragExtension(rel))
-
-/** The text of a file, or null when it is not text. Notepad and Windows PowerShell also write UTF-16 (with a mark at the start) and Windows-1252. */
-function decodeText(b: Buffer): string | null {
-  const utf16 = b[0] === 0xff && b[1] === 0xfe ? 'utf-16le' : b[0] === 0xfe && b[1] === 0xff ? 'utf-16be' : null
-  if (utf16) {
-    const text = new TextDecoder(utf16).decode(b)
-    return text.slice(0, 8192).includes('\0') ? null : text
-  }
-  if (!looksText(b)) return null
-  const text = b.toString('utf8').replace(/^\uFEFF/, '')
-  const wrong = text.match(/\uFFFD/g)?.length ?? 0
-  // A UTF-8 file with a damaged letter still has its other letters right; in a Windows-1252 file almost none are.
-  if (!wrong || (text.match(/[^\x00-\x7F\uFFFD]/g)?.length ?? 0) >= wrong) return text
-  // By hand: Electron does not have every decoder of Node, and some versions of Node read these 32 as control characters.
-  return b.toString('latin1').replace(/[\x80-\x9F]/g, (c) => WINDOWS_1252[c.charCodeAt(0) - 0x80])
-}
-
-/** What Windows-1252 has at 0x80 to 0x9F, where Latin-1 has control characters. Five places are not used. */
-const WINDOWS_1252 = '€\x81‚ƒ„…†‡ˆ‰Š‹Œ\x8DŽ\x8F\x90‘’“”•–—˜™š›œ\x9DžŸ'
 
 /**
  * Whether a change reported under a watched folder can change its index. 'folder' = only when the name is a folder's:
@@ -223,6 +204,8 @@ export class RagService {
   /** When the next update of a watched folder may start, after the last write of its index. */
   private restUntil = new Map<string, number>()
   private saving: Promise<void> = Promise.resolve()
+  /** Folders left out of folders.json from now on: they go once it is saved without them. */
+  private removing = new Set<string>()
   private disposed = false
   /** Why folders.json could not be read. Until it is, nothing is written over it. */
   private listError: string | null = null
@@ -305,15 +288,27 @@ export class RagService {
     this.deps.onChange(this.list())
   }
 
-  private save(): Promise<void> {
-    const text = JSON.stringify(this.folders, null, 2)
-    this.saving = this.saving.then(async () => {
+  /** Writes folders.json. Rejects when it could not be written. */
+  private saveList(): Promise<void> {
+    const text = JSON.stringify(this.folders.filter((f) => !this.removing.has(f.id)), null, 2)
+    const write = this.saving.then(async () => {
       await fs.mkdir(this.deps.dataDir, { recursive: true })
       const tmp = `${this.listPath}.${randomBytes(3).toString('hex')}.tmp`
-      await fs.writeFile(tmp, text)
-      await retryTransient(() => fs.rename(tmp, this.listPath))
-    }).catch(() => undefined)
-    return this.saving
+      try {
+        await fs.writeFile(tmp, text)
+        await retryTransient(() => fs.rename(tmp, this.listPath))
+      } catch (e) {
+        await fs.rm(tmp, { force: true }).catch(() => undefined)
+        throw new Error(`The list of document folders could not be saved (${(e as Error).message}).`)
+      }
+    })
+    this.saving = write.catch(() => undefined)
+    return write
+  }
+
+  /** The same after an index update: what it writes is only counts and dates, so the next update makes up for a failure. */
+  private save(): Promise<void> {
+    return this.saveList().catch((e: Error) => console.warn(e.message))
   }
 
   async add(path: string): Promise<{ ok: true; folder: RagFolder } | { ok: false; error: string }> {
@@ -332,23 +327,35 @@ export class RagService {
     if (this.folders.some((f) => norm(f.path) === norm(p))) return { ok: false, error: 'That folder is already added.' }
     const rec: FolderRecord = { id: randomBytes(6).toString('hex'), path: p, indexedAt: null, model: null, files: 0, chunks: 0, skipped: 0 }
     this.folders.push(rec)
-    await this.save()
+    try {
+      await this.saveList()
+    } catch (e) {
+      // It would be gone after a restart, so it is not added at all.
+      this.folders = this.folders.filter((f) => f !== rec)
+      return { ok: false, error: `The folder was not added. ${(e as Error).message}` }
+    }
     this.startWatch(rec)
     this.reindex(rec.id)
     return { ok: true, folder: this.list().find((f) => f.id === rec.id)! }
   }
 
   async remove(id: string): Promise<void> {
-    const i = this.folders.findIndex((f) => f.id === id)
-    if (i < 0) return
+    if (this.removing.has(id) || !this.folders.some((f) => f.id === id)) return
+    // First the list: a folder that stays in it would come back at the next start, without its index.
+    this.removing.add(id)
+    try {
+      await this.saveList()
+    } catch (e) {
+      this.removing.delete(id)
+      throw new Error(`The folder was not removed. ${(e as Error).message}`)
+    }
     this.queue = this.queue.filter((q) => q.id !== id)
     if (this.runningId === id) this.ctrl?.abort()
-    this.watchers.get(id)?.close()
-    this.watchers.delete(id)
+    this.stopWatch(id)
     this.restUntil.delete(id)
-    this.folders.splice(i, 1)
+    this.folders = this.folders.filter((f) => f.id !== id)
+    this.removing.delete(id)
     this.unload(id)
-    await this.save()
     await fs.rm(join(this.deps.dataDir, id), { recursive: true, force: true }).catch(() => undefined)
     this.changed()
   }
@@ -557,10 +564,16 @@ export class RagService {
     const model = this.deps.embedder.name()
     try {
       if (!model) throw new Error('Choose an embedding model in Settings ▸ Document folders first.')
-      if (!existsSync(rec.path)) throw new Error('The folder is gone.')
+      if (!existsSync(rec.path)) {
+        // What watched it does not see a folder that is put back there.
+        this.stopWatch(id)
+        throw new Error('The folder is gone.')
+      }
       const wasLoaded = this.loaded.has(id)
       // A folder that cannot be listed now (a locked drive, say) must not empty its index.
       await fs.readdir(rec.path)
+      // It could not be watched when it was not there at the start (a drive that was not connected).
+      if (this.folders.includes(rec)) this.startWatch(rec)
       await this.dropLeftovers(rec)
       const files = await listRagFiles(rec.path)
       const found = full || wasLoaded || this.damaged.has(id) ? null : await this.unchanged(rec, model, files, signal)
@@ -627,7 +640,8 @@ export class RagService {
           } catch (e) {
             if (signal.aborted) throw e
             chunks = null
-            failed = true
+            // A password or damage stays until the file itself changes.
+            failed = !(e instanceof PdfProblem && (e.code === 'password' || e.code === 'damaged'))
           }
           // One that could not be read (locked, say) is tried again next time.
           if (!failed && !chunks?.length) {
@@ -727,25 +741,40 @@ export class RagService {
   }
 
   private startWatch(rec: FolderRecord): void {
-    if (!this.deps.watch || this.watchers.has(rec.id)) return
+    if (!this.deps.watch || this.disposed || this.watchers.has(rec.id)) return
     try {
       const w = watch(rec.path, { recursive: true }, (ev, name) => {
         const matters = name ? watchMatters(ev, String(name)) : true
         if (matters === true) this.reindexSoon(rec.id)
         else if (matters) void this.isFolder(rec, String(name)).then((yes) => { if (yes) this.reindexSoon(rec.id) })
       })
-      w.on('error', () => undefined)
+      // It reports nothing any more then: the next update of the folder starts another.
+      w.on('error', () => {
+        if (this.watchers.get(rec.id) === w) this.stopWatch(rec.id)
+      })
       this.watchers.set(rec.id, w)
     } catch {
       // A folder that cannot be watched is still indexed on demand.
     }
   }
 
+  private stopWatch(id: string): void {
+    this.watchers.get(id)?.close()
+    this.watchers.delete(id)
+  }
+
   /** The chunks nearest to `query` in the given folders, best first. */
   async search(folderIds: string[], query: string, k: number, signal?: AbortSignal): Promise<RagHit[]> {
+    return (await this.find(folderIds, query, k, signal)).hits
+  }
+
+  /** As search, with a `note` for the user when a folder could not be searched. */
+  async find(folderIds: string[], query: string, k: number, signal?: AbortSignal): Promise<{ hits: RagHit[]; note?: string }> {
     const model = this.deps.embedder.name()
     if (!model) throw new Error('Choose an embedding model in Settings ▸ Document folders first.')
     const sets: { rec: FolderRecord; l: Loaded }[] = []
+    const left: string[] = []
+    const leaveOut = (rec: FolderRecord, why: string): void => void left.push(`The folder "${basename(rec.path) || rec.path}" was not searched: ${this.indexing.has(rec.id) ? 'it is still being indexed' : why}.`)
     for (const id of folderIds) {
       const rec = this.folders.find((f) => f.id === id)
       // A folder that is searched does not keep its changes waiting for longer than usual.
@@ -757,17 +786,31 @@ export class RagService {
       if (l) l.searched = true
       // Damaged files (a power cut): made again rather than finding nothing from now on.
       else if (rec?.model === model && this.damaged.has(id)) this.reindex(id)
-      if (rec && l && l.index.model === model && l.order.length) sets.push({ rec, l })
+      if (rec && !l) leaveOut(rec, rec.indexedAt === null ? 'it is not indexed yet' : 'its index could not be read')
+      else if (rec && l?.order.length) {
+        if (l.index.model === model) sets.push({ rec, l })
+        else leaveOut(rec, 'it was indexed with another embedding model. Index it again in Settings ▸ Document folders')
+      }
     }
-    if (!sets.length || !query.trim()) return []
+    if (!sets.length || !query.trim()) return { hits: [], ...(left.length ? { note: left.join(' ') } : {}) }
     const [q] = await this.deps.embedder.embed([embedPrefixes(model).query + query.slice(0, cutAt(query, 4000))], signal)
     // The best k so far, best first; of equal ones the first found stays in front.
+    let sliceEnd = performance.now() + SEARCH_SLICE_MS
     const best: { score: number; rec: FolderRecord; l: Loaded; i: number }[] = []
     for (const s of sets) {
       const { dim } = s.l.index
       const v = s.l.vectors
-      if (dim !== q.length) continue
+      if (dim !== q.length) {
+        // The name is the same, so an update would keep the old vectors.
+        leaveOut(s.rec, 'the embedding model was replaced by another of the same name. Remove the folder in Settings ▸ Document folders and add it again')
+        continue
+      }
       for (let i = 0; i < s.l.order.length; i++) {
+        if (i % SEARCH_CLOCK_EVERY === 0 && performance.now() > sliceEnd) {
+          await new Promise((r) => setImmediate(r))
+          signal?.throwIfAborted()
+          sliceEnd = performance.now() + SEARCH_SLICE_MS
+        }
         let d = 0
         const off = i * dim
         for (let j = 0; j < dim; j++) d += q[j] * v[off + j]
@@ -778,18 +821,20 @@ export class RagService {
         if (best.length > k) best.pop()
       }
     }
-    return best.map(({ score, rec, l, i }) => {
+    const hits = best.map(({ score, rec, l, i }): RagHit => {
       const o = l.order[i]
       const c = l.index.files[o.file].chunks[o.k]
       return {
         folderId: rec.id,
         folder: basename(rec.path) || rec.path,
         file: o.file,
-        ...(c.page ? { page: c.page } : c.line0 ? { lines: [c.line0, c.line1 ?? c.line0] as [number, number] } : {}),
+        // The lines of a web page are counted in the text taken out of it, not in the file.
+        ...(c.page ? { page: c.page } : c.line0 && !/^html?$/.test(ragExtension(o.file)) ? { lines: [c.line0, c.line1 ?? c.line0] as [number, number] } : {}),
         score: Math.round(score * 1000) / 1000,
         text: c.text
       }
     })
+    return { hits, ...(left.length ? { note: left.join(' ') } : {}) }
   }
 
   dispose(): void {

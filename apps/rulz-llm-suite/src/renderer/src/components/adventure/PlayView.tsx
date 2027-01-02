@@ -17,6 +17,11 @@ import { FOCUS } from './parts'
 import { AdventureSidePanel } from './SidePanel'
 
 /** True when a key press is meant for a text field or a dialog, not for the choice shortcuts. */
+/** The choice a key stands for, 1 to 4, or 0. With Shift the top row types a sign instead of a digit, so there the key itself counts. */
+function choiceKey(e: KeyboardEvent): number {
+  return Number(/^[1-4]$/.test(e.key) ? e.key : (/^Digit([1-4])$/.exec(e.code)?.[1] ?? 0))
+}
+
 function typingTarget(e: KeyboardEvent): boolean {
   const el = e.target as HTMLElement | null
   if (el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName))) return true
@@ -101,10 +106,10 @@ export function PlayView() {
   // Keys 1-4 pick a choice (not while typing in a field or with a dialog open).
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
-      if (e.ctrlKey || e.metaKey || e.altKey || !/^[1-4]$/.test(e.key) || typingTarget(e)) return
+      if (e.ctrlKey || e.metaKey || e.altKey || !choiceKey(e) || typingTarget(e)) return
       const s = useAdventure.getState()
       const cur = s.position ? s.adv?.nodes[s.position] : undefined
-      const choice = cur?.choices[Number(e.key) - 1]
+      const choice = cur?.choices[choiceKey(e) - 1]
       if (!cur || cur.ended || isRunning(s.job) || !choice) return
       e.preventDefault()
       void s.choose(choice.id, choice.text, e.shiftKey)

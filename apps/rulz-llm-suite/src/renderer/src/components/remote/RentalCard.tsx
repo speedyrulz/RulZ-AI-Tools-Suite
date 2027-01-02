@@ -128,7 +128,7 @@ export function RentalCard({ rental: r, models }: { rental: Rental; models: Remo
 
       <div className="space-y-3 px-5 py-4">
         {r.countdown && (
-          <div className="flex flex-wrap items-center gap-3 rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-warn" role="alert">
+          <div className="flex flex-wrap items-center gap-3 rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-warn-text" role="alert">
             <Timer size={14} className="shrink-0" />
             <div className="min-w-0 flex-1">
               <span className="font-medium tabular-nums">Stopping in {seconds ?? 0} s.</span> {r.countdown.reason}
@@ -140,7 +140,7 @@ export function RentalCard({ rental: r, models }: { rental: Rental; models: Remo
         )}
 
         {r.error && (
-          <div className="flex items-start gap-2 rounded-lg border border-danger/40 bg-danger/10 px-3 py-2 text-xs text-danger" role="alert">
+          <div className="flex items-start gap-2 rounded-lg border border-danger/40 bg-danger/10 px-3 py-2 text-xs text-danger-text" role="alert">
             <CircleAlert size={14} className="mt-px shrink-0" />
             <div className="min-w-0 flex-1">{r.error}</div>
           </div>
@@ -190,7 +190,7 @@ export function RentalCard({ rental: r, models }: { rental: Rental; models: Remo
         )}
 
         {r.foreignProcesses && (
-          <div className="flex items-start gap-2 rounded-md border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-warn">
+          <div className="flex items-start gap-2 rounded-md border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-warn-text">
             <CircleAlert size={14} className="mt-px shrink-0" />
             <div>Something else is using this instance&apos;s GPU. The app will not load a model over it on an instance rented elsewhere, and stopping it stops that too.</div>
           </div>

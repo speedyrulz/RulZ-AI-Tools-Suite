@@ -67,7 +67,8 @@ describe('searching the saved chats', () => {
   })
 
   it('saves a waiting copy first, and searches all the same when that fails', async () => {
-    useChat.setState({ current: chat('c', [msg('a', 'assistant', 'a fox')]) })
+    // A chat of its own: what could not be saved stays in memory, and would be opened instead of the one on disk below.
+    useChat.setState({ current: chat('kept', [msg('a', 'assistant', 'a fox')]) })
     useChat.getState().rateMessage('a', 'up')
     const at = useChat.getState().current!.updatedAt
     h.invoke.mockImplementation(async (channel: string) => {

@@ -3,7 +3,7 @@
 // place. No Electron here: the Recycle Bin, free-space check, token and fetch are injected.
 import { createHash, randomUUID } from 'node:crypto'
 import { createReadStream, promises as fs } from 'node:fs'
-import { dirname, isAbsolute, resolve } from 'node:path'
+import { dirname, isAbsolute, parse, resolve } from 'node:path'
 import type { DiscoverDownload, DiscoverDownloadState } from '@shared/discover'
 import { readJson, writeJsonAtomic } from '../util/jsonFile'
 import { isInside, realNearest } from '../util/realPath'
@@ -381,6 +381,23 @@ export class DownloadManager {
     return { needBytes, freeBytes, enough: !needBytes || freeBytes === null || freeBytes >= needBytes + SPACE_MARGIN }
   }
 
+  /**
+   * The room that running and queued downloads on the drive of `target` will still take, `resumed` ones included. Counted
+   * from the space each partial file holds already, not from its progress: Windows reserves a file up to the furthest byte
+   * written, so with several connections most of it is taken long before it is downloaded.
+   */
+  private async waitingBytes(target: string, resumed: Item[]): Promise<number> {
+    const drive = parse(target).root.toLowerCase()
+    let bytes = 0
+    for (const i of this.items) {
+      if (i.state !== 'queued' && i.state !== 'downloading' && !resumed.includes(i)) continue
+      if (parse(i.target).root.toLowerCase() !== drive) continue
+      const st = await fs.stat(`${i.target}.part`).catch(() => null)
+      bytes += Math.max(0, i.size - (st ? st.blocks * 512 : 0))
+    }
+    return bytes
+  }
+
   // ---------- Commands ----------
 
   /**
@@ -421,9 +438,10 @@ export class DownloadManager {
     if (fresh.length) {
       // What is still to be fetched: a leftover partial file of the same target counts as part of it only for a paused entry, which `existing` covers.
       const need = fresh.reduce((sum, p) => sum + p.f.size, 0)
+      const waiting = await this.waitingBytes(fresh[0].target, planned.flatMap((p) => p.existing ?? []))
       const free = await (this.deps.freeBytes ?? defaultFreeBytes)(dirname(fresh[0].target))
-      if (free !== null && free < need + SPACE_MARGIN) {
-        throw new Error(`Not enough free space for this download: ${gb(need)} needed, ${gb(Math.max(0, free))} free in the models folder's drive.`)
+      if (free !== null && free < need + waiting + SPACE_MARGIN) {
+        throw new Error(`Not enough free space for this download: ${gb(need)} needed${waiting ? ` besides ${gb(waiting)} for the other downloads in the list` : ''}, ${gb(Math.max(0, free))} free in the models folder's drive.`)
       }
     }
     const out: DiscoverDownload[] = []
@@ -724,8 +742,8 @@ export class DownloadManager {
     if (item.replace && (await fs.stat(item.target).then(() => true, () => false))) {
       try {
         await this.deps.trash(item.target)
-      } catch {
-        throw new Error('The new version is downloaded and checked, but the old file could not be moved to the Recycle Bin. Unload the model, then resume.')
+      } catch (err) {
+        throw new Error(`The new version is downloaded and checked, but the old file could not be moved to the Recycle Bin (${(err as Error).message}). Unload the model if it is loaded, then resume.`)
       }
     }
     // Never replace a file that appeared meanwhile: a hard link fails when the target exists, and the partial file is

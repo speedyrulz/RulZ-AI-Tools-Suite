@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto'
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, Notification, safeStorage, shell, Tray, type WebContents } from 'electron'
 import { batchAdapters } from '@shared/batch'
 import { backgroundLockData, isBackgroundMode, sentInBackground } from './backgroundMode'
+import { CloseFlush, unsavedQuestion } from './closeFlush'
 import { isBasalt } from '@shared/basalt'
 import { isLocalInstance, isLocalModel, type CloudIpcInvoke } from '@shared/cloud'
 import { DEFAULT_SAMPLING } from '@shared/defaults'
@@ -54,9 +55,9 @@ import { AdapterConverter } from './models/convert'
 import { QualityStore } from './models/qualityStore'
 import { QuantizeService } from './models/quantize'
 import { ServerEmbedder } from './rag/embedder'
+import { documentRetriever } from './rag/retriever'
 import { RagService } from './rag/service'
 import { VoiceService } from './voice/service'
-import { ragBlock, withinBudget } from '@shared/rag'
 import { createModelCatalog, withoutTensorSizes } from './models/catalog'
 import { ModelLibrary } from './models/library'
 import { ApiServer } from './server/apiServer'
@@ -108,7 +109,7 @@ import { SceneBusy } from './guided/scenes'
 import { GuidedStore, guidedSceneFiles, guidedWorkOf } from './guided/store'
 import { GateIpc, isCloudTarget, watchGateOwner, type GateOwnerEvents } from './gateIpc'
 import { PreviewHost } from './preview/host'
-import { writeTextAtomic } from './util/jsonFile'
+import { damagedFiles, onDamagedFile, writeTextAtomic } from './util/jsonFile'
 
 const MiB = 1024 * 1024
 const isDev = !app.isPackaged && !!process.env.ELECTRON_RENDERER_URL
@@ -559,6 +560,8 @@ async function main(): Promise<void> {
   // Function triage (0.111.0): rank_functions keeps every program's decompiled functions in re-triage, and uses the
   // document-folder embedding model when one is chosen.
   const triage = new FunctionTriage({ dir: () => join(userData, 're-triage'), embedder: () => embedder })
+  // Programs not ranked for 30 days, off the startup path; their folders are made again when needed.
+  void triage.prune()
   const mcp = new McpManager(
     mcpConfigPath,
     (s) => broadcast('mcp:changed', s),
@@ -664,7 +667,7 @@ async function main(): Promise<void> {
         return setGenerator.running
       },
       listFamilies: (kitDir) => setGenerator.listFamilies(kitDir),
-      generate: (kitDir, req, onProgress) => setGenerator.generate(kitDir, req, (p) => { onProgress(p); broadcast('re:generateProgress', p) })
+      generate: (kitDir, req, onProgress) => setGenerator.generate(kitDir, req, onProgress)
     },
     get pool() {
       return pool
@@ -672,7 +675,7 @@ async function main(): Promise<void> {
     store: batches,
     models: () => catalog.list(),
     adapters: () => library.listAdapters(),
-    changed: () => broadcast('re:changed', undefined),
+    changed: () => broadcast('re:setsChanged', undefined),
     uid: () => randomUUID()
   })
   const apiServer = new ApiServer({
@@ -827,17 +830,7 @@ async function main(): Promise<void> {
     onChange: (folders) => broadcast('rag:changed', folders)
   })
   await rag.init()
-  chat.setRagRetriever(async (folderIds, query, cloud, signal) => {
-    const s = settings.get().rag
-    if (cloud && !s.allowCloud) return { block: '', sources: [] }
-    try {
-      const hits = withinBudget(await rag.search(folderIds, query, s.topK, signal), s.budgetTokens)
-      return { block: hits.length ? ragBlock(hits) : '', sources: hits.map(({ text: _t, ...src }) => src) }
-    } catch (e) {
-      console.warn(`Document search failed: ${(e as Error).message}`)
-      return { block: '', sources: [] }
-    }
-  })
+  chat.setRagRetriever(documentRetriever(rag, () => settings.get().rag))
   // Voice in and out (0.81.0).
   const voice = new VoiceService({
     dataDir: join(userData, 'voice'),
@@ -867,6 +860,8 @@ async function main(): Promise<void> {
   })
 
   // ---- IPC ----
+  handle('app:damagedFiles', () => [...damagedFiles()])
+  onDamagedFile((file) => broadcast('app:damagedFile', file))
   handle('app:info', () => ({
     version: app.getVersion(),
     userData,
@@ -1124,7 +1119,8 @@ async function main(): Promise<void> {
     const list = await conversations.list()
     const picked = scope.type === 'chat' ? list.filter((s) => s.id === scope.id) : scope.type === 'folder' ? list.filter((s) => s.folder === scope.folder) : list
     const chats: Conversation[] = []
-    const skipped: { id: string; reason: string }[] = []
+    // A chat whose file is locked is not in the list: an export of everything says so.
+    const skipped: { id: string; reason: string }[] = scope.type === 'all' ? conversations.unreadIds().map((id) => ({ id, reason: 'Another program is using the chat file.' })) : []
     for (const s of picked) {
       const c = await conversations.get(s.id).catch((err: unknown) => {
         skipped.push({ id: s.id, reason: err instanceof Error ? err.message : String(err) })
@@ -1290,6 +1286,8 @@ async function main(): Promise<void> {
     return dir
   })
   handle('re:skills', async (reload) => {
+    // The page asks right after it changed the folder, while that is still being saved.
+    await settings.settled()
     if (reload) skillLibrary.reload()
     return skillLibrary.info()
   })
@@ -1317,21 +1315,23 @@ async function main(): Promise<void> {
 
   // New task sets from the kit's generator. These always use the saved kit folder (never one the window names): the
   // generator is Python code that runs from that folder.
-  const setGenerator = new SetGenerator({ findPython })
+  const setGenerator = new SetGenerator({ findPython, onState: (p) => broadcast('re:generateProgress', p) })
   handle('re:kitFamilies', () => setGenerator.listFamilies(settings.get().re.kitDir))
   handle('re:generateSet', async (req) => {
     const kitDir = settings.get().re.kitDir
-    const { setId } = await setGenerator.generate(kitDir, req, (p) => broadcast('re:generateProgress', p))
-    broadcast('re:changed', undefined)
+    const { setId } = await setGenerator.generate(kitDir, req, () => undefined)
+    broadcast('re:setsChanged', undefined)
     return { info: await listPractice(kitDir), setId }
   })
+  handle('re:generateStatus', () => setGenerator.progress)
   handle('re:generateCancel', () => setGenerator.cancel())
   handle('re:removeSet', async (setId) => {
     const kitDir = settings.get().re.kitDir
     if (setGenerator.running) throw new Error('A set is being generated; wait for it to finish or cancel it first.')
+    if (pool.busy) throw new Error('A batch run is going, and it may use this set. Wait for it to end or stop it first.')
     // Results recorded for the set's tasks stay: they are keyed by task id.
     await shell.trashItem(setFolder(kitDir, setId))
-    broadcast('re:changed', undefined)
+    broadcast('re:setsChanged', undefined)
     return listPractice(kitDir)
   })
 
@@ -1548,30 +1548,19 @@ async function main(): Promise<void> {
       return modes?.writing?.sampling ? modeSampling('writing', modes, DEFAULT_SAMPLING) : null
     }
   })
-  // The close-time handshake (data safety rule 4): the renderer saves or journals its dirty buffers and answers.
-  let flushTimeoutMs = 3000
-  let flushing: Promise<void> | null = null
-  let flushDone: (() => void) | null = null
-  let novelFlushed = false
-  const flushNovel = (): Promise<void> => {
-    if (!novel.hasOpenProject()) return Promise.resolve()
-    flushing ??= new Promise<void>((resolve) => {
-      const finish = (): void => {
-        clearTimeout(timer)
-        flushDone = null
-        // A cancelled shutdown must not leave a settled promise that skips the next flush.
-        flushing = null
-        resolve()
-      }
-      const timer = setTimeout(finish, flushTimeoutMs)
-      flushDone = finish
-      broadcast('novel:flush', undefined)
-    })
-    return flushing
-  }
+  // The close-time handshake (data safety rule 4): the window saves its chats, saves or journals its dirty buffers, and answers.
+  const closeFlush = new CloseFlush((part) => {
+    // A page that is gone, or still loading, cannot answer.
+    const page = mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null
+    if (!page || page.isCrashed() || page.isLoading() || (part === 'novel' && !novel.hasOpenProject())) return false
+    if (part === 'novel') broadcast('novel:flush', undefined)
+    else broadcast('chat:flush', undefined)
+    return true
+  })
+  handle('chat:flushDone', (failed) => closeFlush.done('chat', failed))
   registerNovelIpc(
     novel,
-    () => flushDone?.(),
+    (failed) => closeFlush.done('novel', failed),
     // Without its id the project cannot be told from the others: the saved files of every project go, which costs speed only.
     (projectId) => (projectId ? promptCache.deleteOwner(`writing:${projectId}`) : promptCache.deleteOwnersOfKind('writing:').then(() => () => undefined))
   )
@@ -1839,6 +1828,30 @@ async function main(): Promise<void> {
       })
     return asking
   }
+  let windowFlushed = false
+  let flushAsking: Promise<boolean> | null = null
+  /** Lets the window save what is only in it. False = something could not be saved and the user chose not to close over it. */
+  const settleWindow = (): Promise<boolean> => {
+    flushAsking ??= (async () => {
+      const failed = await closeFlush.run()
+      // Windows is shutting down: nobody can answer, and a question would only hold it up.
+      if (failed.length && !sessionEnding) {
+        const opts = { type: 'warning' as const, title: 'RulZ LLM Suite', noLink: true, ...unsavedQuestion(failed) }
+        const { response } = mainWindow && !mainWindow.isDestroyed() ? await dialog.showMessageBox(mainWindow, opts) : await dialog.showMessageBox(opts)
+        if (response !== 0) {
+          // The app goes on: closing to the tray works again, and the next quit asks about the rentals again.
+          quitting = false
+          rentalsSettled = false
+          return false
+        }
+      }
+      windowFlushed = true
+      return true
+    })().finally(() => {
+      flushAsking = null
+    })
+    return flushAsking
+  }
   const rentalsRunning = (): boolean => !rentalsSettled && !sessionEnding && quitQuestion(remote.rentals.quitSummary()) !== null
   let sessionEnding = false
   let poolDisposed = false
@@ -1866,23 +1879,22 @@ async function main(): Promise<void> {
       })
       return
     }
-    // Really closing: let the Writing page save or journal its open text first, then close for real.
-    if (novelFlushed || !novel.hasOpenProject()) return
+    // Really closing: let the window save its chats and its open text first, then close for real.
+    if (windowFlushed) return
     e.preventDefault()
-    void flushNovel().finally(() => {
-      novelFlushed = true
-      mainWindow?.close()
+    void settleWindow().then((ok) => {
+      if (ok && mainWindow && !mainWindow.isDestroyed()) mainWindow.close()
     })
   })
   // Windows logoff/shutdown must not be blocked by close-to-tray. The system gives little time, so the
-  // Writing page is asked to flush at once and waits at most a second. The real backstop is the journal:
+  // window is asked to flush at once and waits at most a second. The real backstop is the journal:
   // the Writing page writes every dirty buffer through novel:journal about 300 ms after each edit, so at
   // most that much typing can be missing after a forced shutdown, and it is offered back on the next open.
   mainWindow.on('session-end', () => {
     quitting = true
     sessionEnding = true
-    flushTimeoutMs = 1000
-    void flushNovel()
+    closeFlush.timeoutMs = 1000
+    void closeFlush.run()
     void datasets.flush()
   })
   mainWindow.on('show', destroyTray)
@@ -1912,6 +1924,16 @@ async function main(): Promise<void> {
       })
       return
     }
+    // app.quit() fires this before the window's close event. Hold the quit until the window has saved its chats and its
+    // text, then quit again; the last pass tears everything down. Before the steps below: they cannot be undone, and the
+    // user can still cancel here.
+    if (!windowFlushed && mainWindow && !mainWindow.isDestroyed()) {
+      e.preventDefault()
+      void settleWindow().then((ok) => {
+        if (ok) app.quit()
+      })
+      return
+    }
     // Finished dataset items that wait for the next save (bounded, like the batch run below).
     if (datasets.unsaved) {
       e.preventDefault()
@@ -1925,16 +1947,6 @@ async function main(): Promise<void> {
       const saved = Promise.race([pool.dispose().then(() => pool.whenIdle()), new Promise((r) => setTimeout(r, 8000))])
       void saved.catch(() => undefined).finally(() => {
         poolDisposed = true
-        app.quit()
-      })
-      return
-    }
-    // app.quit() fires this before the window's close event. Hold the quit until the Writing page has
-    // saved or journalled its text, then quit again; the second pass tears everything down.
-    if (!novelFlushed && novel.hasOpenProject()) {
-      e.preventDefault()
-      void flushNovel().finally(() => {
-        novelFlushed = true
         app.quit()
       })
       return

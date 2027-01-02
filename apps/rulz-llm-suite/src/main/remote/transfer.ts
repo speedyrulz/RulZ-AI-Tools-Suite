@@ -30,6 +30,9 @@ export function cachedHash(path: string, cache: HashCache = sharedCache): string
   }
 }
 
+/** A try that leaves this much more of the file on the instance was worth it. */
+const MIN_PROGRESS = 1 << 20
+
 const abortError = (): SshError => new SshError('aborted', 'Cancelled.')
 
 /** The `source` recorded for an uploaded file: its modification time on this PC, so a file replaced by another of the same size is noticed. */
@@ -115,6 +118,8 @@ export async function uploadFile(o: UploadOptions): Promise<{ size: number; sha2
 
   let restarted = false
   let failures = 0
+  /** The furthest the part on the instance has got: tries that go beyond it are not counted as failures. */
+  let reached = 0
   for (;;) {
     try {
       check()
@@ -139,6 +144,10 @@ export async function uploadFile(o: UploadOptions): Promise<{ size: number; sha2
         part = -1
       }
       const offset = Math.max(0, part)
+      if (offset >= reached + MIN_PROGRESS) {
+        reached = offset
+        failures = 0
+      }
       if (offset < total) {
         let sent = 0
         const counter = new Transform({
@@ -179,6 +188,7 @@ export async function uploadFile(o: UploadOptions): Promise<{ size: number; sha2
       if (!restarted && offset > 0) {
         await o.ssh.run(o.rentalId, uploadDiscardScript(o.slug, name), { signal: o.signal })
         restarted = true
+        reached = 0
         continue
       }
       await o.ssh.run(o.rentalId, uploadDiscardScript(o.slug, name), { signal: o.signal }).catch(() => undefined)

@@ -142,7 +142,7 @@ export function ThinkingFields({
       {s.thinking !== 'off' && (
         <>
           <Field inline label="Reasoning effort" hint={noEffort ? NOT_SUPPORTED : 'Only models whose template takes an effort level (e.g. gpt-oss)'}>
-            <Select className="w-32" value={s.reasoningEffort} disabled={noEffort} onChange={(e) => onChange('reasoningEffort', e.target.value as ReasoningEffort)}>
+            <Select className="w-40" value={s.reasoningEffort} disabled={noEffort} onChange={(e) => onChange('reasoningEffort', e.target.value as ReasoningEffort)}>
               {REASONING_EFFORTS.map((r) => (
                 <option key={r} value={r}>
                   {EFFORT_LABELS[r]}
@@ -213,6 +213,44 @@ function ListArea({
         onChange(parse(e.target.value))
       }}
     />
+  )
+}
+
+const NEW_SCHEMA = '{\n  "type": "object",\n  "properties": {}\n}'
+
+/**
+ * The saved schema is the text and the on/off in one: empty is off. So the box stays open here while it is emptied, and the
+ * last text is kept for when the switch goes on again.
+ */
+function SchemaFields({ schema, unsupported, onChange }: { schema: string; unsupported: boolean; onChange: (v: string) => void }) {
+  const [open, setOpen] = useState(!!schema)
+  const [last, setLast] = useState(schema)
+  const [seen, setSeen] = useState(schema)
+  // Another source changed it (a preset, a reset): follow that.
+  if (seen !== schema) {
+    setSeen(schema)
+    setOpen(!!schema)
+    if (schema) setLast(schema)
+  }
+  const change = (v: string): void => {
+    setSeen(v)
+    if (v) setLast(v)
+    onChange(v)
+  }
+  return (
+    <>
+      <Field inline label="Constrain to a JSON schema" hint={unsupported ? NOT_SUPPORTED : open && !schema ? 'The box is empty, so replies are not constrained' : undefined}>
+        <Switch
+          disabled={unsupported}
+          checked={open}
+          onCheckedChange={(on) => {
+            setOpen(on)
+            change(on ? last || NEW_SCHEMA : '')
+          }}
+        />
+      </Field>
+      {open && <Textarea rows={8} aria-label="JSON schema" className="font-mono text-xs" value={schema} onChange={(e) => change(e.target.value)} />}
+    </>
   )
 }
 
@@ -386,7 +424,7 @@ function ToolsSection() {
         </button>
       }
     >
-      <Field inline label="Let the model use tools" hint={servers.length ? `${tools} tools from ${connected.length} of ${servers.length} servers` : 'No MCP servers configured'}>
+      <Field inline label="Let the model use tools" hint={servers.length ? `${tools} ${tools === 1 ? 'tool' : 'tools'} from ${connected.length} of ${servers.length} servers` : 'No MCP servers configured'}>
         <Switch checked={settings.toolsEnabled} onCheckedChange={(v) => void updateSettings({ toolsEnabled: v })} />
       </Field>
       {mode && (
@@ -429,6 +467,7 @@ function ToolsSection() {
 }
 
 export function InferencePanel() {
+  const chatId = useChat((s) => s.current?.id)
   // Only the fields shown here: `current` itself is a new object on every streaming flush, which
   // would re-render all the sliders (and the tool list) about 11 times a second.
   const current = useChat(
@@ -441,6 +480,11 @@ export function InferencePanel() {
   const updateSettings = useApp((s) => s.updateSettings)
   const [saveOpen, setSaveOpen] = useState(false)
   const [presetName, setPresetName] = useState('')
+  const save = (): void => {
+    if (!presetName.trim()) return
+    void savePreset(presetName)
+    setSaveOpen(false)
+  }
   const [deleting, setDeleting] = useState<{ id: string; name: string } | null>(null)
   const [varietyOpen, setVarietyOpen] = useState(false)
   // A model at OpenRouter or on Basalt honours only some settings; the rest are greyed. Undefined for the others.
@@ -548,16 +592,7 @@ export function InferencePanel() {
       <ToolsSection />
 
       <Section title="Structured output">
-        <Field inline label="Constrain to a JSON schema" hint={supports && !supports.jsonSchema ? NOT_SUPPORTED : undefined}>
-          <Switch
-            disabled={!!supports && !supports.jsonSchema}
-            checked={!!s.jsonSchema}
-            onCheckedChange={(on) => setS('jsonSchema', on ? '{\n  "type": "object",\n  "properties": {}\n}' : '')}
-          />
-        </Field>
-        {!!s.jsonSchema && (
-          <Textarea rows={8} aria-label="JSON schema" className="font-mono text-xs" value={s.jsonSchema} onChange={(e) => setS('jsonSchema', e.target.value)} />
-        )}
+        <SchemaFields key={chatId} schema={s.jsonSchema} unsupported={!!supports && !supports.jsonSchema} onChange={(v) => setS('jsonSchema', v)} />
       </Section>
 
       <TokenProbsSection />
@@ -589,10 +624,7 @@ export function InferencePanel() {
             <Button
               variant="primary"
               disabled={!presetName.trim()}
-              onClick={() => {
-                void savePreset(presetName)
-                setSaveOpen(false)
-              }}
+              onClick={save}
             >
               Save
             </Button>
@@ -600,7 +632,7 @@ export function InferencePanel() {
         }
       >
         <div className="p-5">
-          <Input autoFocus placeholder="Preset name" value={presetName} onChange={(e) => setPresetName(e.target.value)} />
+          <Input autoFocus placeholder="Preset name" value={presetName} onChange={(e) => setPresetName(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && !e.nativeEvent.isComposing && save()} />
         </div>
       </Dialog>
       <ConfirmDialog

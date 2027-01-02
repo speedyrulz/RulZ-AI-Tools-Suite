@@ -1,3 +1,4 @@
+import { decodeText } from '@shared/decodeText'
 import { isOfficeFile } from '@shared/office'
 import { MAX_PDF_ATTACH_BYTES } from '@shared/pdf'
 import type { Attachment } from '@shared/types'
@@ -91,7 +92,12 @@ export async function filesToAttachments(files: File[]): Promise<{ attachments: 
           errors.push(`${name} is larger than 2 MB`)
           continue
         }
-        attachments.push({ id: uid(), kind: 'text', name, mime: file.type || 'text/plain', sizeBytes: file.size, text: await file.text() })
+        const text = decodeText(new Uint8Array(await file.arrayBuffer()))
+        if (text === null) {
+          errors.push(`${name} is not a text file, so it was not attached`)
+          continue
+        }
+        attachments.push({ id: uid(), kind: 'text', name, mime: file.type || 'text/plain', sizeBytes: file.size, text })
       } else {
         errors.push(`${name}: only images, PDFs, Word, Excel and PowerPoint files and text/code files can be attached`)
       }

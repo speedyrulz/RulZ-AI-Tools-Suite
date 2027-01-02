@@ -421,6 +421,26 @@ describe('update', () => {
     expect(w.settings.get().enginePath).toBe('')
   })
 
+  it('builds the Quantize tools the build in use has, and only warns when one of them fails', async () => {
+    const w = world()
+    const tool = (name: string): string => join(OLD_EXE_DIR, process.platform === 'win32' ? `${name}.exe` : name)
+    w.disk.add(tool('llama-quantize'))
+    w.disk.add(tool('llama-imatrix'))
+    const spawn = w.deps.spawn!
+    w.deps.spawn = (cmd, args, o) => {
+      const p = spawn(cmd, args, o)
+      return args.includes('llama-imatrix') ? { ...p, done: p.done.then(() => ({ code: 1, output: 'error', stdout: '' })) } : p
+    }
+    const updater = new EngineUpdater(w.deps)
+    await updater.start({ build: 13171, addUpstream: false })
+    await vi.waitFor(() => expect(updater.status().running).toBe(false))
+    expect(w.cmakeCalls().slice(1).map((c) => c.args[c.args.indexOf('--target') + 1])).toEqual(['llama-server', 'llama-quantize', 'llama-imatrix'])
+    const outcome = updater.status().outcome
+    expect(outcome?.warnings).toEqual([expect.stringMatching(/^llama-imatrix could not be built/)])
+    // The fake disk has Windows names only, so the test of the new build can pass only there.
+    if (process.platform === 'win32') expect(outcome?.ok).toBe(true)
+  })
+
   it('parses git stdout only, so a warning on stderr changes no count and no yes/no', async () => {
     const w = world({ stderrNoise: 'warning: unable to access some config file' })
     const s = await w.updater.checkNow()

@@ -316,12 +316,31 @@ export const TOOLS_DESCRIBED_NOTE = `Tools you load later are described in the r
 export function toolCatalogNote(available: McpToolInfo[], active: string[], describing = false): string {
   const byServer = new Map<string, string[]>()
   for (const t of available) byServer.set(t.server, [...(byServer.get(t.server) ?? []), t.name])
+  const full = [...byServer].map(([server, names]) => ({ server, names, line: `- ${server}: ${names.join(', ')}\n` }))
+  // Servers that fit whole come first; the others share the room that is left. Every server is named: one that is not
+  // would be unknown to the model, which then has nothing to search for.
+  let room = CATALOG_CHAR_LIMIT
+  const whole = new Set<string>()
+  for (const { server, line } of full) {
+    if (line.length > room) continue
+    room -= line.length
+    whole.add(server)
+  }
   let catalog = ''
   let omitted = 0
-  for (const [server, names] of byServer) {
-    const line = `- ${server}: ${names.join(', ')}\n`
-    if (catalog.length + line.length > CATALOG_CHAR_LIMIT) omitted += names.length
-    else catalog += line
+  for (const { server, names, line } of full) {
+    if (whole.has(server)) {
+      catalog += line
+      continue
+    }
+    let part = `- ${server}: `
+    let n = 0
+    // 20: room for "... (N more)".
+    while (n < names.length && part.length + names[n].length + 2 + 20 <= room) part += `${names[n++]}, `
+    part += n ? `... (${names.length - n} more)\n` : `(${names.length} tools)\n`
+    room -= part.length
+    omitted += names.length - n
+    catalog += part
   }
   // Sorted: the caller keeps `active` in least-recently-used order, and a line that changed with
   // every tool call would make llama-server re-read the whole chat instead of reusing its cache.

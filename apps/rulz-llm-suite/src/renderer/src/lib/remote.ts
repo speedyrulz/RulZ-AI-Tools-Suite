@@ -424,7 +424,8 @@ export function rentalActions(r: Rental): RentalActions {
   const busy = r.rentalStatus === 'stopping'
   return {
     start: r.rentalStatus === 'stopped',
-    stop: running,
+    // vast.ai does not say what one of the app's own does: it may be running.
+    stop: running || (r.origin === 'app' && r.rentalStatus === 'unknown' && r.status !== 'offline'),
     destroy: r.origin === 'app' && !gone && !busy,
     stopUsing: r.origin === 'attached' && !gone,
     forget: gone,

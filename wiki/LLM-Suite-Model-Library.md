@@ -130,6 +130,8 @@ Click a row to open the details panel: architecture, layers, attention heads, ex
 
 At the bottom of the panel you can edit the model's **default load settings** and press **Save as default**. These are used whenever the model is loaded without opening the load panel, for example by a chat or by the [API server](LLM-Suite-Local-API-Server). **Reset** goes back to the app defaults from **Settings → Default load settings**.
 
+Changes you have not saved are marked **Changes not saved**, with **Discard changes** to drop them. They are kept while you look at other models, until you leave the page (0.115.0).
+
 **Settings for** above them switches to one mode (Chat, Reverse engineering, Adventure, Writing or Coding), which can have its own load settings, sampling and system prompt. See [Settings per mode](LLM-Suite-Loading-Models#settings-per-mode).
 
 ## Benchmarking load settings
@@ -298,10 +300,13 @@ The model's details show the repository, what changed (old and new size) and **D
 
 Use a file you have, or make one with `llama-imatrix` from a text file of the kind of writing you will use the model for.
 
+One it makes is put next to the new files as soon as it is ready, so it stays when a later type fails or you stop the job. The same goes for a converted file you chose to keep (0.115.0).
+
 **The files**
 
 - They are named `<name>-<TYPE>.gguf` and go next to the source (or the models folder, or a folder you pick).
 - Each is built in a hidden folder and moved into place when done, so a stopped or failed run leaves nothing half-written in the library. An existing file is never replaced.
+- Free disk space is checked for all the ticked types together before the job starts (0.115.0).
 - A hidden `.rulz-quantize-…` folder left by a crash is deleted when the next job writes to the same folder, once nothing in it changed for 24 hours (0.95.11).
 - If another program (often antivirus) holds the finished file open, the app waits up to 30 seconds. After that the job fails, says so, and the finished file is lost.
 
@@ -396,7 +401,7 @@ Good to know:
 - **Extras.** Vision projectors (`mmproj`) and MTP draft files are offered under the model and are ticked when they belong to it.
 - **The rating** uses the same memory estimate as the load panel with your default load settings and the GPU memory free now. Only the start of the file (the GGUF header) is read for this, not the model. When the header can't be read, the rating is estimated from the file size and says so.
 - **Large files** are fetched over several connections. The downloads list shows progress and speed, with **Pause**, **Resume** and **Cancel**. Downloads that were running when the app closed come back paused, and **Resume** continues where they stopped.
-- **Checks.** Free disk space is checked first. When the download ends, the file is checked against Hugging Face's sha256 before it is added; a file that doesn't match goes to the Recycle Bin and is not added.
+- **Checks.** Free disk space is checked first. What the running and queued downloads on that drive still need counts as used (0.115.0). When the download ends, the file is checked against Hugging Face's sha256 before it is added; a file that doesn't match goes to the Recycle Bin and is not added.
 - **Your files.** An existing file is never overwritten. **Cancel** sends the partial file to the Recycle Bin.
 - The new model appears in **My Models** by itself.
 - **Gated repositories** use the Hugging Face token set on the [vast.ai page](LLM-Suite-vast-ai). Accept the repository's terms on huggingface.co first. The token is sent only to huggingface.co.

@@ -41,6 +41,8 @@ export default defineConfig({
       rollupOptions: {
         // The PDF and grep worker threads are main-process files of their own (out/main/pdfWorker.js, grepWorker.js), so they also work from inside app.asar.
         input: {
+          // Started first (package.json "main"); it loads index.js.
+          boot: resolve(__dirname, 'src/main/boot.ts'),
           index: resolve(__dirname, 'src/main/index.ts'),
           pdfWorker: resolve(__dirname, 'src/main/pdf/worker.ts'),
           grepWorker: resolve(__dirname, 'src/main/files/grepWorker.ts')

@@ -315,8 +315,8 @@ export function withRagBlock(messages: WireMessage[], block: string): WireMessag
   return [...messages.slice(0, i), { ...m, content }, ...messages.slice(i + 1)]
 }
 
-/** Finds document chunks for a request: the block to add and the sources to show (empty when none). */
-export type RagRetriever = (folderIds: string[], query: string, cloud: boolean, signal: AbortSignal) => Promise<{ block: string; sources: RagSource[] }>
+/** Finds document chunks for a request: the block to add and the sources to show (empty when none), with a `note` when folders could not be searched. */
+export type RagRetriever = (folderIds: string[], query: string, cloud: boolean, signal: AbortSignal) => Promise<{ block: string; sources: RagSource[]; note?: string }>
 
 export function withSystemNote(messages: WireMessage[], note: string | undefined): WireMessage[] {
   if (!note) return messages
@@ -561,17 +561,25 @@ export class ChatService {
   /** Token count of the tool definitions sent with each request: per instance, by hash of the tool set. */
   private toolTokenCache = new Map<string, Map<string, number>>()
 
-  /** `tools` are the definitions sent with the request; they take context space too. */
-  contextApi(instance: LoadedInstance, tools: unknown[] = [], by: UseBy = 'window'): ContextApi {
+  /**
+   * `tools` are the definitions sent with the request; they take context space too. `signal` ends the counts: a
+   * conversation count then throws, so that Stop does not wait for a slow server.
+   */
+  contextApi(instance: LoadedInstance, tools: unknown[] = [], by: UseBy = 'window', signal?: AbortSignal): ContextApi {
+    const until = (chars: number): AbortSignal => {
+      const timeout = AbortSignal.timeout(countTimeoutMs(chars))
+      return signal ? AbortSignal.any([signal, timeout]) : timeout
+    }
     const limit = this.tokenizeLimits.get(instance.instanceId) ?? limiter(TOKENIZE_CONCURRENCY)
     this.tokenizeLimits.set(instance.instanceId, limit)
     const tokenize = (content: string): Promise<number | null> =>
       limit(async () => {
+        signal?.throwIfAborted()
         const res = await this.instances.fetch(instance, '/tokenize', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ content, add_special: true }),
-          signal: AbortSignal.timeout(countTimeoutMs(content.length))
+          signal: until(content.length)
         }, by)
         if (!res.ok) return null
         const j = (await res.json()) as { tokens?: unknown[] }
@@ -586,6 +594,8 @@ export class ChatService {
       let n = perInstance.get(key)
       if (n === undefined) {
         n = (await tokenize(json).catch(() => null)) ?? Math.ceil(json.length / 3)
+        // A stopped count is not remembered as the rough one.
+        signal?.throwIfAborted()
         perInstance.set(key, n)
       }
       return n
@@ -607,7 +617,7 @@ export class ChatService {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
                   body: JSON.stringify(body),
-                  signal: AbortSignal.timeout(countTimeoutMs(textOnly.reduce((a, m) => a + m.content.length, 0)))
+                  signal: until(textOnly.reduce((a, m) => a + m.content.length, 0))
                 }, by).then(async (r) => (r.ok ? ((await r.json()) as { input_tokens?: unknown }).input_tokens : null))
               : await tokenize(textOnly.map((m) => m.content).join('\n\n'))
             if (typeof n !== 'number' || !Number.isFinite(n)) return null
@@ -617,7 +627,7 @@ export class ChatService {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ messages: textOnly }),
-            signal: AbortSignal.timeout(countTimeoutMs(textOnly.reduce((a, m) => a + m.content.length, 0)))
+            signal: until(textOnly.reduce((a, m) => a + m.content.length, 0))
           }, by)
           if (!res.ok) return null
           const { prompt } = (await res.json()) as { prompt?: string }
@@ -626,6 +636,7 @@ export class ChatService {
           if (n === null) return null
           return n + extra + (await toolTokens())
         } catch {
+          signal?.throwIfAborted()
           return null
         }
       }
@@ -686,6 +697,7 @@ export class ChatService {
     let probs: TokenProb[] | undefined
     // The document chunks added to this request (0.80.0).
     let ragSources: RagSource[] | undefined
+    let ragNote: string | undefined
     const deltas = new DeltaBatcher((content, reasoning) =>
       this.send({ type: 'delta', requestId, content: content || undefined, reasoning: reasoning || undefined })
     )
@@ -718,6 +730,7 @@ export class ChatService {
         const found = await this.rag(req.rag.folderIds, lastUserText(withSystemNote(req.messages, plan.note)), !!inst.cloud, ctrl.signal)
         ragBlock = found.block
         if (found.sources.length) ragSources = found.sources
+        ragNote = found.note
       }
       const build = (p: ToolPlan): WireMessage[] => withRagBlock(withSystemNote(req.messages, p.note), ragBlock)
       let messages = build(plan)
@@ -727,7 +740,7 @@ export class ChatService {
         // Room kept for the reply; capped so a large max-tokens setting can't crowd out the whole chat.
         const reserve = Math.min(req.sampling.maxTokens ?? Math.min(2048, Math.floor(contextLength / 4)), Math.floor(contextLength / 3))
         const fit = async (p: ToolPlan, sent: WireMessage[]): Promise<WireMessage[]> => {
-          const api = this.contextApi(server, p.defs, by)
+          const api = this.contextApi(server, p.defs, by, ctrl.signal)
           // Tool definitions are resent with every message; if they alone eat most of the context,
           // no amount of trimming the chat helps, so say so plainly.
           const toolTokens = await api.countTools!()
@@ -750,7 +763,10 @@ export class ChatService {
             }
             return sent
           }
-          return fitToContext(sent, contextLength, reserve, req.overflow, api)
+          const fitted = await fitToContext(sent, contextLength, reserve, req.overflow, api)
+          // Stopped while single messages were counted: those counts only come back as unknown.
+          ctrl.signal.throwIfAborted()
+          return fitted
         }
         let fitted = await fit(plan, messages)
         const tr = req.tools
@@ -897,12 +913,13 @@ export class ChatService {
         reasoningMs: reasoningMs(),
         toolCalls: calls.length ? calls : undefined,
         ...(probs?.length ? { tokenProbs: probs } : {}),
-        ...(ragSources ? { ragSources } : {})
+        ...(ragSources ? { ragSources } : {}),
+        ...(ragNote ? { ragNote } : {})
       })
     } catch (err) {
       deltas.flush()
       const final = this.finalStats(stats, t0, firstTokenAt, predicted, ctrl.signal.aborted ? 'stopped' : 'error')
-      if (ctrl.signal.aborted) this.send({ type: 'done', requestId, stats: final, reasoningMs: reasoningMs(), ...(probs?.length ? { tokenProbs: probs } : {}), ...(ragSources ? { ragSources } : {}) })
+      if (ctrl.signal.aborted) this.send({ type: 'done', requestId, stats: final, reasoningMs: reasoningMs(), ...(probs?.length ? { tokenProbs: probs } : {}), ...(ragSources ? { ragSources } : {}), ...(ragNote ? { ragNote } : {}) })
       else {
         // Only for rentals (and a pinned instance that vanished): this PC's server dying is reported as it always was.
         const now = inst ? this.instances.get(inst.instanceId) : undefined

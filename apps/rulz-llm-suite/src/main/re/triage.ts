@@ -65,6 +65,12 @@ const STRING_PAGE = 500
 const STRINGS_MIN_MS = 20_000
 /** The first REA with decompile_all. */
 const MIN_REA = '6.8.0'
+/** How long the folder of a program that is not ranked again is kept. */
+export const TRIAGE_KEEP_MS = 30 * 24 * 60 * 60 * 1000
+/** Touched at every use of a program's folder. */
+const USED_FILE = 'last-used.txt'
+/** A folder on its way out: renamed first, so one that cannot be removed whole never looks like a finished export. */
+const REMOVING = '.removing'
 
 interface IndexEntry {
   address: string
@@ -82,6 +88,8 @@ interface Export {
   remaining: number
   failed: number
   error?: string
+  /** What is in the folder was kept: the next call goes on with it. */
+  kept?: boolean
 }
 
 const fail = (text: string): ToolResult => ({ text, isError: true })
@@ -154,6 +162,14 @@ export function listAnswer(ev: Record<string, unknown> | null): { rows: { addres
 export const isMissingTool = (text: string, tool: string): boolean =>
   new RegExp(`(?:no|unknown|no such) tool\\W{0,3}(?:\\w+?__)?${tool}\\b|\\b${tool}\\W{1,3}(?:not found|is unknown|does not exist)`, 'i').test(text)
 
+/**
+ * Did REA say that it cannot go on with the export folder (made by another REA version, with other analysis settings,
+ * from another file, or damaged)? Everything else, such as a timeout, a lost connection or another run that still writes
+ * there, passes, and the folder is worth keeping. REA 6.8 to 7.2.
+ */
+export const cannotResume = (text: string): boolean =>
+  /choose a new output[_ ]directory|start a fresh export|resume requires|journal (?:does not match|is not a compatible|identity mismatch|could not be repaired)/i.test(text)
+
 /** Bytes in a body's ranges (inclusive), or null when they cannot be read. */
 export function bodyBytes(body: IndexEntry['body']): number | null {
   if (!body?.available || !body.ranges?.length) return null
@@ -179,6 +195,13 @@ const dot = (a: Float32Array, b: Float32Array): number => {
   for (let i = 0; i < a.length && i < b.length; i++) s += a[i] * b[i]
   return s
 }
+/** When a program's folder was last used: the newest time of the folder and what is directly in it. */
+async function lastUsed(root: string): Promise<number> {
+  const time = (path: string, unknown: number): Promise<number> => fs.lstat(path).then((s) => s.mtimeMs, () => unknown)
+  const names = await fs.readdir(root).catch(() => [] as string[])
+  // A folder that cannot be read counts as in use.
+  return Math.max(...(await Promise.all([time(root, Infinity), ...names.map((n) => time(join(root, n), 0))])))
+}
 const slug = (s: string): string => s.replace(/[^\w.-]+/g, '_').slice(0, 80)
 
 interface Program {
@@ -186,6 +209,8 @@ interface Program {
   vectors: { model: string; withStrings: boolean; items: Map<string, Float32Array> } | null
   /** The program's strings by address (addressKey), once read; null until then. */
   strings: Map<string, string> | null
+  /** A string list that took longer than one call: what was read, and where the next call goes on. */
+  stringsPart?: { table: Map<string, string>; offset: number }
   /** Why the string list could not be read in this run of the app (it is asked again after a restart). */
   stringsError?: string
 }
@@ -194,6 +219,8 @@ export class FunctionTriage {
   private programs = new Map<string, Program>()
   /** One run per program at a time: REA refuses a second export into the same folder. */
   private locks = new Map<string, Promise<unknown>>()
+  /** Functions per decompile_all call for a program whose last call failed: less than the usual first piece. */
+  private pieces = new Map<string, number>()
 
   constructor(private readonly deps: TriageDeps) {}
 
@@ -223,13 +250,69 @@ export class FunctionTriage {
       return fail(`rank_functions works on the program REA has open, and REA did not say which one that is. Open it with rea__open_binary first.${said}`)
     }
     const key = subject.sha256.slice(0, 32)
-    const before = this.locks.get(key) ?? Promise.resolve()
-    const job = before.catch(() => undefined).then(() => this.rank(key, subject.name, goal, limit, offset, rea, signal))
-    this.locks.set(key, job)
+    const job = this.queue(key, () => (signal?.aborted ? Promise.resolve(fail('The tool call was stopped.')) : this.rank(key, subject.name, goal, limit, offset, rea, signal)))
+    if (!signal) return job
+    // Another session may be ranking the same program for minutes: a stopped call does not wait for its turn.
+    let onAbort: () => void = () => undefined
+    const stopped = new Promise<ToolResult>((resolve) => {
+      onAbort = () => resolve(fail('The tool call was stopped.'))
+      signal.addEventListener('abort', onAbort, { once: true })
+    })
     try {
-      return await job
+      return await Promise.race([job, stopped])
     } finally {
+      signal.removeEventListener('abort', onAbort)
+    }
+  }
+
+  /** Runs `work` on a program's folder after whatever uses that folder now. */
+  private queue<T>(key: string, work: () => Promise<T>): Promise<T> {
+    const before = this.locks.get(key) ?? Promise.resolve()
+    const job = before.catch(() => undefined).then(work)
+    this.locks.set(key, job)
+    const done = (): void => {
       if (this.locks.get(key) === job) this.locks.delete(key)
+    }
+    void job.then(done, done)
+    return job
+  }
+
+  /**
+   * Deletes the folders of programs that were not ranked for `maxAgeMs`; they are made again when needed. Only folders
+   * this class made (32 hex digits, real folders, no links) go. A folder in use is left alone, and a program ranked
+   * while its folder is removed waits for that.
+   */
+  async prune(maxAgeMs = TRIAGE_KEEP_MS): Promise<void> {
+    const dir = this.deps.dir()
+    const cutoff = this.now() - maxAgeMs
+    let names: string[]
+    try {
+      // A linked root is never followed: what it points at is not ours.
+      if (!(await fs.lstat(dir)).isDirectory()) return
+      names = await fs.readdir(dir)
+    } catch {
+      return
+    }
+    const remove = (path: string): Promise<void> => fs.rm(path, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 }).catch(() => undefined)
+    for (const name of names) {
+      const path = join(dir, name)
+      const key = name.endsWith(REMOVING) ? name.slice(0, -REMOVING.length) : name
+      if (!/^[0-9a-f]{32}$/.test(key) || !(await fs.lstat(path).then((s) => s.isDirectory(), () => false))) continue
+      // Left over from a removal that could not finish.
+      if (key !== name) {
+        await remove(path)
+        continue
+      }
+      if (this.locks.has(key) || (await lastUsed(path)) >= cutoff || this.locks.has(key)) continue
+      await this.queue(key, async () => {
+        if ((await lastUsed(path)) >= cutoff) return
+        const going = path + REMOVING
+        await remove(going)
+        // Windows refuses the rename while a file in the folder is open: it stays whole until the next start.
+        await fs.rename(path, going)
+        this.programs.delete(path)
+        await remove(going)
+      }).catch(() => undefined)
     }
   }
 
@@ -237,9 +320,13 @@ export class FunctionTriage {
     const deadline = this.now() + (this.deps.budgetMs ?? DEFAULT_BUDGET_MS)
     const root = join(this.deps.dir(), key)
     await fs.mkdir(root, { recursive: true })
+    await fs.writeFile(join(root, USED_FILE), new Date().toISOString()).catch(() => undefined)
     const exp = await this.exportAll(root, rea, deadline, signal)
     if (signal?.aborted) return fail('The tool call was stopped.')
-    if (exp.error) {
+    const index = await readJson<{ functions?: IndexEntry[] } | null>(join(root, 'export', 'decompile-index.json'), null)
+    const entries = (index?.functions ?? []).filter((f) => f.status === 'written' && f.relative_path && f.sha256)
+    // An error that passes still leaves the functions of earlier calls to rank.
+    if (exp.error && !(exp.kept && entries.length)) {
       if (isMissingTool(exp.error, 'decompile_all')) {
         return fail(
           `rank_functions needs REA ${MIN_REA} or newer: this REA has no decompile_all tool. Update the rea server on the MCP Tools page ` +
@@ -249,8 +336,6 @@ export class FunctionTriage {
       return fail(`REA could not decompile the program for ranking: ${exp.error}`)
     }
     const program = await this.program(root)
-    const index = await readJson<{ functions?: IndexEntry[] } | null>(join(root, 'export', 'decompile-index.json'), null)
-    const entries = (index?.functions ?? []).filter((f) => f.status === 'written' && f.relative_path && f.sha256)
     const fns: FnFeatures[] = []
     let added = false
     for (const e of entries) {
@@ -288,7 +373,9 @@ export class FunctionTriage {
         '.'
     )
     if (library) lines.push(`${library.toLocaleString('en-US')} look like library or runtime code and are ranked last.`)
-    if (exp.remaining > 0) {
+    if (exp.error) {
+      lines.push(`REA stopped while it decompiled more functions (${exp.error}). These are the ${fns.length.toLocaleString('en-US')} it had finished; call rank_functions again to read more.`)
+    } else if (exp.remaining > 0) {
       lines.push(`Only ${fns.length.toLocaleString('en-US')} of ${exp.selected.toLocaleString('en-US')} functions are decompiled so far. Call rank_functions again to read more of them (each call works for up to ${Math.round((this.deps.budgetMs ?? DEFAULT_BUDGET_MS) / 60_000)} minutes).`)
     }
     if (program.stringsError) lines.push(`Strings the code refers to only by address are not looked up (REA's string list failed: ${program.stringsError}).`)
@@ -308,7 +395,7 @@ export class FunctionTriage {
     const done = await readJson<Export | null>(join(root, 'export-done.json'), null)
     if (done && done.remaining === 0) return done
     let resume = await fs.stat(out).then(() => true, () => false)
-    let piece = FIRST_PIECE
+    let piece = this.pieces.get(root) ?? FIRST_PIECE
     let freshStart = false
     let last: Export = { selected: 0, remaining: 1, failed: 0 }
     for (;;) {
@@ -319,24 +406,28 @@ export class FunctionTriage {
       if (r.isError) {
         const text = contentToText(r.content)
         // A folder REA cannot continue (another REA version, analysis settings or file): start it again once.
-        if (resume && !freshStart) {
+        if (resume && !freshStart && cannotResume(text)) {
           freshStart = true
           resume = false
           await fs.rm(out, { recursive: true, force: true })
           continue
         }
-        return { ...last, error: text.slice(0, cutAt(text, 500)) || 'no reason given' }
+        // What is done stays. A piece that ran into the timeout would do so again, so the next one is smaller.
+        this.pieces.set(root, Math.max(1, Math.floor(Math.min(piece, FIRST_PIECE) / 2)))
+        return { ...last, remaining: last.remaining || 1, error: text.slice(0, cutAt(text, 500)) || 'no reason given', kept: true }
       }
       resume = true
+      if (this.pieces.has(root)) this.pieces.set(root, Math.min(piece, FIRST_PIECE))
       const counts = (reaJson(r)?.normalized_result as { counts?: { selected?: number; remaining?: number; failed?: number } } | undefined)?.counts
       last = { selected: counts?.selected ?? 0, remaining: counts?.remaining ?? 0, failed: counts?.failed ?? 0 }
       if (!last.remaining) {
+        this.pieces.delete(root)
         await writeJsonAtomic(join(root, 'export-done.json'), last).catch(() => undefined)
         return last
       }
       const took = Math.max(1000, this.now() - started)
       if (this.now() + took > deadline) return last
-      piece = Math.max(50, Math.min(5000, Math.round((piece * PIECE_MS) / took)))
+      piece = Math.max(Math.min(piece, 50), Math.min(5000, Math.round((piece * PIECE_MS) / took)))
     }
   }
 
@@ -361,7 +452,7 @@ export class FunctionTriage {
   private async readStrings(root: string, program: Program, rea: ReaRawCall, deadline: number, signal?: AbortSignal): Promise<void> {
     const call = (tool: string, args: Record<string, unknown>) =>
       rea(tool, args, signal).catch((e: Error) => ({ isError: true, content: [{ type: 'text', text: e.message }] }) as Awaited<ReturnType<ReaRawCall>>)
-    const table = new Map<string, string>()
+    const table = program.stringsPart?.table ?? new Map<string, string>()
     const take = (rows: { address: string; value: string }[]): void => {
       for (const r of rows) {
         if (table.size >= MAX_TABLE) return
@@ -396,7 +487,11 @@ export class FunctionTriage {
       take(answer.rows)
     } else {
       const { parent, total } = answer
-      for (let offset = 0; table.size < MAX_TABLE && this.now() < deadline; offset += STRING_PAGE) {
+      // REA lists a program's strings in one order, so a later call goes on where the last one stopped.
+      let offset = program.stringsPart?.offset ?? 0
+      // Not by comparing table.size with total: REA also counts repeated and blank rows.
+      let complete = false
+      while (!complete && this.now() < deadline) {
         const page = await call('inspect_analysis_view', {
           source: { kind: 'retained-evidence', evidence_id: parent },
           view: { kind: 'native-inventory', offset, limit: STRING_PAGE, fields: ['value'] }
@@ -405,10 +500,14 @@ export class FunctionTriage {
         if (page.isError) return failed(page)
         const rows = stringRows(reaJson(page)?.normalized_result)
         take(rows)
-        if (rows.length < STRING_PAGE || (total !== null && offset + STRING_PAGE >= total)) break
+        offset += STRING_PAGE
+        complete = rows.length < STRING_PAGE || (total !== null && offset >= total) || table.size >= MAX_TABLE
       }
       // Out of time part way: the rest is read at a later call.
-      if (this.now() >= deadline && table.size < MAX_TABLE && !(total !== null && table.size >= total)) return
+      if (!complete) {
+        program.stringsPart = { table, offset }
+        return
+      }
       // REA counted strings but no page held one: something is off, so nothing is kept.
       if (!table.size && total !== 0) {
         program.stringsError = `REA listed ${total ?? 'some'} strings, but none could be read from its pages`
@@ -416,6 +515,7 @@ export class FunctionTriage {
       }
     }
     program.strings = table
+    delete program.stringsPart
     await writeJsonAtomic(join(root, 'strings.json'), { version: STRINGS_VERSION, items: Object.fromEntries(table) }, true).catch(() => undefined)
   }
 
@@ -450,8 +550,12 @@ export class FunctionTriage {
     const prefix = embedPrefixes(model)
     // Functions worth embedding: something named or written in them. Best rule-ranked first, so a short budget is spent well.
     const worth = (f: FnFeatures): boolean => !isLibraryName(f.name) && (f.strings.length > 0 || f.calls.some((c) => !/^(?:FUN|thunk_FUN)_/.test(c)))
-    const order = rankFunctions(fns, { goal }).map((r) => fns.indexOf(r.fn))
-    const missing = order.filter((i) => worth(fns[i]) && !vectors.items.has(keys[i]))
+    const lacksVector = (i: number): boolean => worth(fns[i]) && !vectors.items.has(keys[i])
+    let missing: number[] = []
+    if (fns.some((_, i) => lacksVector(i))) {
+      const at = new Map(fns.map((f, i) => [f, i]))
+      missing = rankFunctions(fns, { goal }).map((r) => at.get(r.fn)!).filter(lacksVector)
+    }
     let embedded = 0
     let error: string | null = null
     try {

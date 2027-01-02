@@ -1,9 +1,11 @@
 import { LoaderCircle, Plus, Sparkles, Trash2, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
-import type { ReGenerateProgress, RePracticeInfo } from '@shared/types'
+import type { RePracticeInfo } from '@shared/types'
 import { Button, Field, Input, NumberInput, Select } from '../ui'
-import { errorMessage, invoke, on } from '../../lib/api'
+import { errorMessage, invoke } from '../../lib/api'
+import { useBatch } from '../../stores/batch'
+import { useSetGeneration } from '../../stores/setGeneration'
 import { ConfirmDialog } from '../remote/ConfirmDialog'
 
 const SET_KEY = 'rulz.re.practiceSet'
@@ -49,6 +51,10 @@ export function PracticeSets({
     wasOpen.current = open
   }, [open])
   const [removeBusy, setRemoveBusy] = useState(false)
+  useEffect(() => void useSetGeneration.getState().init(), [])
+  // Started before this page was last opened, or by another app: shown without the form.
+  const generating = useSetGeneration((s) => !!s.progress)
+  const batchActive = useBatch((s) => !!s.activeId || s.starting)
   const current = info.sets.find((s) => s.id === setId)
 
   return (
@@ -66,11 +72,11 @@ export function PracticeSets({
             </Select>
           </>
         )}
-        <Button ref={newButton} onClick={() => setOpen((v) => !v)} disabled={open}>
+        <Button ref={newButton} onClick={() => setOpen((v) => !v)} disabled={open || generating}>
           <Plus size={14} /> New set…
         </Button>
         {current && current.id !== 'original' && (
-          <Button variant="ghost" onClick={() => setRemoving(true)}>
+          <Button variant="ghost" disabled={batchActive} title={batchActive ? 'Not while a batch run is going.' : undefined} onClick={() => setRemoving(true)}>
             <Trash2 size={14} /> Remove set
           </Button>
         )}
@@ -91,6 +97,15 @@ export function PracticeSets({
             setOpen(false)
           }}
         />
+      )}
+      {generating && !open && (
+        <div className="space-y-3 rounded-lg border border-border bg-panel-2/50 p-3">
+          <div className="text-xs text-muted">A new set is being generated.</div>
+          <GenerationProgress />
+          <div className="flex justify-end">
+            <CancelGeneration />
+          </div>
+        </div>
       )}
       <ConfirmDialog
         open={removing}
@@ -123,6 +138,29 @@ export function PracticeSets({
   )
 }
 
+function GenerationProgress() {
+  const progress = useSetGeneration((s) => s.progress)
+  const pct = progress && progress.total > 0 ? Math.min(100, Math.round((progress.done / progress.total) * 100)) : 0
+  return (
+    <div className="space-y-1">
+      <div className="h-2 overflow-hidden rounded-full bg-subtle" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}>
+        <div className="h-full bg-accent transition-[width]" style={{ width: `${pct}%` }} />
+      </div>
+      <div className="text-[11.5px] text-muted tabular-nums">
+        {progress && progress.total > 0 ? `${progress.done} / ${progress.total} tasks` : 'Starting the generator…'}
+      </div>
+    </div>
+  )
+}
+
+function CancelGeneration() {
+  return (
+    <Button onClick={() => void invoke('re:generateCancel').catch((e) => toast.error(errorMessage(e)))}>
+      <X size={14} /> Cancel
+    </Button>
+  )
+}
+
 function NewSetForm({ onClose, onDone }: { onClose: () => void; onDone: (info: RePracticeInfo, setId: string) => void }) {
   const [label, setLabel] = useState('')
   const [perFamily, setPerFamily] = useState<number | null>(5)
@@ -130,8 +168,16 @@ function NewSetForm({ onClose, onDone }: { onClose: () => void; onDone: (info: R
   const [families, setFamilies] = useState<string[] | null>(null)
   const [picked, setPicked] = useState<Set<string>>(new Set())
   const [error, setError] = useState('')
-  const [progress, setProgress] = useState<ReGenerateProgress | null>(null)
-  const [running, setRunning] = useState(false)
+  const [started, setStarted] = useState(false)
+  // Another app may have started one while this form was open.
+  const running = useSetGeneration((s) => !!s.progress) || started
+  const shown = useRef(true)
+  useEffect(() => {
+    shown.current = true
+    return () => {
+      shown.current = false
+    }
+  }, [])
 
   useEffect(() => {
     let live = true
@@ -146,7 +192,6 @@ function NewSetForm({ onClose, onDone }: { onClose: () => void; onDone: (info: R
       live = false
     }
   }, [])
-  useEffect(() => on('re:generateProgress', setProgress), [])
 
   const valid =
     label.trim().length >= 1 &&
@@ -164,20 +209,19 @@ function NewSetForm({ onClose, onDone }: { onClose: () => void; onDone: (info: R
   const generate = async (): Promise<void> => {
     if (!valid || perFamily === null || seed === null || !families) return
     setError('')
-    setProgress(null)
-    setRunning(true)
+    setStarted(true)
     try {
       const r = await invoke('re:generateSet', { label: label.trim(), perFamily, families: families.filter((f) => picked.has(f)), seed })
       toast.success(`Generated “${label.trim()}”: ${r.info.sets.find((s) => s.id === r.setId)?.count ?? 0} tasks.`)
       onDone(r.info, r.setId)
     } catch (e) {
-      setError(errorMessage(e))
+      // The page was left meanwhile: the form that would say it is gone.
+      if (shown.current) setError(errorMessage(e))
+      else toast.error(errorMessage(e))
     } finally {
-      setRunning(false)
+      setStarted(false)
     }
   }
-
-  const pct = progress && progress.total > 0 ? Math.min(100, Math.round((progress.done / progress.total) * 100)) : 0
 
   return (
     <div className="space-y-3 rounded-lg border border-border bg-panel-2/50 p-3">
@@ -225,22 +269,11 @@ function NewSetForm({ onClose, onDone }: { onClose: () => void; onDone: (info: R
           <div className="text-xs text-faint">{error ? 'Not available.' : 'Reading the kit…'}</div>
         )}
       </Field>
-      {error && <div className="rounded-md border border-warn/40 bg-warn/10 px-3 py-2 text-xs whitespace-pre-wrap text-warn">{error}</div>}
-      {running && (
-        <div className="space-y-1">
-          <div className="h-2 overflow-hidden rounded-full bg-subtle" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}>
-            <div className="h-full bg-accent transition-[width]" style={{ width: `${pct}%` }} />
-          </div>
-          <div className="text-[11.5px] text-muted tabular-nums">
-            {progress && progress.total > 0 ? `${progress.done} / ${progress.total} tasks` : 'Starting the generator…'}
-          </div>
-        </div>
-      )}
+      {error && <div className="rounded-md border border-warn/40 bg-warn/10 px-3 py-2 text-xs whitespace-pre-wrap text-warn-text">{error}</div>}
+      {running && <GenerationProgress />}
       <div className="flex justify-end gap-2">
         {running ? (
-          <Button onClick={() => void invoke('re:generateCancel').catch((e) => toast.error(errorMessage(e)))}>
-            <X size={14} /> Cancel
-          </Button>
+          <CancelGeneration />
         ) : (
           <Button variant="ghost" onClick={onClose}>
             Close

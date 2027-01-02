@@ -55,7 +55,7 @@ export function createCloudService(deps: CloudServiceDeps): CloudServiceHandle {
     path: join(deps.userData, 'cloud.json'),
     now,
     onLateLoad: () => {
-      if (lastError === listError) lastError = null
+      listError = null
       deps.onModels()
       // Shown even when the change itself is then refused, for example because the model turns out to be in the list.
       push()
@@ -69,7 +69,9 @@ export function createCloudService(deps: CloudServiceDeps): CloudServiceHandle {
     limitMicro: () => {
       const l = store.options().dailyLimitUsd
       return l === null ? null : toMicro(l)
-    }
+    },
+    // What was still booked when the app closed is looked up now, as load() does when it can read the record.
+    onLateRead: () => void gateway.settleLeftovers()
   })
   const reasoning = new ReasoningCache()
   const gateway = new CloudGatewayCore({
@@ -77,6 +79,7 @@ export function createCloudService(deps: CloudServiceDeps): CloudServiceHandle {
     now,
     sleep,
     key: () => keys.get(),
+    keyProblem: () => keys.problem,
     model: (id) => (isCloudModelId(id) ? store.get(id.slice(CLOUD_ID_PREFIX.length)) : undefined),
     options: () => store.options(),
     ledger,
@@ -97,7 +100,7 @@ export function createCloudService(deps: CloudServiceDeps): CloudServiceHandle {
     rev,
     keySaved: keys.get() !== null,
     key: keyInfo,
-    error: lastError,
+    error: [keys.problem, listError, lastError].filter(Boolean).join(' ') || null,
     options: store.options(),
     models: store.list(),
     spend: ledger.snapshot(),
@@ -167,7 +170,11 @@ export function createCloudService(deps: CloudServiceDeps): CloudServiceHandle {
   }
 
   const handlers: CloudService['handlers'] = {
-    'cloud:state': async () => snapshot(),
+    'cloud:state': async () => {
+      const before = keys.problem
+      await keys.retry()
+      return keys.problem === before ? snapshot() : push()
+    },
     'cloud:setKey': async (key) => {
       const k = text(key, 'key').trim()
       try {
@@ -189,6 +196,7 @@ export function createCloudService(deps: CloudServiceDeps): CloudServiceHandle {
       }
     },
     'cloud:checkKey': async () => {
+      await keys.retry()
       const k = keys.get()
       if (!k) {
         keyInfo = null
@@ -253,21 +261,29 @@ export function createCloudService(deps: CloudServiceDeps): CloudServiceHandle {
     check(modelId) {
       const d = defOf(modelId)
       if (!d) throw new Error('That OpenRouter model is not in your list.')
-      if (!keys.get()) throw new Error('No OpenRouter key is saved. Add one on the OpenRouter page first.')
+      if (!keys.get()) {
+        const why = keys.problem ?? 'No OpenRouter key is saved. Add one on the OpenRouter page first.'
+        // Ready for the next try when the file was only locked.
+        void keys.retry().then(() => keys.get() && push())
+        throw new Error(why)
+      }
     },
     props(modelId) {
       const d = defOf(modelId)
       if (!d) throw new Error('That OpenRouter model is not in your list.')
       return { contextLength: d.contextLimit, hasVision: d.info.vision, free: d.info.free }
     },
-    fetch: (modelId: string, path: string, init: CloudFetchInit, by: CloudCaller) => gateway.fetch(modelId, path, init, by),
+    async fetch(modelId: string, path: string, init: CloudFetchInit, by: CloudCaller) {
+      await keys.retry()
+      return gateway.fetch(modelId, path, init, by)
+    },
     handlers,
     async load() {
       await keys.load()
       try {
         await store.load()
       } catch (err) {
-        lastError = listError = `The model list could not be read: ${errText(err)}`
+        listError = `The model list could not be read: ${errText(err)}`
       }
       await ledger.load()
       await catalog.cached()

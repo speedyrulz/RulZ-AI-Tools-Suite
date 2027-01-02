@@ -101,7 +101,8 @@ export class BatchStore {
       runs.push(run)
       runs.sort((a, b) => b.createdAt - a.createdAt)
       this.runs = runs.slice(0, this.maxRuns)
-      await writeJsonAtomic(this.path, this.runs)
+      // Without indentation: every step of a run writes the whole list again.
+      await writeJsonAtomic(this.path, this.runs, true)
     })
   }
 
@@ -110,7 +111,7 @@ export class BatchStore {
       const runs = await this.load()
       if (!runs.some((r) => r.id === id)) return
       this.runs = runs.filter((r) => r.id !== id)
-      await writeJsonAtomic(this.path, this.runs)
+      await writeJsonAtomic(this.path, this.runs, true)
     })
   }
 }

@@ -1,5 +1,6 @@
 import { FolderPlus, RefreshCw, Search, Trash2 } from 'lucide-react'
 import { useMemo, useState } from 'react'
+import { toast } from 'sonner'
 import { isLlamaModel } from '@shared/basalt'
 import { RAG_BUDGET_MAX, RAG_BUDGET_MIN, RAG_TOPK_MAX, sourceLabel, type RagHit, type RagSettings } from '@shared/rag'
 import { errorMessage, invoke } from '../../lib/api'
@@ -115,10 +116,10 @@ export function RagSection() {
                     : 'Indexing…'
                   : `${f.files} files · ${f.chunks} parts${f.skipped ? ` · ${f.skipped} skipped` : ''}${f.cut ? ` · ${f.cut} only partly indexed (very long)` : ''}${f.indexedAt ? ` · ${relativeTime(f.indexedAt)}` : ''}`}
               </div>
-              <IconButton label="Index again (changed files)" disabled={f.state === 'indexing'} onClick={() => void invoke('rag:reindex', f.id, false)}>
+              <IconButton label="Index again (changed files)" disabled={f.state === 'indexing'} onClick={() => void invoke('rag:reindex', f.id, false).catch((e) => toast.error(errorMessage(e)))}>
                 <RefreshCw size={14} />
               </IconButton>
-              <IconButton label="Remove (deletes only the index)" onClick={() => void invoke('rag:remove', f.id)}>
+              <IconButton label="Remove (deletes only the index)" onClick={() => void invoke('rag:remove', f.id).catch((e) => toast.error(errorMessage(e)))}>
                 <Trash2 size={14} />
               </IconButton>
             </div>

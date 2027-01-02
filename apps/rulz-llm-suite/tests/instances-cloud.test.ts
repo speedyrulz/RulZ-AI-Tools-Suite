@@ -378,6 +378,11 @@ describe('ChatService with an OpenRouter model', () => {
     // Without folders nothing is searched.
     await chat.start(request({ requestId: 'q2' }))
     expect(asked).toHaveLength(1)
+    expect(last(events)).not.toHaveProperty('ragNote')
+    // Why folders were not searched goes with the reply.
+    chat.setRagRetriever(async () => ({ block: '', sources: [], note: 'The document search failed.' }))
+    await chat.start(request({ requestId: 'q3', rag: { folderIds: ['f'] } }))
+    expect(last(events)).toMatchObject({ type: 'done', ragNote: 'The document search failed.' })
   })
 
   it('records the round with the whole id as the model when asked to', async () => {

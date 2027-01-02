@@ -16,6 +16,7 @@ import {
   type StatValue
 } from './adventure'
 import { cleanProse } from './novelPrompts'
+import { cutAt } from './tools'
 
 export interface StoryMessage {
   role: 'system' | 'user' | 'assistant'
@@ -344,7 +345,7 @@ function unwrapChoice(s: string): string {
 
 function cleanChoice(s: string): string {
   const t = unwrapChoice(s.replace(LIST_MARKER, '').replace(/\s+/g, ' ').trim())
-  return t.length > 300 ? `${t.slice(0, 299).trimEnd()}…` : t
+  return t.length > 300 ? `${t.slice(0, cutAt(t, 299)).trimEnd()}…` : t
 }
 
 function cleanChoices(list: unknown[]): string[] {
@@ -573,7 +574,8 @@ export function worldDigest(src: WorldSource, cap = WORLD_CAP): string {
     const e = entries[0]
     const head = `## ${e.name.trim()} (${e.kind})\n`
     const room = cap - used - head.length - (parts.length ? 2 : 0) - 1
-    if (room > 200) parts.push(`${head}${e.body.trim().slice(0, room).trimEnd()}…`)
+    const body = e.body.trim()
+    if (room > 200) parts.push(`${head}${body.slice(0, cutAt(body, room)).trimEnd()}…`)
   }
   return parts.join('\n\n')
 }

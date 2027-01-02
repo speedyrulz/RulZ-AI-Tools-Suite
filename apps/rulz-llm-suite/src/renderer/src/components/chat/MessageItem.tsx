@@ -15,7 +15,7 @@ import { JumpContext, Markdown } from './Markdown'
 import { splitThink, ThinkingBlock } from './ThinkingBlock'
 import { TokenProbsView } from './TokenProbs'
 import { ToolCallBlock } from './ToolCalls'
-import { RagSources } from '../rag/RagSources'
+import { RagNote, RagSources } from '../rag/RagSources'
 import { useVoice } from '../../stores/voice'
 
 const STOP_REASONS: Record<string, string> = {
@@ -318,7 +318,7 @@ export const MessageItem = memo(function MessageItem({
         </div>
       )}
       {shown.error && (
-        <div className="mt-2 flex items-start gap-2 rounded-lg border border-danger/40 bg-danger/10 px-3 py-2 text-xs text-danger">
+        <div className="mt-2 flex items-start gap-2 rounded-lg border border-danger/40 bg-danger/10 px-3 py-2 text-xs text-danger-text">
           <TriangleAlert size={14} className="mt-px shrink-0" />
           <span className="min-w-0 flex-1 whitespace-pre-wrap">{shown.error}</span>
           {fromCloud && (
@@ -329,6 +329,7 @@ export const MessageItem = memo(function MessageItem({
         </div>
       )}
       {!streaming && !!shown.ragSources?.length && <RagSources key={shown.id} sources={shown.ragSources} />}
+      {!streaming && !message.toolCalls?.length && shown.ragNote && <RagNote text={shown.ragNote} />}
       {!streaming && shown.stats && <StatsLine stats={shown.stats} />}
       {other && (
         <OtherVersionNote

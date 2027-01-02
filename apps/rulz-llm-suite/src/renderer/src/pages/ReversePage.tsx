@@ -9,8 +9,8 @@ import { BatchResults, BatchStart } from '../components/re/BatchRuns'
 import { PracticeSets, readSavedSet, saveSet } from '../components/re/PracticeSets'
 import { ConfirmDialog } from '../components/remote/ConfirmDialog'
 import { Badge, Button, Field, IconButton, Input, NumberInput, Select, Switch, Textarea, Tooltip } from '../components/ui'
-import { useGrowing } from '../hooks/useGrowing'
-import { errorMessage, invoke } from '../lib/api'
+import { useGrowOnScroll } from '../hooks/useGrowOnScroll'
+import { errorMessage, invoke, on } from '../lib/api'
 import { openFolder } from '../lib/openFolder'
 import { cn, formatBytes, relativeTime } from '../lib/format'
 import { batchModelId } from '../lib/remote'
@@ -119,7 +119,7 @@ function SkillsOptions({ re, setRe }: { re: ReSettings; setRe: <K extends keyof 
   const [info, setInfo] = useState<ReSkillsInfo | null>(null)
   const [dirDraft, setDirDraft] = useState(re.skillsDir)
   useEffect(() => setDirDraft(re.skillsDir), [re.skillsDir])
-  // Re-read when the folder changes; the settings save reaches main before this asks.
+  // Re-read when the folder changes; main waits for the settings save before it answers.
   useEffect(() => {
     let live = true
     void invoke('re:skills', true).then((i) => live && setInfo(i)).catch(() => live && setInfo(null))
@@ -224,7 +224,8 @@ function ModelSelect() {
   const [modelId, choose, list] = useModelChoice()
   const missing = !!modelId && !list.some((m) => m.id === modelId)
   return (
-    <Field label="Model" hint={missing ? 'Not in your models folder; the loaded model is used.' : 'Loaded on start if needed.'}>
+    // The app's first choice is a file most people do not have: only a model the user chose is worth a note when it is gone.
+    <Field label="Model" hint={missing && modelId !== RE_DEFAULT_MODEL_ID ? `${modelId.split(/[\\/]/).pop()} is not in your models folder; the loaded model is used.` : 'Loaded on start if needed.'}>
       <Select value={missing ? '' : modelId} onChange={(e) => choose(e.target.value)}>
         <option value="">The loaded model</option>
         {list.map((m) => (
@@ -442,6 +443,8 @@ function Practice({ re, setRe }: { re: ReSettings; setRe: <K extends keyof ReSet
       .catch((e) => setInfo({ kitDir: re.kitDir, tasks: [], sets: [], error: errorMessage(e) }))
   }, [re.kitDir])
   useEffect(refresh, [refresh])
+  // A set another app generated, or one started here before the page was left.
+  useEffect(() => on('re:setsChanged', refresh), [refresh])
 
   // The chosen set, or the first one when it is gone (removed, or another kit folder).
   const setId = info?.sets.find((s) => s.id === chosenSet)?.id ?? info?.sets[0]?.id ?? ''
@@ -534,10 +537,10 @@ function Practice({ re, setRe }: { re: ReSettings; setRe: <K extends keyof ReSet
       {/* Shown with the error too: a kit with no tasks yet gets its first set from here. */}
       {info && <PracticeSets info={info} setId={setId} onSet={chooseSet} onInfo={setInfo} />}
       {info?.error ? (
-        <div className="rounded-md border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-warn">{info.error}</div>
+        <div className="rounded-md border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-warn-text">{info.error}</div>
       ) : (
         <>
-          {info?.warning && <div className="rounded-md border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-warn">{info.warning}</div>}
+          {info?.warning && <div className="rounded-md border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-warn-text">{info.warning}</div>}
           <div className="grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-2">
             {families.map(([f, c]) => (
               <button
@@ -747,8 +750,8 @@ function Sessions() {
       .map((t) => ({ id: t.conversationId, title: t.api!.title || t.api!.goal || 'Untitled session', target: t.api!.target, updatedAt: t.updatedAt, outcome: t.api!.outcome, trace: t, client: t.api!.client }))
   ]
   const sessions = all.filter((s) => filter === 'all' || s.outcome === filter)
-  // The box shows about ten of them. All rows of some hundred sessions at once held up every visit of the page.
-  const shown = useGrowing(sessions.length, 20, 200)
+  // The box shows about ten of them. All rows of thousands of sessions held up leaving the page and took much memory.
+  const { shown, rest } = useGrowOnScroll(sessions.length, 20, 60, 49)
   const count = (o: ReOutcome): number => all.filter((s) => s.outcome === o).length
   const graded = all.filter((s) => outcomes.includes(s.outcome) && s.trace)
   // The models of the sessions that could be exported, with how many sessions each one replied in.
@@ -831,6 +834,7 @@ function Sessions() {
                   onDelete={setDeleting}
                 />
               ))}
+              {shown < sessions.length && <tr {...rest} />}
             </tbody>
           </table>
         </div>

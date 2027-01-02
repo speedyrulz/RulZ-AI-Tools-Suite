@@ -7,7 +7,7 @@ import { isPoolChat, useChat } from '../../stores/chat'
 import { useModels } from '../../stores/models'
 import { LogoWordmark } from '../Logo'
 import { ModeReloadBar } from '../models/ModeReloadBar'
-import { DropdownMenu, IconButton, Tooltip, useFocusAfter } from '../ui'
+import { Button, DropdownMenu, IconButton, Tooltip, useFocusAfter } from '../ui'
 import { exportItems } from './ConversationList'
 import { Composer, type ComposerHandle } from './Composer'
 import { FindBar } from './FindBar'
@@ -32,10 +32,10 @@ export function ChatView() {
   const pinned = useRef(true)
   const [showJump, setShowJump] = useState(false)
   const drag = useFileDrop((files) => void composer.current?.addFiles(files))
-  const [editingTitle, setEditingTitle] = useState(false)
-  const cancelRename = useRef(false)
+  /** The chat whose title is being changed. */
+  const [renaming, setRenaming] = useState<string | null>(null)
   const titleButton = useRef<HTMLButtonElement>(null)
-  useFocusAfter(editingTitle, () => titleButton.current)
+  useFocusAfter(!!renaming, () => titleButton.current)
 
   const streamingId = generation && generation.conversationId === current?.id ? generation.messageId : null
 
@@ -46,6 +46,7 @@ export function ChatView() {
   }, [current?.messages])
 
   useEffect(() => {
+    setRenaming(null)
     pinned.current = true
     const el = scroller.current
     if (el) el.scrollTop = el.scrollHeight
@@ -84,28 +85,10 @@ export function ChatView() {
   return (
     <div className="relative flex h-full min-w-0 flex-col" {...drag.handlers}>
       <div className="flex h-12 shrink-0 items-center gap-3 border-b border-border px-5">
-        {editingTitle ? (
-          <input
-            autoFocus
-            defaultValue={current.title}
-            className="h-8 flex-1 rounded-md border border-accent bg-panel-2 px-2 text-sm focus:outline-none"
-            onBlur={(e) => {
-              if (!cancelRename.current) void rename(current.id, e.target.value)
-              cancelRename.current = false
-              setEditingTitle(false)
-            }}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') e.currentTarget.blur()
-              if (e.key === 'Escape') {
-                // Handled here: Esc cancels the rename, it doesn't stop a reply.
-                e.preventDefault()
-                cancelRename.current = true
-                e.currentTarget.blur()
-              }
-            }}
-          />
+        {renaming === current.id ? (
+          <TitleInput key={current.id} title={current.title} onRename={(title) => void rename(current.id, title)} onClose={() => setRenaming(null)} />
         ) : (
-          <button ref={titleButton} className="min-w-0 truncate text-sm font-medium hover:text-accent-text" onClick={() => setEditingTitle(true)} title="Rename">
+          <button ref={titleButton} className="min-w-0 truncate text-sm font-medium hover:text-accent-text" onClick={() => setRenaming(current.id)} title="Rename">
             {current.title}
           </button>
         )}
@@ -170,7 +153,7 @@ export function ChatView() {
 
       {showJump && (
         <button
-          className="absolute bottom-32 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-full border border-border bg-panel px-3 py-1 text-xs text-muted shadow-lg hover:text-text"
+          className="absolute bottom-[calc(var(--composer-height)+12px)] left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-full border border-border bg-panel px-3 py-1 text-xs text-muted shadow-lg hover:text-text"
           onClick={() => {
             const el = scroller.current
             if (el) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
@@ -185,6 +168,48 @@ export function ChatView() {
 
       {dropHint}
     </div>
+  )
+}
+
+/**
+ * The title as a text box. Leaving it saves the new title, also when another chat opens under it (Ctrl+N): React reports no
+ * blur for a field it takes away.
+ */
+function TitleInput({ title, onRename, onClose }: { title: string; onRename: (title: string) => void; onClose: () => void }) {
+  const [draft, setDraft] = useState(title)
+  // null: nothing to save. Given out of render, so what runs at the end is the rename of the chat this opened for.
+  const pending = useRef<(() => void) | null>(null)
+  const save = (): void => {
+    const run = pending.current
+    pending.current = null
+    run?.()
+  }
+  useEffect(() => save, [])
+  return (
+    <input
+      autoFocus
+      aria-label="Chat title"
+      value={draft}
+      className="h-8 flex-1 rounded-md border border-accent bg-panel-2 px-2 text-sm focus:outline-none"
+      onChange={(e) => {
+        const text = e.target.value
+        setDraft(text)
+        pending.current = text === title ? null : () => onRename(text)
+      }}
+      onBlur={() => {
+        save()
+        onClose()
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') e.currentTarget.blur()
+        if (e.key === 'Escape') {
+          // Handled here: Esc cancels the rename, it doesn't stop a reply.
+          e.preventDefault()
+          pending.current = null
+          e.currentTarget.blur()
+        }
+      }}
+    />
   )
 }
 
@@ -217,7 +242,9 @@ function ContextMeter() {
 function EmptyState() {
   const activeModelId = useModels((s) => s.activeModelId)
   const models = useModels((s) => s.models)
+  const scanned = useModels((s) => s.scanned)
   const openPicker = useApp((s) => s.openPicker)
+  const setPage = useApp((s) => s.setPage)
   return (
     <div className="flex h-full flex-col items-center justify-center gap-4 px-6 text-center">
       <div className="flex flex-col items-center gap-2 select-none">
@@ -229,14 +256,21 @@ function EmptyState() {
           {activeModelId
             ? 'Ask anything. Drop images or files to attach them.'
             : models.length
-              ? `${models.length} local models ready.`
-              : 'No models found yet.'}
+              ? `${models.length} ${models.length === 1 ? 'model' : 'models'} ready.`
+              : scanned
+                ? 'No models found yet.'
+                : 'Looking for models…'}
         </div>
       </div>
-      {!activeModelId && (
+      {!activeModelId && models.length > 0 && (
         <button className="rounded-lg bg-accent px-4 py-2 text-sm font-medium text-accent-fg hover:bg-accent-fill-hover" onClick={() => openPicker()}>
           Load a model <span>(Ctrl+L)</span>
         </button>
+      )}
+      {!activeModelId && scanned && !models.length && (
+        <Button variant="primary" onClick={() => setPage('discover')}>
+          <Download size={15} /> Find a model to download
+        </Button>
       )}
     </div>
   )

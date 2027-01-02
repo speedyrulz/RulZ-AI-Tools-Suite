@@ -1,6 +1,7 @@
 // Voice in and out (0.81.0): dictation with whisper.cpp's whisper-server (on the CPU by default), and read-aloud with
 // llama.cpp's llama-tts and an OuteTTS model (on the GPU by default). Audio never leaves this PC. Shared by main and the
 // renderer.
+import { cutAt } from './tools'
 
 export interface VoiceSettings {
   /** whisper-server(.exe); '' = the one the app downloaded. */
@@ -125,7 +126,7 @@ export function speechParts(text: string, max = 280): string[] {
     let s = s0.trim()
     while (s.length > max) {
       let at = s.lastIndexOf(' ', max)
-      if (at < max / 2) at = max
+      if (at < max / 2) at = cutAt(s, max)
       if (cur) parts.push(cur)
       cur = ''
       parts.push(s.slice(0, at).trim())

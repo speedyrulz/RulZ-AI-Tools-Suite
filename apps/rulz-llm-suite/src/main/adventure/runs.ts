@@ -18,6 +18,7 @@ import {
 import { choosingFinal, choosingSchema, cleanPassage, fitStory, parseChoosing, passageFinal, systemMessage, type StoryFit } from '@shared/adventurePrompts'
 import { modePromptExtra, modeSampling, withPromptExtra, type ModelModeDefaults } from '@shared/modes'
 import { startGeneration, type GenInput, type GenResult } from '@shared/novelRun'
+import { cutAt } from '@shared/tools'
 import type { WireMessage } from '@shared/types'
 import type { ModelGateLike } from '../modelGate'
 import { chatBackend, JobEvents } from '../writing/jobEvents'
@@ -185,7 +186,8 @@ export class AdventureRuns {
       return { kind: 'play', nodeId: parent.id, input: { kind: 'choice', choiceId: choice.id, text: choice.text }, parentId: parent.id, uses: new Set([parent.id]) }
     }
     if (input.kind !== 'action') throw new Error('That step is not known.')
-    const text = typeof input.text === 'string' ? input.text.trim().slice(0, 2000) : ''
+    const typed = typeof input.text === 'string' ? input.text.trim() : ''
+    const text = typed.slice(0, cutAt(typed, 2000))
     if (!text) throw new Error('Type what you do first.')
     return { kind: 'play', nodeId: parent.id, input: { kind: 'action', text }, parentId: parent.id, uses: new Set([parent.id]) }
   }

@@ -42,6 +42,7 @@ run.bat         # starts the app
    - After that folder (or with none set), the app also looks in its default search places: the `build-cuda` and `build` folders of a llama.cpp checkout at `C:\coding\llama.cpp` (`bin\Release`, then `bin`).
    - If yours is somewhere else, set the folder here. See [Building the Engine](LLM-Suite-Building-the-Engine#telling-rulz-where-it-is).
 3. **Check the models folder.** Under **Settings → Models**, or on the **My Models** page, make sure the folder is the one that holds your `.gguf` files. Changing it rescans immediately.
+   - **No models yet?** The chat, **My Models** and the model picker then show **Find a model to download**, which opens [Discover](LLM-Suite-Model-Library#discover-and-download).
 
 ![My Models page](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/apps/rulz-llm-suite/docs/screenshots/my-models.png)
 

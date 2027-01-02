@@ -170,12 +170,15 @@ export interface PageMatches {
 
 const flat = (s: string): string => s.replace(/\s+/g, ' ').trim()
 
+/** Lower case of the same length, so a place found in it is that place in the text: 'İ' alone would become two characters. */
+const lowerCase = (s: string): string => s.replace(/İ/g, 'i').toLowerCase()
+
 /** Case-insensitive plain-text matches of `query` on one page (whitespace in the text and the query is one space). */
 export function matchesOnPage(page: number, text: string, query: string): PageMatches | null {
-  const q = flat(query).toLowerCase()
+  const q = lowerCase(flat(query))
   if (!q) return null
   const body = flat(text)
-  const lower = body.toLowerCase()
+  const lower = lowerCase(body)
   const snippets: string[] = []
   let count = 0
   let lastEnd = -1
