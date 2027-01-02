@@ -307,11 +307,14 @@ def test_download_model_says_ready_only_for_a_complete_folder(monkeypatch, tmp_p
 
 
 def test_the_source_radio_follows_the_effective_family_preset_or_typed_path():
-    assert not webui.model_files_allowed(LTX25_PRESET)
-    assert not webui.model_files_allowed(webui.CUSTOM, LTX25_REPO)  # Custom with a typed LTX-2.5 path
-    assert webui.model_files_allowed(webui.CUSTOM, "")
-    assert webui.model_files_allowed(webui.CUSTOM, "Lightricks/LTX-2.3")
-    assert webui.model_files_allowed("MOSS-Image-Base")
+    def files_allowed(preset, path=""):  # (what the radio asks of the family the form works out)
+        return webui.single_file_source_allowed(webui.preset_arch(preset, path))
+
+    assert not files_allowed(LTX25_PRESET)
+    assert not files_allowed(webui.CUSTOM, LTX25_REPO)  # Custom with a typed LTX-2.5 path
+    assert files_allowed(webui.CUSTOM, "")
+    assert files_allowed(webui.CUSTOM, "Lightricks/LTX-2.3")
+    assert files_allowed("MOSS-Image-Base")
     # the page re-evaluates it when the path changes too, not only the preset (the radio would stay visible): the
     # radio and the single-file fields follow the page's model source, which the path's changes move
     import inspect

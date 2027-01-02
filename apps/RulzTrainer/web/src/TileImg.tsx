@@ -2,6 +2,7 @@
 // docs/new-ui-contract.md "Runs and their files"). A tile shows that copy, and the file itself once the tile is drawn
 // larger than the copy on this screen. The viewer and the downloads always take the file itself.
 import { useLayoutEffect, useRef, useState } from 'react'
+import { RemoteImg } from './RemoteFile'
 import { isFleetFileUrl } from './remoteModel'
 
 /** The copy's long side in px (rulztrainer/app/api.py GRID_SIZES). */
@@ -51,4 +52,9 @@ export function TileImg({ url, alt = '' }: { url: string; alt?: string }) {
     return onResize(el, look)
   }, [watch])
   return <img ref={img} loading="lazy" src={whole ? url : small} alt={alt} />
+}
+
+/** A run's picture in a grid: a file of a run on an instance is waited for, any other is drawn from its small copy. */
+export function RunTile({ url }: { url: string }) {
+  return isFleetFileUrl(url) ? <RemoteImg url={url} /> : <TileImg url={url} />
 }

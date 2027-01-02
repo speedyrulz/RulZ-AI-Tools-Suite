@@ -52,6 +52,7 @@ log = logging.getLogger("rulztrainer")
 
 REPO = "Lightricks/LTX-2.3"
 DEV_FILE = "ltx-2.3-22b-dev.safetensors"
+FP8_REPO = "Lightricks/LTX-2.3-fp8"
 FP8_FILE = "ltx-2.3-22b-dev-fp8.safetensors"
 DISTILLED_LORA = "ltx-2.3-22b-distilled-lora-384.safetensors"
 GEMMA_REPO = "Comfy-Org/ltx-2"
@@ -291,8 +292,23 @@ def _in_dir(p: Path) -> Path:
     return found[0]
 
 
+def _from_hub(path: str, setting: str) -> Path:
+    """The all-in-one file of the Lightricks repo that `path`, which is no local file or folder, names (downloaded once
+    to the Hugging Face cache). Any other name is an error: the dev model in its place would train or render another
+    model than the setting says."""
+    from ..downloads import ensure_hf_file
+
+    name = (path or REPO).strip().rstrip("/")
+    for repo, file in ((REPO, DEV_FILE), (FP8_REPO, FP8_FILE)):
+        if name.lower() == repo.lower():
+            return ensure_hf_file(repo, file, file)
+    raise FileNotFoundError(f"LTX-2.3: {setting} {path!r} is no file or folder on this computer and no repository this "
+                            f"trainer reads LTX-2.3 from: check the path, or set {REPO} (the bf16 dev model) or "
+                            f"{FP8_REPO} (its fp8 file)")
+
+
 def resolve_for_config(cfg: TrainConfig) -> Path | None:
-    """The folder holding the dev file when no transformer_file is set (downloaded once to the Hugging Face cache),
+    """The folder holding the model file when no transformer_file is set (downloaded once to the Hugging Face cache),
     None when the files are set."""
     if cfg.model_source == "files" and cfg.transformer_file:
         return None
@@ -301,9 +317,8 @@ def resolve_for_config(cfg: TrainConfig) -> Path | None:
         return p.parent
     if p.is_dir():
         return p
-    from ..downloads import ensure_hf_file
-
-    return ensure_hf_file(REPO, DEV_FILE, DEV_FILE).parent
+    # (TrainConfig's default model_path is another family's repo id: nothing was chosen)
+    return _from_hub("" if cfg.model_path == TrainConfig.model_path else cfg.model_path, "model_path").parent
 
 
 def get_transformer(cfg: TrainConfig, model_dir: Path | None, device: str | None = None):
@@ -318,14 +333,12 @@ def get_transformer(cfg: TrainConfig, model_dir: Path | None, device: str | None
 
 
 def load_any_transformer(path: str, device, quant: str = "auto", models_dir: str = "models"):
-    """A sampling model: an LTX-2.3 single file, or a folder holding the dev file."""
-    p = Path(path).expanduser()
+    """A sampling model: an LTX-2.3 single file, a folder holding one, or the repo id of Lightricks' dev or fp8 file."""
+    p = Path(path or REPO).expanduser()
     if p.is_dir():
         p = _in_dir(p)
     if not p.is_file():
-        from ..downloads import ensure_hf_file
-
-        p = ensure_hf_file(REPO, DEV_FILE, DEV_FILE)
+        p = _from_hub(path, "sample_model_path")
     return load_transformer_file(p, device, quant, remember=False)
 
 

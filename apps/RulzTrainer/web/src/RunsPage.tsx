@@ -457,6 +457,7 @@ export function RunsPage() {
       )}
       <div className="rn-scroll">
         <SendStrip />
+        {queue?.problem && <div className="rn-stopped" role="alert"><I.Warn className="rz-icon" aria-hidden /><p>{queue.problem}</p></div>}
         {!loaded && <div className="rn-empty">Loading the runs.</div>}
         {loaded && data && all.length === 0 && <div className="rn-empty">No runs yet. A run appears here as soon as it starts.</div>}
         {loaded && data && all.length > 0 && groups.length === 0 && (

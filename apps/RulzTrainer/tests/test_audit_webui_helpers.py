@@ -30,7 +30,7 @@ def test_a_dataset_whose_cache_folder_cannot_be_made_still_shows(tmp_path):
     Image.new("RGB", (32, 32)).save(tmp_path / "a.png")
     (tmp_path / ".rulz_cache").write_text("in the way", encoding="utf-8")  # (mkdir raises, as in a read-only folder)
     assert webui.make_thumbs([tmp_path / "a.png"], tmp_path) == [tmp_path / "a.png"]
-    assert webui.dataset_cards([str(tmp_path)])[0]["thumbs"] == [str(tmp_path / "a.png")]
+    assert webui.dataset_cards_counts([str(tmp_path)])[0][0]["thumbs"] == [str(tmp_path / "a.png")]
 
 
 def test_a_gpu_that_reports_no_load_is_still_listed(monkeypatch):

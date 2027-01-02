@@ -181,7 +181,7 @@ def load_transformer_file(path, device, quant: str = "auto", dtype=torch.bfloat1
     if meta.get("pdd_sigmas"):
         overrides["pdd_sigmas"] = [float(s) for s in meta["pdd_sigmas"]]
     model = HL.build_transformer(hsf.file_reader(path, dtype), device, quant, dtype, quant_devices, source=path.name,
-                                 quantized=hsf.is_quantized_file(path), source_bytes=path.stat().st_size,
+                                 quantized=hsf.is_quantized_file(path), source_bytes=hsf.loaded_bytes(path),
                                  config_overrides=overrides)
     model.comfy_int8_attention = hsf.int8_attention_modules(path)  # sample_int8_attention (int8_attention.py)
     return model

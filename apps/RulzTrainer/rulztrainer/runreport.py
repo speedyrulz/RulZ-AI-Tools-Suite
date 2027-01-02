@@ -20,6 +20,7 @@ is written next to the run and sent nowhere.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import math
 import re
@@ -33,8 +34,9 @@ from . import combined as CB
 from .caption_text import read_caption_text
 from .history import kept_probes
 from .history import probe_racer as _probe_racer
-from .pictures import IMAGE_EXTS, on_threads, to_rgb, without_originals
-from . import regionsweep, regionwatch
+from .pictures import IMAGE_EXTS, on_threads, skipped, to_rgb, without_originals
+from .runstats import copy_limit
+from . import atomic, regionsweep, regionwatch
 
 INK, MUTED, FAINT, GRID, SURFACE, CARD = "#1a1a19", "#6b6a63", "#9b9a92", "#e4e3dd", "#f4f3ef", "#ffffff"
 BAND, BAND_INK, BAND_MUTED = "#1f2937", "#ffffff", "#b6c0cf"
@@ -140,12 +142,23 @@ def _resolve(root: Path, value) -> Path:
     return p if p.is_absolute() else root / p
 
 
+def dataset_rows(cfg: dict) -> list[dict]:
+    """The run's datasets as TrainConfig.dataset_specs reads them: the datasets entries, else dataset_dir alone."""
+    rows = cfg.get("datasets") or [str(cfg.get("dataset_dir") or "").strip()]
+    return [d for d in (r if isinstance(r, dict) else {"path": r} for r in rows) if d.get("path")]
+
+
 def dataset_images(root: Path, cfg: dict, limit: int = 4000) -> list[Path]:
+    """The pictures that train: sub-folders included, without the folders and control pictures the trainer leaves out
+    (dataset.scan_dataset)."""
     out = []
-    for spec in cfg.get("datasets") or []:
-        folder = _resolve(root, spec.get("path") if isinstance(spec, dict) else spec)
+    for row in dataset_rows(cfg):
+        folder = _resolve(root, row["path"])
+        control = folder / str(row["control_dir"]).strip() if str(row.get("control_dir") or "").strip() else None
         try:
-            out += without_originals(sorted(p for p in folder.iterdir() if p.suffix.lower() in IMAGE_EXTS))[:limit]
+            out += without_originals(sorted(
+                p for p in folder.rglob("*") if p.suffix.lower() in IMAGE_EXTS and not skipped(p, folder)
+                and (control is None or control not in p.parents)))[:limit]
         except OSError:
             pass
     return out
@@ -639,7 +652,10 @@ def verdict(run: Run) -> list[tuple[str, str]]:
         out.append(("warn", f"Body probe lost its framing: {first[1]} of {first[2]} renders without a body from step "
                             f"{first[0]}, {worst[1]} of {worst[2]} at step {worst[0]}."))
     copies = [(r.get("copy"), r.get("step")) for r in run.probes if r.get("copy") is not None]
-    limit = float(run.cfg.get("copy_max") or 0.5)
+    copy_max = run.cfg.get("copy_max")
+    baselines = [r["copy_baseline"] for r in run.probes if r.get("copy_baseline") is not None]
+    # (the limit the run itself went by: raised when its photos already match each other)
+    limit = copy_limit(0.5 if copy_max is None else float(copy_max), baselines[-1] if baselines else None)
     if copies:
         peak = max(copies)
         base = copies[0][0]
@@ -692,6 +708,20 @@ def _mpl():
                          "xtick.color": MUTED, "ytick.color": MUTED, "axes.edgecolor": GRID,
                          "text.parse_math": False})  # a $ in a caption, a name or a log line is a $
     return plt
+
+
+@contextlib.contextmanager
+def _report_file(plt, path: Path):
+    """(temporary file, list for its pages): the file takes `path`'s place when the block ends, so a report that fails
+    half-way leaves the earlier one as it was. The pages are closed either way (pyplot keeps every open figure)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pages: list = []
+    try:
+        with atomic.writing(path) as tmp:
+            yield tmp, pages
+    finally:
+        for page in pages:
+            plt.close(page.fig)
 
 
 def _thumb(path, max_px: int):
@@ -1157,7 +1187,7 @@ def settings_rows(run: Run) -> list[tuple[str, str]]:
     if chain:
         rows = [(k, chain if k == "Noise levels" else v) for k, v in rows]
     n = len(run.dataset)
-    names = ", ".join(Path(str(d.get("path") if isinstance(d, dict) else d)).name for d in c.get("datasets") or [])
+    names = ", ".join(Path(str(d["path"])).name for d in dataset_rows(c))
     rows.insert(1, ("Dataset", f"{names} ({n} images)" if n else names or "n/a"))
     on = [label for key, label in SWITCHES if c.get(key)]
     if on:
@@ -1184,10 +1214,21 @@ def map_views(run: Run, row: dict, pid: str) -> list[tuple[str, dict]]:
 # ---------------------------------------------------------------- the summary picture
 
 
+SUMMARY_SIZE = (16.0, 24.0)  # inches
+
+
 def summary(run: Run, path: Path, dpi: int = 150) -> Path:
     plt = _mpl()
-    W, H = 16.0, 24.0
-    page = Page(plt, W, H, dpi)
+    with _report_file(plt, path) as (tmp, pages):
+        page = Page(plt, *SUMMARY_SIZE, dpi)
+        pages.append(page)
+        _draw_summary(page, run)
+        page.fig.savefig(tmp, dpi=dpi, facecolor=SURFACE, format="png")
+    return path
+
+
+def _draw_summary(page: Page, run: Run) -> None:
+    W, H = SUMMARY_SIZE
     header(page, run)
     # settings | likeness
     x, y, w, h = page.card(0.6, 2.2, 7.3, 4.9, "Settings")
@@ -1303,10 +1344,6 @@ def summary(run: Run, path: Path, dpi: int = 150) -> Path:
         page.text(x, y + h - 0.02, "Files: " + _short(", ".join(saved), 100), size=7.2, color=MUTED, va="bottom")
     page.text(0.6, H - 0.33, f"RulZ AI Trainer {_version()}   ·   made {time.strftime('%Y-%m-%d %H:%M')}   ·   {run.job_dir}",
               size=7, color=FAINT)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    page.fig.savefig(path, dpi=dpi, facecolor=SURFACE)
-    plt.close(page.fig)
-    return path
 
 
 def _wrap(text: str, width: int) -> list[str]:
@@ -1343,22 +1380,24 @@ def pdf(run: Run, path: Path) -> Path:
     plt = _mpl()
     from matplotlib.backends.backend_pdf import PdfPages
 
-    path.parent.mkdir(parents=True, exist_ok=True)
     n = [0]
 
     def new(title):
         n[0] += 1
-        return _pdf_page(plt, run, title, n[0])
+        page = _pdf_page(plt, run, title, n[0])
+        pages.append(page)
+        return page
 
     def done(out, page):
         out.savefig(page.fig, facecolor=SURFACE)
         plt.close(page.fig)
 
-    with PdfPages(path) as out:
+    with _report_file(plt, path) as (tmp, pages), PdfPages(tmp) as out:
         W = A4[0]
         # 1: the cover
         n[0] += 1
         page = Page(plt, *A4, dpi=150)
+        pages.append(page)
         header(page, run, title_size=20, band_h=2.05, tiles=False)
         b, bs = best(run)
         st = run.status

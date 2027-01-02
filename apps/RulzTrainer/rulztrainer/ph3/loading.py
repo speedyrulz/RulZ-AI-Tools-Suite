@@ -266,10 +266,7 @@ def resolve_tokenizer(tokenizer_path: str, models_dir: str = "models") -> Path:
     local = Path(models_dir) / "tokenizer__P-H3-Image"
     if not all((local / f).is_file() for f in TOKENIZER_FILES):
         log.info("Downloading the P-H3-Image tokenizer to %s", local)
-        local.mkdir(parents=True, exist_ok=True)
-        for f in TOKENIZER_FILES:
-            src = Path(hf_file(REPO, f"tokenizer/{f}"))
-            (local / f).write_bytes(src.read_bytes())
+        sf.copy_whole({f: Path(hf_file(REPO, f"tokenizer/{f}")) for f in TOKENIZER_FILES}, local)
     return local
 
 

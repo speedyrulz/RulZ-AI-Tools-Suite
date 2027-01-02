@@ -312,6 +312,26 @@ def _sources(root: Path) -> dict:
     return data if isinstance(data, dict) else {}
 
 
+def sources_problem(root: Path | None = None) -> str:
+    """Why the list of zip datasets cannot be read ("" when it can, or there is none): list_sources and
+    source_containing find nothing then, which is not the same as no zip datasets."""
+    path = _root(root) / SOURCES_FILE
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return ""
+    except OSError as e:
+        return (f"The list of Hugging Face zip datasets ({path}) cannot be read now ({e.strerror or type(e).__name__}). "
+                "Close the program that holds it and try again.")
+    except ValueError:
+        data = None
+    if isinstance(data, dict) and isinstance(data.get("sources", {}), dict):
+        return ""
+    return (f"The list of Hugging Face zip datasets ({path}) is damaged, so its datasets are not shown. Their folders "
+            "are still there. Put a backup of the file back, or add the zip datasets again: the damaged file is then "
+            "kept under another name.")
+
+
 def _sources_for_write(root: Path, tries: int = 1) -> dict:
     data = _for_write(root / SOURCES_FILE, tries).get("sources")
     return data if isinstance(data, dict) else {}

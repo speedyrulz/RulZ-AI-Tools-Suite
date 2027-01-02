@@ -1150,10 +1150,6 @@ def gpu_names(api: Api, home: Path | None = None, now=time.time) -> list[str]:
     return catalog(api, home, now)["gpus"]
 
 
-def country_list(api: Api, home: Path | None = None, now=time.time) -> list[dict]:
-    return catalog(api, home, now)["countries"]
-
-
 # ---------------------------------------------------------------- instances and the account
 
 
@@ -2010,10 +2006,9 @@ class Market:
         return any(r.get("id") == iid and r.get("limits") for r in self.rentals())
 
     def _listed_rental(self, iid) -> dict | None:
-        """The row vast.ai's whole list has for a machine rented within an approval. Its own page can answer 200 with
-        no row for a machine that runs, and then it must still be stopped or deleted."""
-        if not self._limited(iid):
-            return None
+        """The row vast.ai's whole list has for a machine whose own page shows none. That page can answer 200 with no
+        row for a machine that runs, and then it must still be stopped or deleted. Raises unless the whole list was
+        read."""
         return next((i for i in map(parse_instance, self.api.instances_raw()) if i and i["id"] == iid), None)
 
     def rental_gone(self, instance_id: int) -> None:
@@ -2066,7 +2061,8 @@ class Market:
     def stop_state(self, instance_id: int) -> dict:
         """One look at a stop: {"stopped": bool, "status", "known": bool}. Stopped only when vast.ai reports a
         known resting status (exited, stopped, offline, inactive) and the intended status is not running (at_rest), or
-        the instance is gone. A look that failed, or an answer with no actual status, is unknown (not stopped)."""
+        the instance is gone (neither its page nor the whole list has it). A look that failed, or an answer with no
+        actual status, is unknown (not stopped)."""
         try:
             inst = parse_instance(self.api.show_instance(int(instance_id))) or self._listed_rental(int(instance_id))
         except MarketError:
@@ -2095,11 +2091,6 @@ class Market:
                                  f"{'running' if status == 'running' else 'as ' + status} after "
                                  f"{int(limit // 60)} minutes. It is still billing: stop it on vast.ai now."}
 
-    def stop_confirmed(self, instance_id: int, every: float = STOP_EVERY, limit: float = STOP_LIMIT) -> dict:
-        """stop() then watch_stop(): {"id", "ok", "requested_at", "stopped", "status", "waited", "alert"?}."""
-        done = self.stop(instance_id)
-        return {**done, **self.watch_stop(done["id"], every, limit)}
-
     def destroy(self, instance_id: int, require_rental: bool = False) -> dict:
         """Destroy an instance and its disk for good. `require_rental` (the after-run action): only an instance
         in rentals.json whose label is still the recorded one. A click on Destroy with its confirmation passes
@@ -2117,8 +2108,8 @@ class Market:
         except MarketError as e:
             if e.definite or limited:
                 raise
-            try:  # no clear answer: it counts as destroyed only when the instance is gone
-                gone = self.api.show_instance(inst["id"]) is None
+            try:  # no clear answer: it counts as destroyed only when neither its page nor the whole list has it
+                gone = self.api.show_instance(inst["id"]) is None and self._listed_rental(inst["id"]) is None
             except MarketError:
                 gone = False
             if not gone:

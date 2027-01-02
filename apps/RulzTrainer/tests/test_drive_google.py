@@ -481,7 +481,8 @@ def test_the_file_is_written_whole_and_for_the_owner_only(tmp_path):
     if os.name != "nt":
         assert path.stat().st_mode & 0o777 == 0o600 and path.parent.stat().st_mode & 0o777 == 0o700
     path.write_text("{torn")
-    assert d.status()["state"] == "off"
+    with pytest.raises(rd.DriveError, match="damaged"):  # not "off": the sign-in in it may still be good at Google
+        d.status()
 
 
 def test_two_programs_changing_the_file_lose_nothing(tmp_path):

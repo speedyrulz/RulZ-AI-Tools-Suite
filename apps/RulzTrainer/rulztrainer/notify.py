@@ -33,6 +33,8 @@ LOCAL_KINDS = {
     "run_stopped": "A run on this PC was stopped",
     "run_slow": "A run on this PC is getting slower",
     "queue_empty": "The queue is empty",
+    "queue_paused": "The queue paused: a run could not start",
+    "autostop_failed": "A vast.ai instance could not stop itself after its runs",
     "test_finished": "An automatic LoRA test finished (names the winner)",
     "test_failed": "An automatic LoRA test failed or could not start",
 }
@@ -52,7 +54,8 @@ SPEND_KINDS = {
 }
 EVENT_LABELS = {**LOCAL_KINDS, **FLEET_KINDS, **SPEND_KINDS}
 DEFAULT_EVENTS = ["run_finished", "run_failed", "fleet_run_done", "fleet_run_failed", "fleet_run_lost",
-                  "fleet_send_alert", "queue_empty", "fleet_watch", "budget", "credit_low", "test_finished", "test_failed"]
+                  "fleet_send_alert", "queue_empty", "fleet_watch", "budget", "credit_low", "test_finished", "test_failed",
+                  "queue_paused", "autostop_failed"]
 
 DEFAULTS = {"channels": [], "fleet_cursor_owner": ""}
 RETRIES = 2  # after the first try
@@ -210,6 +213,14 @@ def message(event: dict) -> tuple[str, str]:
         if kind == "queue_empty":
             more = f". {_plain(event.get('countdown'))} (cancel it on the Monitor)" if event.get("countdown") else ""
             return "Queue empty", "The queue is empty: every run has ended and nothing is waiting" + more
+        if kind == "queue_paused":
+            n = event.get("waiting")
+            runs = f" {n} runs wait." if isinstance(n, int) and n > 1 else ""
+            return "Queue paused", (f"Run {job} could not start, so the queue is paused.{runs} Fix it, then resume the "
+                                    f"queue. Why: {extra}")
+        if kind == "autostop_failed":
+            return "Instance still on", ("The runs are done, but the vast.ai instance could not stop itself, so it goes "
+                                         f"on billing. It is tried again; or stop it on vast.ai. {extra}")
         if kind == "budget":
             return "Daily budget passed", (f"vast.ai spend today is about ${float(event.get('spent') or 0):.2f}, over "
                                            f"your daily budget of ${float(event.get('limit') or 0):.2f}")

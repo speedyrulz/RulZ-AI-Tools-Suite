@@ -242,7 +242,12 @@ class AutoStop:
     Armed, it waits until a run has been seen running, then for nothing to run and nothing to wait in the queue for
     STOP_GRACE_SECONDS on end (a failed or stopped last run counts as done: the instance would only sit there billing).
     Runs left waiting in a paused queue keep it from stopping: a pause is someone's decision to look first. tick()
-    is called by the WebUI's queue thread, so it works with no browser open."""
+    is called by the WebUI's queue thread, so it works with no browser open.
+
+    A stop that fails is tried again (RETRY_SECONDS) while it stays switched on. The file stays switched off in that
+    time: a stop whose answer was lost may have worked, and the instance must not stop again after its next start."""
+
+    RETRY_SECONDS = (60, 120, 300, 600)  # after the first failed stop, the second, ...; the last one from then on
 
     def __init__(self, path: Path = AUTOSTOP_FILE, grace: float = STOP_GRACE_SECONDS, stop=stop_instance):
         self.path, self.grace, self.stop = Path(path), grace, stop
@@ -254,12 +259,17 @@ class AutoStop:
         except (OSError, json.JSONDecodeError):
             pass
         self.state["idle_since"] = None  # the wait starts again in a restarted WebUI
+        self._no_retry()
 
-    def _save(self) -> None:
+    def _no_retry(self) -> None:
+        self.failures, self.retry_at = 0, None  # stops that failed in a row, and when the next one is sent
+
+    def _save(self, **other) -> None:
+        """other: values the file gets instead of the ones in memory."""
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self.path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(self.state), encoding="utf-8")
+            tmp.write_text(json.dumps({**self.state, **other}), encoding="utf-8")
             os.replace(tmp, self.path)
         except OSError:
             pass
@@ -269,19 +279,22 @@ class AutoStop:
         return bool(self.state["armed"])
 
     def arm(self, running: bool = False) -> None:
+        self._no_retry()
         self.state.update(armed=True, seen_running=bool(running), idle_since=None, last="")
         self._save()
 
     def disarm(self, note: str = "") -> None:
+        self._no_retry()
         self.state.update(armed=False, seen_running=False, idle_since=None, last=note)
         self._save()
 
     def seconds_left(self, now: float | None = None) -> float | None:
-        """Seconds until the stop while the wait is on, else None."""
+        """Seconds until the stop (or the next try of one that failed) while the wait is on, else None."""
         since = self.state["idle_since"]
         if not self.armed or since is None:
             return None
-        return max(0.0, self.grace - ((time.time() if now is None else now) - since))
+        at = self.retry_at if self.retry_at is not None else since + self.grace
+        return max(0.0, at - (time.time() if now is None else now))
 
     def tick(self, running: bool, waiting: int, now: float | None = None,
              testing: bool = False) -> tuple[bool, str] | None:
@@ -292,21 +305,30 @@ class AutoStop:
             return None
         now = time.time() if now is None else now
         if running:
+            self._no_retry()
             if not self.state["seen_running"] or self.state["idle_since"] is not None:
                 self.state.update(seen_running=True, idle_since=None)
                 self._save()
             return None
         if waiting or testing or not self.state["seen_running"]:
+            self._no_retry()
             if self.state["idle_since"] is not None:
                 self.state["idle_since"] = None
             return None
         if self.state["idle_since"] is None:
             self.state["idle_since"] = now
             return None
-        if now - self.state["idle_since"] < self.grace:
+        if self.seconds_left(now) > 0:
             return None
-        self.disarm("stopping the instance")  # first: the instance must not stop again right after its next start
+        off = {"armed": False, "seen_running": False, "idle_since": None}
+        # first, in the file: the instance must not stop again right after its next start
+        self._save(**off, last="stopping the instance")
         ok, message = self.stop()
-        self.state["last"] = message
-        self._save()
+        if ok:
+            self.disarm(message)
+        elif self.armed:  # (not switched off while the stop was sent)
+            wait = self.RETRY_SECONDS[min(self.failures, len(self.RETRY_SECONDS) - 1)]
+            self.failures, self.retry_at = self.failures + 1, now + wait
+            self.state["last"] = f"{message} It is tried again in {wait // 60} min."
+            self._save(**off)
         return ok, message

@@ -106,6 +106,9 @@ KNOWN_WORDS = QUOTA_WORDS | RATE_WORDS | {
 
 AGAIN = "Google no longer accepts the sign-in: connect Google Drive again."
 NOT_CONNECTED = "Google Drive is not connected."
+DAMAGED = ("The Google Drive settings of this PC are damaged, so the sign-in cannot be used or ended here. "
+           "Delete google_drive.json in the folder .rulztrainer of your user folder, then set up Google Drive again. "
+           "To end the earlier sign-in, remove the app's access in your Google Account.")
 
 
 class DriveError(Exception):
@@ -466,7 +469,9 @@ class Drive:
         for attempt in range(20):
             try:
                 data = json.loads(self.path.read_text(encoding="utf-8"))
-                return data if isinstance(data, dict) else {}
+                if not isinstance(data, dict):
+                    raise ValueError("not an object")
+                return data
             except PermissionError:  # Windows: it is being replaced right now
                 if os.name != "nt" or attempt == 19:
                     raise DriveError("local", "The Google Drive settings of this PC cannot be read.") from None
@@ -475,8 +480,8 @@ class Drive:
                 return {}
             except OSError:
                 raise DriveError("local", "The Google Drive settings of this PC cannot be read.") from None
-            except (ValueError, RecursionError):
-                return {}
+            except (ValueError, RecursionError):  # never taken for "not connected": that would be written over it
+                raise DriveError("local", DAMAGED) from None
         return {}
 
     def _change(self, change: Callable[[dict], object]) -> None:

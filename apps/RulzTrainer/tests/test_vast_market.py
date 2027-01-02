@@ -1008,10 +1008,11 @@ def test_watch_stop_survives_failed_looks_and_counts_a_gone_instance_as_stopped(
     assert world.watch_stop(5) == {"stopped": True, "status": "gone", "waited": 120.0}
 
 
-def test_stop_confirmed_is_stop_then_watch(world):
+def test_a_stop_is_followed_until_the_machine_rests(world):
     world.vast.instances = {5: inst_row(5)}
     world.vast.statuses = ["exited"]
-    out = world.stop_confirmed(5)
+    done = world.stop(5)
+    out = {**done, **world.watch_stop(done["id"])}
     assert out["ok"] and out["stopped"] and out["id"] == 5
 
 
@@ -1129,7 +1130,7 @@ def test_catalog_is_cached_a_day_and_falls_back(world):
     assert c["gpus"] == ["H100 SXM", "RTX 4090"]
     fresh = mk.catalog(world.api, world.home / "none", world.clock.now)
     assert fresh["gpus"] == mk.FALLBACK_GPUS and fresh["live"] is False and len(fresh["countries"]) > 50
-    assert mk.country_list(world.api, world.home / "none", world.clock.now)[0]["code"]
+    assert fresh["countries"][0]["code"]
 
 
 # ---------------------------------------------------------------- rulz_remote.list_instances

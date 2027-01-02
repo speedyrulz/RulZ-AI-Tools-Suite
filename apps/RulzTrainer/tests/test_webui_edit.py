@@ -74,8 +74,6 @@ def test_picker_control_dir_round_trip_and_visibility(tmp_path):
         {"path": b, "resolutions": [], "repeats": 1},
     ]
     assert "control_dir" not in val[1]
-    assert picker.control_dir_for(a) == "control"
-    assert picker.control_dir_for(b) == ""
     assert picker.control_dirs() == {a: "control"}
 
     # Visibility follows edit_training capability
@@ -128,7 +126,7 @@ def test_counts_cards_and_warnings_exclude_control_folder(tmp_path):
 
     assert len(webui.list_dataset_images(str(ds))) == 4
     assert webui.dataset_counts([str(ds)]) == {str(ds): (4, 2)}
-    cards = webui.dataset_cards([str(ds)])
+    cards = webui.dataset_cards_counts([str(ds)])[0]
     assert cards[0]["images"] == 4 and cards[0]["captioned"] == 2
     assert "its 2 pictures train as ordinary pictures" in webui.unset_control_hint(ds)
     for cdir, expected in [("", 4), ("control", 2)]:
