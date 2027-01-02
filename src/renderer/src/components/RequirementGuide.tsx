@@ -1,6 +1,6 @@
 import { CheckCircle2, ExternalLink, Loader2, RefreshCw, XCircle } from 'lucide-react'
 import { useState } from 'react'
-import { REQUIREMENT_GUIDES, requirementRefLabel, statusFor } from '@shared/requirements'
+import { installName, REQUIREMENT_GUIDES, requirementRefLabel, statusFor } from '@shared/requirements'
 import type { RequirementRef } from '@shared/types'
 import { openLink, useApps } from '../stores/apps'
 import { Button, Dialog } from './ui'
@@ -38,7 +38,7 @@ export function RequirementGuide() {
       onOpenChange={(o) => {
         if (!o) close()
       }}
-      title={`Install ${requirementRefLabel(ref)}`}
+      title={`Install ${installName(ref.id, requirementRefLabel(ref))}`}
       description="Follow these steps, then check again."
       className="w-[560px]"
       footer={

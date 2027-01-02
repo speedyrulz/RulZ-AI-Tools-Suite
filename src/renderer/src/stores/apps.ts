@@ -269,7 +269,7 @@ export const useApps = create<AppsState>((set, get) => ({
     }
     const updated = results.filter((r) => r.end === 'done').length
     const failed = results.length - updated
-    if (failed) toast.warning(`Updated ${updated} of ${updated + failed} apps`)
+    if (failed) toast.warning(`Updated ${updated} of ${results.length} ${results.length === 1 ? 'app' : 'apps'}`)
     else if (updated > 1) toast.success(`Updated ${updated} apps`)
   },
 

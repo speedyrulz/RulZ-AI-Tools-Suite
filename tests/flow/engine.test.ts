@@ -233,6 +233,19 @@ describe('how a command ends', () => {
     expect(await click('resume')).toMatchObject({ status: 'done' })
   })
 
+  it('a clock that is put back after a crash does not make the next one count as the second within half an hour', async () => {
+    world('1-collect')
+    w.plans['run crawl'] = [{ crash: 'start' }, { crash: 'mid' }, {}]
+    let back = false
+    w.onTime = () => {
+      if (back || !at('1-collect')?.crashedAt) return
+      back = true
+      w.putClockBack(3 * 3_600_000)
+    }
+    expect(await click('start')).toMatchObject({ status: 'done' })
+    expect(back).toBe(true)
+  })
+
   it('what a crashed command left running is ended, and nobody else', async () => {
     world('1-collect')
     w.plans['run crawl'] = [{ hang: true, child: true }, {}]

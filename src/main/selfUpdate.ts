@@ -6,6 +6,7 @@ import { app } from 'electron'
 import type { SelfUpdate } from '@shared/types'
 import { download, publishedSha256 } from './download'
 import type { Store } from './store'
+import { isFresh } from './fresh'
 import { findAsset, isNewer, latestRelease, type Release } from './github'
 import { psString } from './process'
 
@@ -39,7 +40,7 @@ export async function checkSelfUpdate(store: Store, force = false): Promise<Self
   if (!app.isPackaged) return null
   // Answers from the last 30 minutes are reused (GitHub allows 60 unauthenticated requests an hour).
   const cache = await store.loadCache<{ at: number; version: string; update: SelfUpdate | null } | null>('self-check.json', null)
-  if (!force && cache && cache.version === app.getVersion() && Date.now() - cache.at < 30 * 60_000) {
+  if (!force && cache && cache.version === app.getVersion() && isFresh(cache.at, 30 * 60_000)) {
     offered = cache.update
     return cache.update
   }

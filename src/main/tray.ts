@@ -82,6 +82,34 @@ export function quitQuestion(names: string[], destroying: boolean, closed: strin
   }
 }
 
+/** The question of a quit while Clean up moves folders or settings are restored (`doing`: AppManager.lockText). */
+export function lockQuestion(doing: string): { message: string; detail: string; buttons: [string, string] } {
+  return {
+    message: `${doing.split(':')[0]}.`,
+    detail: 'If you quit now, only part of it may be done. It normally takes a few seconds.',
+    buttons: ['Keep waiting', 'Quit anyway']
+  }
+}
+
+/**
+ * Remembers "Quit anyway" for the one quit it was the answer to: that quit asks several times whether it may go on (the
+ * window closes, then the launcher ends). A quit that is called off after all, or a lock that ended, forgets it.
+ */
+export class LockAnswer {
+  private agreed = false
+
+  /** Whether the quit may go on. `ask` shows the question and gives true for "Quit anyway". */
+  mayQuit(doing: string | null, ask: (question: ReturnType<typeof lockQuestion>) => boolean): boolean {
+    if (!doing) this.agreed = false
+    else if (!this.agreed) this.agreed = ask(lockQuestion(doing))
+    return !doing || this.agreed
+  }
+
+  calledOff(): void {
+    this.agreed = false
+  }
+}
+
 /** The login item the setting asks for: on only while the tray and Start with Windows are both on. */
 export function loginItemPlan(o: { trayMode: boolean | undefined; startWithWindows: boolean | undefined }): {
   openAtLogin: boolean

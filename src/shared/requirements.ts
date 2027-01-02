@@ -16,6 +16,11 @@ export function requirementRefLabel(ref: RequirementRef): string {
   return ref.minVersion && ref.id === 'python' ? `Python ${ref.minVersion}+` : REQUIREMENT_GUIDES[ref.id].label
 }
 
+/** What there is to install for a requirement: of an NVIDIA GPU, that is its driver. */
+export function installName(id: RequirementId, label: string): string {
+  return id === 'nvidia' ? 'NVIDIA driver' : label
+}
+
 /** An app's requirement `id`, with the version it asks for (just the id when the app doesn't list it). */
 export function refFor(refs: RequirementRef[] | undefined, id: RequirementId): RequirementRef {
   return refs?.find((r) => r.id === id) ?? { id }

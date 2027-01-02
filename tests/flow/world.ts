@@ -253,6 +253,12 @@ export class World {
     return new Promise((go) => this.timers.push({ at: this.now + Math.max(0, ms), n: ++this.seq, owner, go }))
   }
 
+  /** The user (or Windows) puts the clock back. What sleeps still wakes after as long as it meant to. */
+  putClockBack(ms: number): void {
+    this.now -= ms
+    for (const t of this.timers) t.at -= ms
+  }
+
   /** Lets everything run until `over` says so. Time passes only when nobody has anything left to do. */
   async pump(over: () => boolean): Promise<void> {
     for (let n = 0; ; n++) {

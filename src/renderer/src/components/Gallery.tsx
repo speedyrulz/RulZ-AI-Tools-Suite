@@ -1,12 +1,14 @@
 import * as RDialog from '@radix-ui/react-dialog'
 import { ChevronLeft, ChevronRight, ImageOff, Maximize2, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
+import { useFocusBack } from '../lib/focusBack'
 import { cn } from '../lib/format'
 
 /** A large preview with a thumbnail strip; clicking the preview opens a full-window viewer. */
 export function Gallery({ images, name }: { images: string[]; name: string }) {
   const [index, setIndex] = useState(0)
   const [open, setOpen] = useState(false)
+  const focus = useFocusBack()
 
   // Keyed on the list's contents: each app list update brings a new array with the same pictures.
   const key = images.join('\n')
@@ -76,6 +78,7 @@ export function Gallery({ images, name }: { images: string[]; name: string }) {
         <RDialog.Portal>
           <RDialog.Overlay className="fixed inset-0 z-40 bg-black/95" />
           <RDialog.Content
+            {...focus}
             className="fixed inset-0 z-50 flex items-center justify-center p-12 outline-none"
             onKeyDown={(e) => {
               if (e.key === 'ArrowLeft') step(-1)

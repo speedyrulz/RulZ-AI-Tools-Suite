@@ -172,7 +172,7 @@ installs its AI parts only the first time you pick its AI mode (about 3 GB) or o
 <summary>More details</summary>
 
 If *Close the launcher when an app is opened* is on in Settings, the launcher closes afterwards (it stays open while
-something is installing).
+something is installing, settings are restored or leftovers are cleaned up).
 
 **Launch options** are switches under the app's name on its page. RulZ AI Trainer has *Tailscale remote access*,
 which also serves its WebUI to your own Tailscale devices (see
@@ -273,7 +273,8 @@ finished less than a minute ago, when its answers are reused.
 
 An app shows **Update** when it has a newer release (or newer commits, for apps installed from source). Apps
 installed from source update with `git pull` when Git is installed; without Git, the launcher downloads the latest
-source as a zip instead. A portable or setup-program app's update replaces or empties its folder, so it stops while
+source as a zip instead. If that stops while the files are being replaced, the launcher says that only some were
+replaced: update again before you use the app. A portable or setup-program app's update replaces or empties its folder, so it stops while
 another app is installed inside that folder: uninstall or move that one first.
 
 </details>

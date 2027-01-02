@@ -14,9 +14,14 @@ export function defaultSettings(): Settings {
   return { installRoot: join(local, 'Programs', 'RulZ AI Tools'), checkUpdatesOnStart: true, liveReadme: true, closeOnLaunch: false }
 }
 
+/** JSON.parse, also for a file that an editor saved with a byte order mark (Notepad's "UTF-8 with BOM"). */
+function parseJson(text: string): unknown {
+  return JSON.parse(text.replace(/^\uFEFF/, ''))
+}
+
 async function readJson<T>(path: string, fallback: T): Promise<T> {
   try {
-    return JSON.parse(await readFile(path, 'utf8')) as T
+    return parseJson(await readFile(path, 'utf8')) as T
   } catch {
     return fallback
   }
@@ -34,12 +39,17 @@ async function readSettings(path: string): Promise<{ settings: Partial<Settings>
     return { settings: {}, locked: (e as NodeJS.ErrnoException).code !== 'ENOENT' }
   }
   try {
-    const parsed: unknown = JSON.parse(text)
+    const parsed = parseJson(text)
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return { settings: parsed as Partial<Settings>, locked: false }
   } catch {
     // falls through to the damaged-file handling
   }
-  await rename(path, `${path}.damaged`).catch(() => undefined)
+  try {
+    await rename(path, `${path}.damaged`)
+  } catch {
+    // Not moved aside (another program holds it): the next save would erase it, so nothing is saved until it could be.
+    return { settings: {}, locked: true }
+  }
   return { settings: {}, locked: false }
 }
 
@@ -94,10 +104,25 @@ export async function readInstalled(path: string): Promise<Record<string, Instal
   return (await readInstalledState(path)).list
 }
 
-/** The list in installed.json.bak; empty when it is missing or damaged too. */
+/**
+ * The list in installed.json.bak; empty when it is missing or damaged too. One that is there but cannot be read now (an
+ * antivirus or sync tool holds it) throws: taken for an empty list, it would be saved and then copied over the good backup.
+ */
 async function readBackup(path: string): Promise<Record<string, InstalledInfo>> {
-  const list = await readJson<unknown>(path, null)
-  return list && typeof list === 'object' && !Array.isArray(list) ? (list as Record<string, InstalledInfo>) : {}
+  let text: string
+  try {
+    text = await readLocked(path)
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return {}
+    throw new Error(`installed.json.bak can't be read: ${e instanceof Error ? e.message : String(e)}`)
+  }
+  try {
+    const list = parseJson(text)
+    if (list && typeof list === 'object' && !Array.isArray(list)) return list as Record<string, InstalledInfo>
+  } catch {
+    // damaged: as unusable as a missing one
+  }
+  return {}
 }
 
 /** As readInstalled, and says whether the list is the stale .bak used because installed.json could not be read. */
@@ -114,7 +139,7 @@ async function readInstalledState(path: string): Promise<{ list: Record<string, 
     const saved = await readFile(backup, 'utf8').then(
       (t) => {
         try {
-          return JSON.parse(t) as unknown
+          return parseJson(t)
         } catch {
           return null // a truncated .bak is as unusable as a missing one
         }
@@ -125,13 +150,14 @@ async function readInstalledState(path: string): Promise<{ list: Record<string, 
     throw new Error(`installed.json can't be read: ${e instanceof Error ? e.message : String(e)}`)
   }
   try {
-    const list: unknown = JSON.parse(text)
+    const list = parseJson(text)
     if (!list || typeof list !== 'object' || Array.isArray(list)) throw new Error('not a list of apps')
     await copyFile(path, backup).catch(() => undefined)
     return { list: list as Record<string, InstalledInfo>, fromBackup: false }
   } catch {
-    await rename(path, `${path}.damaged`).catch(() => undefined)
+    // Read first: when the backup can't be read now, the damaged file stays where it is for the next start.
     const list = await readBackup(backup)
+    await rename(path, `${path}.damaged`).catch(() => undefined)
     // Saved at once: nothing may change the list in this run, and the next start would find no installed.json.
     await writeJson(path, list).catch(() => undefined)
     return { list, fromBackup: false }
@@ -182,7 +208,8 @@ export class Store {
     const state = await readInstalledState(join(this.dir, 'installed.json'))
     this.installed = state.list
     this.installedOps = state.fromBackup ? [] : null
-    this.detectHidden = await readJson(join(this.dir, 'detect-hidden.json'), [])
+    const hidden = await readJson<unknown>(join(this.dir, 'detect-hidden.json'), [])
+    this.detectHidden = Array.isArray(hidden) ? hidden.filter((id): id is string => typeof id === 'string') : []
     this.startRetrying()
   }
 
