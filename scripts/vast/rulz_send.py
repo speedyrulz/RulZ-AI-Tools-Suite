@@ -276,6 +276,7 @@ class SendManager:
         self._bak_of = None  # the _stamp of the sends.json that .bak is a copy of (see _mut)
         self._noted: dict[str, float] = {}
         self._gone_seen: dict[int, float] = {}
+        self._pages: dict[int, tuple[float, str]] = {}  # the last look at an unlisted instance itself (_unlisted)
         self._prov_at: dict[str, tuple[float, bool]] = {}  # MT: the last look at the install mark, per send
 
     # ---------------------------------------------------------------- the lock
@@ -706,7 +707,7 @@ class SendManager:
                 self._hold_pending(p, "A send is using the instance")
                 continue
             row = self._rows().get(iid)
-            if (row is None and self._confirmed_gone(iid)) or (  # (_rows_ok: an old list may be from before its start)
+            if (row is None and self._unlisted(iid) in ("gone", "rests")) or (  # (_rows_ok: an old list may be from before its start)
                     self._rows_ok and row is not None and not row["billing"] and row["status"] != "running"):
                 self._drop_pending(iid)
                 self._warn(p["send"], "stop", None)
@@ -744,7 +745,9 @@ class SendManager:
                         x["next"] = now + 2 * LOOK_EVERY
                         x["alerted"] = x["alerted"] or now - x["since"] >= 1800
             if now - p["since"] >= 1800 and not p["alerted"]:
-                text = f"Instance {iid} has not answered for 30 minutes and it still bills."
+                text = f"Instance {iid} has not answered for 30 minutes and it still bills." if row is not None else (
+                    f"Instance {iid} has not answered for 30 minutes. It is missing from vast.ai's list, but that it is "
+                    "gone could not be confirmed: look on vast.ai, it may still bill.")
                 self._event("send_alert", instance=iid, error=text)
                 self._warn(p["send"], "stop", text + (" It is being stopped: no run was ever seen there." if quiet
                                                      else " A run was seen there, so it is not stopped." if seen
@@ -824,14 +827,27 @@ class SendManager:
                 self._rows_at = self.now()
             return dict(self._rows_map)
 
-    def _confirmed_gone(self, iid) -> bool:
-        """The list read has not shown the instance on two reads a list interval apart (a 200 of an odd shape reads as an
-        empty list, and that is no proof that the instance is gone)."""
+    def _unlisted(self, iid) -> str:
+        """What is known of an instance the list has not shown on two reads a list interval apart. A 200 of an odd shape
+        reads as an empty list, and two of those are no proof, so vast.ai is asked for the instance itself too (at most
+        once per list interval): "gone" (neither its page nor the whole list has it), "rests" (stopped) or "runs". ""
+        when it is listed, not missing for long enough, or an answer could not be read: that proves nothing."""
         if iid in self._rows() or not self._rows_ok:
             self._gone_seen.pop(iid, None)
-            return False
-        first = self._gone_seen.setdefault(iid, self.now())
-        return self.now() - first >= LIST_EVERY
+            return ""
+        now = self.now()
+        if now - self._gone_seen.setdefault(iid, now) < LIST_EVERY:
+            return ""
+        at, found = self._pages.get(iid, (None, ""))
+        if at is None or now - at >= LIST_EVERY:
+            state = self.market.stop_state(iid)
+            found = "" if not state["known"] else "gone" if state["status"] == "gone" else \
+                "rests" if state["stopped"] else "runs"
+            self._pages[iid] = (now, found)
+        return found
+
+    def _confirmed_gone(self, iid) -> bool:
+        return self._unlisted(iid) == "gone"
 
     def _fleet_inst(self, iid) -> dict:
         return dict(self.fleet.read()["instances"].get(str(iid)) or {"id": int(iid)})
@@ -1534,8 +1550,10 @@ class SendManager:
         is over and the choice is stop or destroy. True when the send is over."""
         sid, iid, now = s["id"], s["instance"], self.now()
         row = self._rows().get(iid)
-        gone = row is None and self._confirmed_gone(iid)
-        if gone or (row is not None and not row["billing"] and row["status"] != "running"):
+        unlisted = self._unlisted(iid) if row is None else ""
+        gone = unlisted == "gone"
+        if gone or unlisted == "rests" or (
+                row is not None and not row["billing"] and row["status"] != "running"):
             text = "the instance is gone" if gone else "the instance stopped before the last download; the files " \
                                                        "are on its disk"
             if not gone and s["step"] == "after":  # the download step is over
@@ -1559,7 +1577,9 @@ class SendManager:
         if not s.get("unreach_since"):
             self._mut(sid, lambda x: x.update(unreach_since=since))
         if now - since >= 1800 and not (s.get("unreach_alerted") and s.get("unreach_stopped")):
-            text = f"Instance {iid} is running but has not answered for 30 minutes."
+            text = f"Instance {iid} is running but has not answered for 30 minutes." if row is not None else (
+                f"Instance {iid} has not answered for 30 minutes. It is missing from vast.ai's list, but that it is gone "
+                "could not be confirmed: look on vast.ai, it may still bill.")
             rec = self._run_of(s)
             stopping = s["after"] in ("stop", "destroy") and rec is not None and rec.get("state") in (
                 "done", "error", "ended")
@@ -1586,8 +1606,10 @@ class SendManager:
         rows = self._rows()
         row = rows.get(iid)
         if row is None:
-            if self._confirmed_gone(iid):
-                self._fail(s["id"], "The instance is no longer on your vast.ai account.", stop=False)
+            unlisted = self._unlisted(iid)
+            if unlisted in ("gone", "rests"):
+                self._fail(s["id"], "The instance is no longer on your vast.ai account." if unlisted == "gone" else
+                           "The instance was stopped.", stop=False)
                 return True
             return False
         running = row["status"] == "running" or row["billing"]
@@ -2386,11 +2408,12 @@ class SendManager:
         if not in_queue and (found or line):  # sent to the instance: its own queue or already going
             self._advance(sid, "queue", "sent to the instance")
             return
-        # still waiting for its turn: the deadline counts only the time the instance is idle and free for it
+        # still waiting for its turn: the deadline counts only the time the instance is idle and free for it, and the
+        # time the Fleet has it as gone (it gets no run then, and this send keeps its watchdog from stopping it)
         inst = st["instances"].get(str(iid)) or {}
         last = s.get("queue_tick")
-        idle_for = s.get("queue_idle", 0.0) + (min(now - last, IDLE_STEP_CAP) if last and self.fleet.idle(inst, snap)
-                                                else 0.0)
+        counts = inst.get("gone") or self.fleet.idle(inst, snap)
+        idle_for = s.get("queue_idle", 0.0) + (min(now - last, IDLE_STEP_CAP) if last and counts else 0.0)
         self._mut(sid, lambda x: x.update(queue_tick=now, queue_idle=idle_for))
         if idle_for > DEADLINES["queue"]:
             if any(e["id"] == sid for e in q["waiting"]):
@@ -2853,10 +2876,26 @@ class SendManager:
                 update(failed=False, sent_at=now, next=now + STOP_EVERY)
                 continue
             row = self._rows(fresh=True).get(iid)
-            if row is None and not self._confirmed_gone(iid):
-                update(next=now + STOP_EVERY)  # not listed: unclear, not proof
+            unlisted = self._unlisted(iid) if row is None else ""
+            if row is None and not unlisted:  # not listed: unclear, not proof
+                sent = stop.get("sent_at") or stop["requested"]
+                if min(now - self._gone_seen.get(iid, now), now - sent) < STOP_LIMIT:
+                    update(next=now + STOP_EVERY)
+                    continue
+                try:  # nothing proves for ten minutes that it stopped: asked once more, as for one that runs
+                    self.market.stop(iid)
+                except MarketError:
+                    pass
+                update(next=now + STOP_EVERY, sent_at=now, alerted=True)
+                if not stop["alerted"]:
+                    text = (f"Instance {iid} was told to stop, but that it stopped could not be confirmed for "
+                            f"{int(STOP_LIMIT // 60)} minutes: look on vast.ai, it may still bill.")
+                    for sid in stop["sends"]:
+                        self._warn(sid, "stop", text)
+                    self._event("send_alert", instance=iid, error=text)
                 continue
-            resting = row is None or (row["status"] != "running" and not row["billing"])
+            resting = unlisted in ("gone", "rests") if row is None else (
+                row["status"] != "running" and not row["billing"])
             if resting and not self._rows_ok:
                 update(next=now + STOP_EVERY)  # the list could not be read: the old one may be from before its start
                 continue
