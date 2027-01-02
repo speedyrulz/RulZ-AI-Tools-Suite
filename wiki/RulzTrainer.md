@@ -168,7 +168,7 @@ The newest versions in short. The boxes under the table hold the details and eve
   - **Problems are shown:** a setting that could not be used, a side job that failed, a damaged queue file and a damaged zip list now say so.
   - **Pages:** the Config and instance menus, the Send dialog and Your run fit low windows. Number boxes take 0,0002 and say why a value is refused. Stop and save asks first. The rent button names the price. Pictures without a caption are listed under Check. When the trainer is off, the pages say that.
   - **Notifications:** two new events, the queue paused and the instance could not stop itself. Channels you made earlier have to tick them.
-  - **Speed:** a caption search in a dataset of 4,000 pictures takes 0.10 s instead of 0.22 s (CPU only, Intel Xeon at 2.1 GHz).
+  - **Speed:** a caption search in a dataset of 4,000 pictures takes 0.11 s instead of 0.28 s (CPU only, Intel Xeon at 2.1 GHz).
 - **5.38.1: A test for SaladCloud on real machines.** Nothing in the app changes. A script orders two machines, takes one of them away
   in the middle of a run, and looks whether the run goes on and whether SaladCloud ends the other one by itself. It costs money and is
   not needed for using the app: SaladCloud can be chosen once this test has passed.
