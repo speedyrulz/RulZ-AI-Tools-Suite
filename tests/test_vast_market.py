@@ -1350,6 +1350,22 @@ def test_on_demand_rent_needs_the_fresh_price(world):
     assert e.value.kind == "gone" and world.vast.of("PUT", "asks") == []
 
 
+@pytest.mark.parametrize("answer, gone", [
+    ({"instances": None}, True), ({"instances": []}, True), ({}, False), ([], False), ({"instances": "?"}, False),
+    ({"instances": {"id": 6}}, False), ({"success": False, "msg": "busy"}, False)])
+def test_only_a_plain_answer_without_the_instance_says_that_it_is_gone(world, monkeypatch, answer, gone):
+    real = world.api.get
+    world.vast.instances = {}
+    monkeypatch.setattr(world.api, "get", lambda path, *a, **kw: (
+        answer if path == "/api/v0/instances/5/" else real(path, *a, **kw)))
+    if gone:
+        assert world.look(5) is None
+    else:
+        with pytest.raises(mk.MarketError) as e:
+            world.look(5)
+        assert not e.value.definite
+
+
 def test_stop_state(world):
     def look(**kw):
         world.vast.instances = {5: inst_row(5, **kw)}

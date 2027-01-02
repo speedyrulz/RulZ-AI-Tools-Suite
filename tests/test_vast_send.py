@@ -2435,6 +2435,58 @@ def test_a_machine_at_rest_that_the_list_leaves_out_ends_its_send_as_a_listed_on
     assert done["state"] in ("failed", "interrupted") and "no longer on your" not in json.dumps(done)
 
 
+def test_the_alert_that_a_machine_still_bills_comes_also_after_the_unclear_one(world):
+    world.market.stop_works = False
+    world.mgr.follow_stop(1)
+    world.market.unlisted, world.market.page_fails = {1}, True
+    for _ in range(8):
+        world.tick(130)
+    world.market.unlisted, world.market.page_fails = set(), False
+    for _ in range(8):
+        world.tick(130)
+    first, second = events(world, "send_alert")
+    assert "does not say whether" in first["error"] and "still billing" in second["error"]
+
+
+def test_a_start_pressed_during_the_look_wins_over_a_stop_that_failed(world):
+    world.mgr.follow_stop(1)
+    with world.mgr._edit() as data:
+        data["stops"][0]["failed"] = True
+    world.market.unlisted = {1}
+    world.market.page_fails = True
+    world.mgr._confirmed_gone(1)  # the first list without it
+    world.clock.t += 130
+    world.market.during_look = lambda: world.mgr.clear_stop(1)
+    world.tick(0)
+    assert world.market.of("look") and not world.market.of("stop")
+
+
+def test_a_page_that_breaks_the_look_is_unclear_and_keeps_the_stop(world):
+    world.mgr.follow_stop(1)
+    world.market.unlisted = {1}
+    world.market.during_look = lambda: (_ for _ in ()).throw(OSError("locked"))
+    for _ in range(3):
+        world.clock.t += 130
+        world.mgr.tick()
+    assert world.market.of("look") and len(world.mgr._read_stops()) == 1
+    assert world.mgr.errors and all("page of 1" in e for e in world.mgr.errors)
+
+
+def test_a_send_in_the_queue_of_a_machine_the_fleet_calls_gone_does_not_wait_for_ever(world):
+    """The Fleet gives it no run, and the send would keep the machine's watchdog quiet."""
+    send = world.create()
+    world.until(lambda: world.view(send["id"])["step"] == "queue")
+    world.market.unlisted = {1}
+    with world.fleet.edit() as st:
+        st["instances"]["1"]["gone"] = True
+        st["queue"]["paused"] = True
+    for _ in range(90):
+        world.tick()
+        if world.view(send["id"])["state"] == "failed":
+            break
+    assert "within 30 minutes" in (world.view(send["id"])["error"] or "")
+
+
 def test_the_page_of_an_unlisted_machine_is_asked_once_per_list_interval(world):
     send = world.create()
     world.until(lambda: world.view(send["id"])["step"] == "files")
