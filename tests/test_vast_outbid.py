@@ -140,3 +140,92 @@ def test_retry_on_an_outbid_machine_does_not_call_it_stopped(world):  # noqa: F8
     set_row(world, OUTBID)
     with pytest.raises(SendError, match="start again by itself"):
         world.mgr.retry(send["id"])
+
+
+def refused():
+    return rulz_market.MarketError("vast.ai did not answer.", "network", False)
+
+
+def test_a_failed_stop_is_still_made_when_the_outbid_machine_started_again_by_itself(world):  # noqa: F811
+    set_row(world, OUTBID)
+    world.market.stop_errors = [refused(), refused()]
+    assert world.mgr._request_stop(1, [], after_run=False) == "failed"
+    ticks(world, 1, 130)
+    set_row(world, {**BACK, "started": world.clock.t + 20})
+    world.market.stop_works = False
+    ticks(world, 2, 130)
+    assert len(world.market.of("stop")) == 3 and world.mgr._read_stops()  # asked, and followed while it runs
+    world.market.stop_works = True
+    ticks(world, 10, 130)
+    assert world.market.rows[1]["billing"] is False and not world.mgr._read_stops()
+
+
+def test_a_pending_stop_is_still_made_when_the_outbid_machine_started_again_by_itself(world):  # noqa: F811
+    send = world.create(after="stop")
+    world.until(lambda: world.view(send["id"])["step"] == "files")
+    world.mgr._fail(send["id"], "broken", stop=False)
+    with world.mgr._edit() as data:
+        data["pending_stops"].append({"instance": 1, "send": send["id"], "since": world.clock.t, "next": 0,
+                                      "alerted": False, "created": world.clock.t, "asked": world.clock.t})
+    set_row(world, OUTBID)
+    ticks(world, 2, 70)
+    set_row(world, {**BACK, "started": world.clock.t + 20})
+    ticks(world, 3, 70)
+    assert world.market.of("stop") == [("stop", 1)]
+
+
+def test_a_machine_the_owner_starts_again_after_its_stop_is_left_running(world):  # noqa: F811
+    set_row(world, OUTBID)
+    world.market.stop_errors = [refused()]
+    world.mgr._request_stop(1, [], after_run=False)
+    ticks(world, 1, 130)  # (the stop came through now)
+    set_row(world, {**BACK, "intended_status": "running", "started": world.clock.t + 20})
+    ticks(world, 8, 130)
+    assert len(world.market.of("stop")) == 2 and not world.mgr._read_stops()
+
+
+def test_a_failed_stop_is_not_dropped_on_one_gone_answer(world):  # noqa: F811
+    world.market.stop_errors = [refused(), rulz_market.MarketError("gone", "gone", True)]
+    world.mgr._request_stop(1, [], after_run=False)
+    world.market.unlisted.add(1)
+    ticks(world, 1, 130)
+    assert world.mgr._read_stops()
+    ticks(world, 1, 130)
+    assert world.market.rows[1]["billing"] is False
+
+
+def test_a_later_leave_running_ends_an_older_stop_also_when_the_machine_is_outbid(world):  # noqa: F811
+    send = world.create(after="leave")
+    world.until(lambda: world.view(send["id"])["run"])
+    pending_stop(world)
+    world.finish_runs()
+    world.tick()
+    set_row(world, OUTBID)
+    assert world.run_to_end(send["id"])["state"] == "done"
+    assert not world.mgr._read()["pending_stops"]
+    set_row(world, BACK)
+    ticks(world, 5, 70)
+    assert not world.market.of("stop")
+
+
+def test_an_outbid_machine_is_not_stopped_while_a_queued_run_waits_for_it(world):  # noqa: F811
+    send = world.create(after="stop")
+    finish_run_and_reach_after(world, send["id"])
+    with world.mgr.fleet.edit() as st:
+        st["queue"]["paused"] = True
+        st["queue"]["waiting"].append({"id": "later", "job": "later", "instance": 1, "added": world.clock.t})
+    set_row(world, OUTBID)
+    ticks(world, 40)
+    assert not world.market.of("stop") and len(events(world, "send_alert")) == 1
+
+
+def test_no_word_about_the_state_is_not_a_machine_that_stopped_itself(world):  # noqa: F811
+    send = {"instance": 1, "rented": True, "watch": {}, "idle_minutes": 30, "created": 0,
+            "timer": {"seen": True, "stopping": True, "minutes": 30}}
+    said = [world.mgr._stopped_itself(send, {**world.market.rows[1], **state}) for state in (UNKNOWN, OUTBID, STOPPED)]
+    assert said[:2] == ["", ""] and said[2]
+
+
+def test_the_page_offers_a_stop_for_an_outbid_machine():
+    from rulzmusic.webui import vastui
+    assert [vastui._can_stop(s) for s in (BACK, OUTBID, UNKNOWN, STOPPED)] == [True, True, False, False]

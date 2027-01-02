@@ -712,6 +712,12 @@ class SendManager:
                 self._drop_pending(iid)
                 self._warn(p["send"], "stop", None)
                 continue
+            if self._waits(row) and not p.get("waited"):
+                p["waited"] = True
+                with self._edit() as data:
+                    for x in data["pending_stops"]:
+                        if x["instance"] == iid:
+                            x["waited"] = True
             if row is not None and self._started_since(p, row):
                 self._drop_pending(iid)
                 self._warn(p["send"], "stop", None)
@@ -761,9 +767,10 @@ class SendManager:
 
     def _started_since(self, p: dict, row: dict) -> bool:
         """The instance was stopped and started again by hand after its stop was asked for. Only for a send that had
-        reached it: a machine that was still starting up begins to run later by itself, and has to be stopped."""
+        reached it: a machine that was still starting up begins to run later by itself, and has to be stopped. So does
+        one that waited for its GPU meanwhile (`waited`)."""
         s = self._raw(p["send"])
-        return bool(p.get("asked") and s is not None and s["steps"]["reach"]["state"] == "done"
+        return bool(p.get("asked") and not p.get("waited") and s is not None and s["steps"]["reach"]["state"] == "done"
                     and (row.get("started") or 0) > p["asked"] + 5)
 
     def _request_pending(self, p: dict) -> None:
@@ -871,6 +878,10 @@ class SendManager:
     def _up(row: dict) -> bool:
         """Whether it shows one that runs, or is on its way: it bills."""
         return bool(row["billing"]) or row["status"] == "running"
+
+    def _waits(self, row: dict | None) -> bool:
+        """Whether it shows one that does not run but is meant to (outbid): it starts again by itself."""
+        return row is not None and not self._up(row) and rulz_market.at_rest(row) is False
 
     def _fleet_inst(self, iid) -> dict:
         return dict(self.fleet.read()["instances"].get(str(iid)) or {"id": int(iid)})
@@ -1578,7 +1589,9 @@ class SendManager:
         row = self._row(iid)
         gone = row is None and self._confirmed_gone(iid)
         # one that waits to start again bills later: only a send that leaves it running may end now
-        waits = row is not None and not self._up(row) and rulz_market.at_rest(row) is False
+        waits = self._waits(row)
+        if waits and s["after"] == "leave" and s["step"] == "after":
+            return False  # (_after_runs ends it: with the others there, and older stops with it)
         if gone or self._rests(row) or (waits and s["after"] == "leave"):
             text = "the instance is gone" if gone else "the instance stopped before the last download; the files " \
                                                        "are on its disk"
@@ -1593,8 +1606,9 @@ class SendManager:
             if s["step"] == "download":
                 self._advance(sid, "download", text)
             self._mut(sid, lambda x: x.update(countdown_at=None, action=None))
-            self._advance(sid, "after", "the instance is gone" if gone else
-                          "it waits to start again" if waits else "already stopped")
+            if waits:
+                return True
+            self._advance(sid, "after", "the instance is gone" if gone else "already stopped")
             self._release_reserved(s)
             return True
         snap = self._look(iid)
@@ -1615,6 +1629,8 @@ class SendManager:
             # never under a send that is not over yet (its run may go on there): once that is over
             stopping = stopping and not any(x["instance"] == iid and x["state"] in LIVE
                                             and x["step"] not in ("download", "after") for x in self._peek())
+            if waits and any(e["id"] != sid for e in entries_on(self.fleet.read(), iid)):
+                stopping = False  # a run in the Fleet queue goes on there once the machine is back
             if stopping:
                 text += " The run is over, so it is being stopped (not destroyed)."
             if stopping or not s.get("unreach_alerted"):
@@ -1854,7 +1870,7 @@ class SendManager:
             return ""
         if s["watch"].get("armed") or timer.get("phase") in ("standby", "off"):
             return ""
-        if row["billing"] or row["status"] not in rulz_market.STOPPED_STATUSES or row.get("intended_status") != "stopped":
+        if row["billing"] or not self._rests(row) or row.get("intended_status") != "stopped":
             return ""
         minutes = int(timer.get("minutes") or rulz_boot.wait_minutes(s["idle_minutes"]))
         if not timer.get("stopping") and self.now() - (timer.get("from") or s["created"]) < (minutes - 1) * 60:
@@ -2844,7 +2860,8 @@ class SendManager:
                 if known is None:
                     data["stops"].append({"instance": iid, "requested": now, "next": now + STOP_EVERY,
                                           "alerted": alerted, "after_run": after_run, "sends": list(send_ids),
-                                          "sent_at": None if failed else now, "failed": failed})
+                                          "sent_at": None if failed else now, "failed": failed,
+                                          "waited": failed and self._waits(row)})
                 else:
                     known["after_run"] = known["after_run"] or after_run
                     known["failed"] = failed and known.get("failed", True)
@@ -2873,7 +2890,10 @@ class SendManager:
         for stop in [x for x in self._read_stops() if x["next"] <= now]:
             iid = stop["instance"]
             row = self._row(iid)
-            again = row is not None and (row.get("started") or 0) > stop["requested"] + 5  # started again since
+            waited = stop.get("waited") or (bool(stop.get("failed")) and self._waits(row))
+            # started again since: by somebody, not by itself before vast.ai took the stop (`waited`)
+            again = not waited and row is not None and (
+                (row.get("started") or 0) > (stop.get("taken") or stop["requested"]) + 5)
             if again or self._stale_stop(stop):
                 with self._edit() as data:
                     # a send's stop waits until that use is over (it may fail); so does a click on Stop for a send
@@ -2895,13 +2915,13 @@ class SendManager:
                 try:
                     self.market.stop(iid)
                 except MarketError as e:
-                    if e.kind == "gone" and self._rows_ok and iid not in self._rows(fresh=True):
+                    if e.kind == "gone" and self._confirmed_gone(iid):
                         with self._edit() as data:
                             data["stops"] = [x for x in data["stops"] if x["instance"] != iid]
                     else:
-                        update(next=now + STOP_EVERY)
+                        update(next=now + STOP_EVERY, waited=waited)
                     continue
-                update(failed=False, sent_at=now, next=now + STOP_EVERY)
+                update(failed=False, sent_at=now, next=now + STOP_EVERY, waited=False, taken=now)
                 continue
             row = self._row(iid, fresh=True)
             alert = not stop["alerted"] and now - stop["requested"] >= STOP_LIMIT
