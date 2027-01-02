@@ -46,15 +46,15 @@ def undone(real, monkeypatch):
 
 
 def called_gone(real, then=None):
-    """vast.ai took a delete that does nothing and then left the machine out of its lists: the ending says deleted."""
+    """vast.ai took a delete that does nothing and then showed the machine nowhere: the ending says deleted."""
     real.vast.deaf = True
     if then:
         real.mgr.end_rental(KEY, then, 555)
     real.until(lambda: asked(real)[0] == 1, limit=30)
-    real.vast.no_list = 1000
+    real.vast.no_list, real.vast.no_page = 1000, True
     end = settled(real)
     assert end["state"] == "done" and end["rental"]["state"] == "deleted" and real.market.rentals()[0]["destroyed"]
-    real.vast.no_list = 0
+    real.vast.no_list, real.vast.no_page = 0, False
 
 
 @pytest.mark.parametrize("then", [None, "delete", "delete-anyway"], ids=["a failed send", "delete", "delete-anyway"])
@@ -98,10 +98,24 @@ def test_a_machine_somebody_used_since_is_not_ended_again(real):
     assert asked(real) == (1, 0) and not real.market.rentals()[0]["destroyed"] and not flow_of(real)["over"]
 
 
+def test_a_machine_the_user_took_over_is_not_ended_while_the_list_leaves_it_out(real):
+    """The Fleet calls its runs lost then, so nobody can say whether the user's own run goes on there."""
+    sid = held(real)
+    real.mgr._mut(sid, lambda x: x["flow"].update(released=True))
+    real.vast.no_list = 1000
+    real.ticks(3)
+    real.mgr.end_rental(KEY, "stop")
+    real.ticks(10)
+    assert asked(real) == (0, 0) and real.mgr.ending(KEY)["state"] == "going"
+    real.vast.no_list = 0
+    assert settled(real)["state"] == "done" and asked(real) == (0, 1)
+
+
 def test_a_held_machine_that_was_called_gone_goes_on_being_held(real):
     sid = held(real)
-    real.vast.no_list = 6
+    real.vast.no_list, real.vast.no_page = 6, True
     real.until(lambda: real.mgr.rental(KEY)["state"] == "deleted", limit=8)
+    real.vast.no_page = False
     real.until(lambda: real.mgr.rental(KEY)["state"] != "deleted", limit=12)
     real.ticks(1)
     assert real.mgr.rental(KEY)["held"] and real.mgr._held(555) and real.mgr.ending(KEY) is None

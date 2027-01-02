@@ -418,6 +418,9 @@ class SaladSends(SendManager):
     def rent_and_send(self, *args, **kwargs) -> dict:
         raise SendError("Workflows cannot use SaladCloud yet.")
 
+    def _page(self, iid) -> dict | None:
+        return None  # (SaladMarket.instances raises for every odd answer, so its list alone is proof)
+
     def instances(self) -> list[dict]:
         return [{**row, "selectable": False, "reason": OWN_MACHINE} for row in super().instances()]
 

@@ -762,7 +762,9 @@ def register(api, ui, *, json_body, no_store: dict, vast: VastHooks | None = Non
                                                "job": V.safe_text(send.get("job") or "", 160),
                                                "state": V.safe_text(send.get("state") or "", 20)},
             "update_job": job,
-            "actions": {"stop": on_account and bool(view.get("up")),
+            # (one that was outbid is listed as exited, but starts again by itself unless it is stopped)
+            "actions": {"stop": on_account and bool(view.get("up") or (
+                            view.get("actual_status") and view.get("intended_status") == "running")),
                         "start": on_account and bool(view.get("stopped")) and local,
                         "destroy": on_account and local,
                         "reboot": fl_view is not None, "update": fl_view is not None,

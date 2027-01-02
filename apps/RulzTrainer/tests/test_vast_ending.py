@@ -71,6 +71,25 @@ def test_an_empty_answer_about_a_listed_machine_is_not_gone_and_it_is_deleted(re
     assert end["state"] == "done" and end["rental"]["state"] == "deleted" and real.market.rentals()[0]["destroyed"]
 
 
+def test_a_machine_that_only_the_list_leaves_out_is_not_called_deleted(real):
+    """A list of an odd shape reads as an empty one: the workflow took its machine for deleted, and it billed on."""
+    held(real)
+    real.vast.deaf = True
+    real.mgr.end_rental(KEY, "delete")
+    for _ in range(40):
+        if asked(real)[0]:
+            break
+        real.tick()
+    assert asked(real)[0] == 1
+    real.vast.no_list = 1000
+    real.ticks(3)
+    assert real.mgr.ending(KEY)["state"] == "going" and not real.market.rentals()[0]["destroyed"]
+    assert real.mgr.rental(KEY)["state"] != "deleted"
+    real.vast.deaf, real.vast.no_list = False, 0
+    end = settled(real)
+    assert end["state"] == "done" and 555 not in real.vast.instances and real.market.rentals()[0]["destroyed"]
+
+
 def test_a_delete_that_does_nothing_is_asked_again_and_then_the_machine_is_stopped(real):
     dear(real)
     real.go("hold")
@@ -96,9 +115,10 @@ def test_one_empty_list_is_not_gone(real):
 
 def test_a_machine_that_was_taken_for_gone_and_is_listed_is_still_ended(real):
     sid = held(real)
-    real.vast.no_list = 6
+    real.vast.no_list, real.vast.no_page = 6, True  # (neither the list nor its own page has it)
     real.until(lambda: real.mgr.rental(KEY)["state"] == "deleted", limit=8)
     assert real.end("delete-anyway", confirm=555, limit=3)["state"] == "done"  # (and saved as such)
+    real.vast.no_page = False
     real.until(lambda: real.mgr.rental(KEY)["state"] != "deleted", limit=12)
     with pytest.raises(rs.SendError, match="has not been deleted yet"):
         real.mgr.dismiss(sid)

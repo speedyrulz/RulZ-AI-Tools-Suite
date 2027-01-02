@@ -1655,6 +1655,16 @@ def end_when_the_sends_cannot_be_read(h):
     assert h.w.deletes() == 0
 
 
+@scenario
+def end_when_neither_the_sends_nor_the_list_show_the_machine(h):
+    """Its own page still has it: stopped there, and not called deleted while it bills."""
+    use = held(h)
+    h.w.damage_sends()
+    h.w.vast.no_list = 1000
+    settled(h, end(h, [use], "delete"), "stopped")
+    assert h.w.deletes() == 0 and h.w.running() == []
+
+
 # ---- a machine the user took back
 
 
