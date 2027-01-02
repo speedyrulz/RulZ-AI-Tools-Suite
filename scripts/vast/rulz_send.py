@@ -1870,7 +1870,8 @@ class SendManager:
             return ""
         if s["watch"].get("armed") or timer.get("phase") in ("standby", "off"):
             return ""
-        if row["billing"] or not self._rests(row) or row.get("intended_status") != "stopped":
+        if (row["billing"] or row["status"] not in rulz_market.STOPPED_STATUSES or not self._rests(row)
+                or row.get("intended_status") != "stopped"):
             return ""
         minutes = int(timer.get("minutes") or rulz_boot.wait_minutes(s["idle_minutes"]))
         if not timer.get("stopping") and self.now() - (timer.get("from") or s["created"]) < (minutes - 1) * 60:
