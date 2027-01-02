@@ -2008,6 +2008,7 @@ ENV_FILE = Path("/etc/environment")
 FIRST_PROCESS_ENV = Path("/proc/1/environ")
 OWNED = ("pid", "created", "idle_since", "seen_running", "fired", "fired_at", "fired_boot", "booted", "rebooted",
          "spent", "last", "next_try", "seen_at")  # what this program writes; the rest is the agent's
+UNSAVED = {}  # path -> (the file as it was read, OWNED values it does not hold): what a full disk did not take
 
 
 def read_json(path, default=None):
@@ -2029,18 +2030,20 @@ def write_json(path, data):
 def locked(folder):
     """An exclusive OS lock on <folder>/lock (where fcntl exists) around a read-modify-write of state.json: the agent
     (arm, disarm) and this program both take it."""
+    lock = None
     try:
         import fcntl
-    except ImportError:
+
+        Path(folder).mkdir(parents=True, exist_ok=True)
+        lock = open(Path(folder) / "lock", "a+b")
+        fcntl.flock(lock, fcntl.LOCK_EX)
+    except (ImportError, OSError):  # (a full disk may take no lock file: the look must go on without it)
+        pass
+    try:
         yield
-        return
-    Path(folder).mkdir(parents=True, exist_ok=True)
-    with open(Path(folder) / "lock", "a+b") as f:
-        fcntl.flock(f, fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(f, fcntl.LOCK_UN)
+    finally:
+        if lock is not None:
+            lock.close()  # (gives the lock back)
 
 
 def booted():
@@ -2401,12 +2404,23 @@ def stop_instance(env=None, opener=urllib.request.urlopen):
         return False, "The stop request failed (%s)." % type(e).__name__
 
 
+def unsaved(path, st):
+    """What is only in memory, for st as the file reads now. Nothing once the agent wrote the file (arm, disarm): that
+    wins."""
+    was, owned = UNSAVED.get(str(path), (None, {}))
+    return owned if was == st else {}
+
+
 def merge_owned(path, new):
+    """Never fails on a disk that takes no writes: a full one is no reason to let an idle machine bill on. What could
+    not be written is kept in memory for the next look (a new start of this program begins the idle time anew)."""
     cur = read_json(path, {}) or {}
-    for k in OWNED:
-        if k in new:
-            cur[k] = new[k]
-    write_json(path, cur)
+    owned = dict(unsaved(path, cur), **{k: new[k] for k in OWNED if k in new})
+    try:
+        write_json(path, dict(cur, **owned))
+        UNSAVED.pop(str(path), None)
+    except OSError:
+        UNSAVED[str(path)] = (cur, owned)
 
 
 def save_owned(path, new):
@@ -2421,6 +2435,7 @@ def step(root, now, obs, stop=stop_instance):
         st = read_json(path, {}) or {}
         if not st.get("armed"):
             return "disarmed"
+        st.update(unsaved(path, st))
         new, action = decide(now, st, obs)
         if action != "stop":
             merge_owned(path, new)
@@ -2657,7 +2672,12 @@ def watchdog_arm(minutes: int) -> dict:
 
 def watchdog_disarm() -> dict:
     boot_timer_off(True)  # first: the boot timer takes over whenever the watchdog does not guard
-    st = update_watch_state(armed=False, idle_since=None)
+    failed = None
+    try:
+        st = update_watch_state(armed=False, idle_since=None)
+    except OSError as e:  # a full disk: the watchdog is ended all the same, or it would stop a machine in use
+        failed, st = e, read_json(WATCH_STATE)
+        st = st if isinstance(st, dict) else {}
     ctl = supervisorctl()
     if ctl is not None and WATCH_CONF.exists():
         ctl_run(ctl, "stop", WATCH_PROGRAM_NAME)
@@ -2674,6 +2694,8 @@ def watchdog_disarm() -> dict:
                 proc.terminate()
         except ImportError:
             pass
+    if failed is not None:  # said last, so that the PC asks again
+        raise Refused(f"The watchdog was ended, but that could not be saved: {failed}")
     return watchdog_block()
 
 
@@ -2681,7 +2703,11 @@ def cmd_watchdog(args) -> int:
     """arm --idle-minutes N | disarm | status | alive. Answers with the snapshot's watchdog block (arm adds can_stop and,
     when the key can't stop this instance, reason)."""
     if args.action == "arm":
-        show(watchdog_arm(args.idle_minutes))
+        try:
+            show(watchdog_arm(args.idle_minutes))
+        except OSError as e:  # a full disk: then the boot timer must guard, also after a disarm switched it off
+            boot_timer_off(False)
+            raise Refused(f"The watchdog could not be set: {e}")
     elif args.action == "disarm":
         show(watchdog_disarm())
     elif args.action == "alive":

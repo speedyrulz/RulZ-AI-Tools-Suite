@@ -294,6 +294,21 @@ def test_paths_with_spaces_are_cut_to_their_last_name(text, plain):
 
 # ---------------------------------------------------------------- job notes: a race read while the Fleet writes
 
+def test_a_race_read_is_tried_again_while_windows_refuses_it(tmp_path, monkeypatch):
+    """The Fleet replaces state.json at that moment: Windows refuses the read, and the race's note was lost."""
+    state = tmp_path / "state.json"
+    state.write_text(json.dumps({"seq": 3, "races": {"r": {"name": "r"}}}), encoding="utf-8")
+    real, refused = Path.read_text, []
+
+    def read_text(self, *a, **k):
+        if self == state and len(refused) < 2:
+            refused.append(1)
+            raise PermissionError(13, "Permission denied")
+        return real(self, *a, **k)
+    monkeypatch.setattr(Path, "read_text", read_text)
+    assert jobnotes.FleetNotes(tmp_path)._races(3) == {"r": {"name": "r"}} and len(refused) == 2
+
+
 def test_a_race_note_waits_for_the_state_its_event_belongs_to(tmp_path, monkeypatch):
     events = tmp_path / "events"
     events.mkdir()
