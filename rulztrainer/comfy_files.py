@@ -42,6 +42,17 @@ def _ltx2_downloads(cfg: TrainConfig) -> list[tuple[str, str, str]]:
     out = []
     if not _has_model(cfg):
         quant = cfg.model_file_quant
+        # model_path names one of Lightricks' two repos, or nothing (TrainConfig's default is another family's repo id).
+        # Any other path is refused, as for the other families: the dev model in its place would be another model
+        named = (cfg.model_path or "").strip().rstrip("/").lower()
+        dev, fp8 = LTX2_MODEL_FILES["bf16"][0], LTX2_MODEL_FILES["fp8"][0]
+        if named == fp8.lower():
+            if quant == "bf16":
+                raise ValueError(f"model_file_quant 'bf16': {fp8} has fp8 only. Set model_path {dev} for the bf16 file")
+            quant = "fp8" if quant == "int8_convrot" else quant
+        elif named not in ("", dev.lower(), TrainConfig.model_path.lower()):
+            raise ValueError(f"LTX-2.3: no single-file download for model_path {cfg.model_path!r}. Set transformer_file "
+                             f"to your own LTX-2.3 file, or model_path to {dev} or {fp8}")
         quant = LTX2_DEFAULT_QUANTS["model"] if quant == "int8_convrot" else "fp8" if quant == "fp8_scaled" else quant
         if quant not in LTX2_MODEL_FILES:
             raise ValueError(f"model_file_quant {cfg.model_file_quant!r}: LTX-2.3 has {', '.join(LTX2_MODEL_FILES)} "
