@@ -1201,6 +1201,11 @@ a LoRA, LoKr or DoRA run goes on from its last checkpoint like this.
 
 ## Recent versions
 
+- **0.33.13:** **A rented machine that was outbid no longer counts as stopped.** vast.ai shows it as exited, but it starts
+  again by itself once it has a graphics card, and then it bills. The app dropped its stop in that case. Now a stop is sent
+  and followed until vast.ai shows the machine as really stopped, and a finished send waits up to 30 minutes for the machine
+  to come back before it stops it. The instance list on the Rent GPUs tab has a **Stop** button for such a machine too.
+  Messages say that it may start again. Tested with imitated answers, not on a rented machine.
 - **0.33.12:** **Fixes for rented machines that could stay billed.** The **safety stop** on the instance now works when its
   disk is full: an idle machine stops, where before it ran on. Turning the safety stop off works on a full disk too. A
   machine counts as stopped or destroyed only when vast.ai's whole list of instances does not have it any more; one
