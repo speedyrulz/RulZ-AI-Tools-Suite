@@ -1773,11 +1773,16 @@ class Market:
         read."""
         return next((i for i in map(parse_instance, self.api.instances_raw()) if i and i["id"] == iid), None)
 
+    def look(self, instance_id: int) -> dict | None:
+        """MT: one instance as it is now, parsed: from its own page, or from the whole list when that shows none. None:
+        neither has it, so it is gone. Raises when vast.ai gave no clear answer."""
+        return parse_instance(self.api.show_instance(int(instance_id))) or self._listed_rental(int(instance_id))
+
     def _instance(self, instance_id: int) -> dict:
         iid = _pos_int(instance_id)
         if iid is None:
             raise MarketError("That instance id is not valid.", "bad", True)
-        inst = parse_instance(self.api.show_instance(iid)) or self._listed_rental(iid)
+        inst = self.look(iid)
         if inst is None:
             raise MarketError(f"Instance {iid} is not on your vast.ai account (any more).", "gone", True)
         return inst
@@ -1817,7 +1822,7 @@ class Market:
         instance is gone (neither its page nor the whole list has it). A look that failed, or an answer with no
         actual status, is unknown (not stopped)."""
         try:
-            inst = parse_instance(self.api.show_instance(int(instance_id))) or self._listed_rental(int(instance_id))
+            inst = self.look(instance_id)
         except MarketError:
             return {"stopped": False, "status": "unknown", "known": False}
         if inst is None:

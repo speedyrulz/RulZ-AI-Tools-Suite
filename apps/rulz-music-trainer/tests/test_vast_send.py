@@ -283,10 +283,21 @@ class FakeMarket:
         self.start_error = None
         self.stop_errors: list = []
         self.next_id = 500
+        self.unlisted: set[int] = set()  # machines vast.ai's list leaves out, though their own page shows them
+        self.page_fails = False
+        self.during_look = lambda: None
 
     def instances(self):
         bound("market.instances", rulz_market.Market.instances, self)
-        return [dict(r) for r in self.rows.values()]
+        return [dict(r) for r in self.rows.values() if r["id"] not in self.unlisted]
+
+    def look(self, *args, **kwargs):
+        iid = bound("market.look", rulz_market.Market.look, self, *args, **kwargs)["instance_id"]
+        self.calls.append(("look", iid))
+        self.during_look()
+        if self.page_fails:
+            raise MarketError("vast.ai did not answer.", "network", False)
+        return dict(self.rows[iid]) if iid in self.rows else None
 
     def rentals(self):
         bound("market.rentals", rulz_market.Market.rentals, self)
@@ -2343,6 +2354,94 @@ def test_an_instance_missing_from_one_list_is_not_gone_until_a_later_list_agrees
     for _ in range(3):
         world.tick()
     assert world.view(send["id"])["state"] != "failed" and not world.mgr._gone_seen  # a later list showed it
+
+
+@pytest.mark.parametrize("page_fails", [False, True])
+def test_a_machine_only_the_list_leaves_out_does_not_end_its_send(world, page_fails):
+    send = world.create()
+    world.until(lambda: world.view(send["id"])["step"] == "files")
+    world.market.unlisted, world.market.page_fails = {1}, page_fails
+    for _ in range(6):
+        world.tick()
+    assert world.view(send["id"])["state"] != "failed"
+
+
+def test_a_followed_stop_of_a_machine_the_list_leaves_out_is_sent_again_and_alerted(world):
+    world.market.stop_works = False
+    world.mgr.follow_stop(1)
+    world.market.unlisted = {1}
+    for _ in range(8):
+        world.tick(130)
+    assert len(world.mgr._read_stops()) == 1 and world.market.of("stop")
+    assert "still billing" in events(world, "send_alert")[0]["error"]
+    world.market.page_fails = True  # no answer is no proof either
+    world.tick(130)
+    for _ in range(4):
+        world.tick(130)
+    assert len(world.mgr._read_stops()) == 1
+    world.market.page_fails = False
+    world.market.rows.pop(1)  # now it really is gone
+    for _ in range(3):
+        world.tick(130)
+    assert world.mgr._read_stops() == []
+
+
+def test_a_followed_stop_ends_when_the_machines_own_page_shows_it_stopped(world):
+    world.mgr.follow_stop(1)
+    world.market.unlisted = {1}
+    world.market.rows[1].update(status="exited", actual_status="exited", billing=False)
+    for _ in range(4):
+        world.tick(130)
+    assert world.mgr._read_stops() == [] and not world.market.of("stop")
+
+
+def test_a_machine_the_list_leaves_out_is_not_stopped_when_the_owner_started_it_again(world):
+    world.mgr.follow_stop(1)
+    world.market.unlisted = {1}
+    world.market.rows[1]["started"] = world.clock.t + 60
+    for _ in range(8):
+        world.tick(130)
+    assert world.mgr._read_stops() == [] and not world.market.of("stop")
+
+
+def test_a_start_pressed_while_the_page_is_looked_at_wins_over_the_followed_stop(world):
+    world.market.stop_works = False
+    world.mgr.follow_stop(1)
+    world.market.unlisted = {1}
+    world.tick(130)
+    world.clock.t += 900  # the next look would send the stop again
+    world.market.during_look = lambda: world.mgr.clear_stop(1)
+    world.tick(130)
+    assert not world.market.of("stop")
+
+
+def test_a_followed_stop_nobody_can_confirm_ends_in_an_alert(world):
+    world.mgr.follow_stop(1)
+    world.market.unlisted, world.market.page_fails = {1}, True
+    for _ in range(8):
+        world.tick(130)
+    [alert] = events(world, "send_alert")
+    assert "does not say whether" in alert["error"] and len(world.mgr._read_stops()) == 1
+
+
+def test_a_machine_at_rest_that_the_list_leaves_out_ends_its_send_as_a_listed_one_does(world):
+    send = world.create()
+    world.until(lambda: world.view(send["id"])["step"] == "files")
+    world.market.unlisted = {1}
+    world.market.rows[1].update(status="exited", actual_status="exited", billing=False)
+    for _ in range(20):
+        world.tick()
+    done = world.view(send["id"])
+    assert done["state"] in ("failed", "interrupted") and "no longer on your" not in json.dumps(done)
+
+
+def test_the_page_of_an_unlisted_machine_is_asked_once_per_list_interval(world):
+    send = world.create()
+    world.until(lambda: world.view(send["id"])["step"] == "files")
+    world.market.unlisted = {1}
+    for _ in range(40):  # two minutes of the loop's 3 seconds
+        world.tick(3)
+    assert 1 <= len(world.market.of("look")) <= 7
 
 
 def test_a_stop_answered_gone_while_the_list_still_shows_the_instance_is_not_taken_for_stopped(world):
