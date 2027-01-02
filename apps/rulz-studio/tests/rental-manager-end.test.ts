@@ -248,6 +248,120 @@ describe('when the work is done', () => {
     expect(w.vast.count('stop')).toBe(1)
   })
 
+  describe('with a model that cannot be downloaded', () => {
+    const gated = (): { state: string; bytes: number } | undefined => w.pc.files.get(idOfGated())
+    const idOfGated = (): string => [...w.pc.links.at(-1)!.keys()][0]
+    /** Adds the model with no job left to do. Each minute `minute` says what the try that runs has by now; text ends it. */
+    const added = async (minute: (run: { tries: number; minutes: number; bytes: number }) => number | string | 'done'): Promise<(ms: number) => Promise<void>> => {
+      await w.ready()
+      const before = w.pc.links.length
+      let minutes = 0
+      w.pc.downloads = () => {
+        minutes = 0
+        return 'running'
+      }
+      await w.svc.addChoices([GATED])
+      w.jobs = { open: 0, done: 4, missing: 0 }
+      w.svc.jobsChanged()
+      return async (ms) => {
+        for (const end = w.t + ms; w.t < end; ) {
+          await w.run(MINUTE)
+          if (!w.pc.downloading) continue
+          const bytes = gated()?.bytes ?? 0
+          const now = minute({ tries: w.pc.links.length - before, minutes: ++minutes, bytes })
+          if (now === 'done') w.pc.finish(FILES.gated)
+          else if (typeof now === 'number') w.pc.files.set(idOfGated(), { state: 'running', bytes: now })
+          else {
+            w.pc.files.set(idOfGated(), { state: 'failed', bytes, reason: now })
+            w.pc.downloading = false
+          }
+        }
+      }
+    }
+
+    it('asks all the same when every try fails, goes on trying, and destroys it', async () => {
+      let tries = 0
+      const run = await added((r) => ((tries = r.tries), 'The server answered 503.'))
+      await run(20 * MINUTE)
+      expect((await w.rental()).ask).toMatchObject({ action: 'destroy' })
+      const soFar = tries
+      await run(20 * MINUTE)
+      expect(tries).toBeGreaterThan(soFar)
+      expect(w.vast.count('destroy')).toBe(0)
+      await run(15 * MINUTE)
+      expect(w.vast.count('destroy')).toBe(1)
+    })
+
+    it('asks when the download hangs and brings nothing', async () => {
+      const run = await added(() => 0)
+      await run(20 * MINUTE)
+      expect((await w.rental()).ask).not.toBeNull()
+      await run(35 * MINUTE)
+      expect(w.vast.count('destroy')).toBe(1)
+    })
+
+    it('asks when only a trickle arrives', async () => {
+      const run = await added(({ bytes }) => bytes + FILES.gated.size / 10_000)
+      await run(20 * MINUTE)
+      expect((await w.rental()).ask).not.toBeNull()
+      await run(35 * MINUTE)
+      expect(w.vast.count('destroy')).toBe(1)
+    })
+
+    it('asks when the same file is fetched whole again and again', async () => {
+      const run = await added(({ minutes }) => (minutes < 4 ? (FILES.gated.size * minutes) / 3 : 'The file did not match its expected checksum after two tries.'))
+      await run(3 * HOUR)
+      expect(w.vast.count('destroy')).toBe(1)
+    })
+
+    it('the question is taken back when a file comes after all that was fetched too often', async () => {
+      let good = false
+      const run = await added(({ minutes }) => (minutes < 4 ? (FILES.gated.size * minutes) / 3 : good ? 'done' : 'The file did not match its expected checksum after two tries.'))
+      // It is fetched whole four times before nothing of it counts any more.
+      await run(25 * MINUTE)
+      for (let i = 0; i < 120 && !(await w.rental()).ask; i++) await run(MINUTE)
+      const first = (await w.rental()).ask
+      expect(first).not.toBeNull()
+      good = true
+      for (let i = 0; i < 25 && w.pc.files.get(idOfGated())?.state !== 'done'; i++) await run(MINUTE)
+      await run(6 * MINUTE)
+      const { ask } = await w.rental()
+      expect(ask?.since).toBeGreaterThan(first!.since)
+    })
+
+    it('a slow download keeps it for as long as it takes, and is asked about when it is done', async () => {
+      const run = await added(({ bytes }) => bytes + FILES.gated.size / 1000)
+      await run(3 * HOUR)
+      expect(await w.rental()).toMatchObject({ phase: 'ready', ask: null })
+      w.pc.finish(FILES.gated)
+      await run(5 * MINUTE)
+      expect((await w.rental()).ask).not.toBeNull()
+    })
+
+    it('the question is taken back when the file comes after all, also between two looks', async () => {
+      let works = false
+      const run = await added(() => (works ? 'done' : 'The server answered 503.'))
+      await run(25 * MINUTE)
+      const first = (await w.rental()).ask
+      expect(first).not.toBeNull()
+      works = true
+      await run(12 * MINUTE)
+      // It asks again, with the whole time to answer.
+      const { ask } = await w.rental()
+      expect(ask === null || ask.since > first!.since).toBe(true)
+      await run(15 * MINUTE)
+      expect(w.t).toBeGreaterThan(first!.actsAt)
+      expect(w.vast.count('destroy')).toBe(0)
+    })
+
+    it('a job that waits for the model still keeps it', async () => {
+      const run = await added(() => 'The server answered 503.')
+      w.jobs.open = 1
+      await run(90 * MINUTE)
+      expect(await w.rental()).toMatchObject({ phase: 'ready', ask: null })
+    })
+  })
+
   it('a new job takes the question back', async () => {
     await finish()
     w.jobs.open = 1
@@ -281,7 +395,10 @@ describe('when the work is done', () => {
     for (let i = 0; i < 12 && !(await w.rental()).ask; i++) await w.run(30 * SECOND)
     expect((await w.rental()).ask).not.toBeNull()
     w.pc.downloads = () => 'running'
-    await w.run(45 * MINUTE)
+    for (let i = 1; i <= 45; i++) {
+      await w.run(MINUTE)
+      for (const [id, f] of w.pc.files) if (f.state === 'running') w.pc.files.set(id, { ...f, bytes: i * 50e6 })
+    }
     expect(w.vast.count('destroy')).toBe(0)
     expect(await w.rental()).toMatchObject({ phase: 'ready', ask: null })
     w.pc.finish(FILES.gated)

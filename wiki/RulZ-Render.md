@@ -8,6 +8,10 @@ your servers, shows live previews and files every result in a gallery that remem
 
 ## Recent versions
 
+- **0.24.1**: a rented card with nothing left to do no longer keeps running because a model cannot be downloaded to it. RulZ
+  Render goes on trying, but asks whether the card is still needed and ends the rental when nobody answers, as it does
+  after other work. Before, it cost money until your limit while RulZ Render was open. Jobs that wait for the model
+  still keep the card. Tested with a played rental, not with a real one.
 - **0.24.0**: upscale your clips. Press **Upscale** on a clip in the Gallery and RulZ Video Upscaler makes it larger and
   sharper, as a new clip beside the original. **Upscale new clips** on the Video page does it by itself. It starts when
   ComfyUI on your PC has nothing to do, and the Queue page shows the progress. See [Upscale a clip](#upscale-a-clip). Tried
@@ -449,6 +453,7 @@ your own cards. Imported ComfyUI workflows do not run on a rental.
 | Its work is done | RulZ Render asks: **Destroy it**, **Stop it** or **Keep 1 more hour**. |
 | Nobody answers for 30 minutes | It is destroyed when every result is on this PC and checked, otherwise stopped. |
 | It never got any work | RulZ Render asks after 15 minutes. |
+| A model cannot be downloaded to it | The tries go on, but after 15 minutes without progress they no longer count as work. |
 | It reaches your limit | It stops itself, also when RulZ Render or this PC is off. A job still running then is lost. |
 | The connection drops or RulZ Render closes | It goes on working. The app fetches the results when it is back. If the app stays away for 30 minutes and nothing runs, it stops itself. |
 
