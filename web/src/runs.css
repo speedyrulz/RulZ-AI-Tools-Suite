@@ -32,7 +32,8 @@
 :root:not([data-theme="light"]) .rz-btn--primary:hover:not(:disabled):not([aria-disabled="true"]) { background: color-mix(in srgb, var(--accent) 86%, var(--bg)); }
 .rz-btn--sm .rz-icon, .rz-iconbtn--sm .rz-icon { width: var(--icon-sm); height: var(--icon-sm); }
 
-/* dialog over the page (the guide's Dialog look) */
+/* dialog over the page (the guide's Dialog look); its buttons go to a second row when they do not fit (a phone) */
+.rz-dialog__foot { flex-wrap: wrap; }
 .rz-overlay { position: fixed; inset: 0; z-index: 90; display: flex; align-items: center; justify-content: center; padding: var(--space-4); background: var(--scrim); }
 .rz-overlay .rz-dialog__title, .rz-overlay .rz-dialog__desc { overflow-wrap: anywhere; }
 .rz-overlay .rz-dialog { max-height: calc(100vh - var(--space-8)); overflow: auto; }
@@ -199,7 +200,8 @@
 .cv-region .cv-chart { height: 240px; }
 .cv-cfg { display: inline-flex; align-items: center; gap: var(--space-2); margin-bottom: var(--space-2); }
 .cv-cfg .rz-select { width: 280px; height: var(--control-sm); }
-.cv-tablewrap { overflow-x: auto; }
+/* (positioned, so a header only a screen reader hears stays inside the box and does not widen the page) */
+.cv-tablewrap { position: relative; overflow-x: auto; }
 .cv-table { font: var(--text-caption); width: 100%; border-collapse: collapse; }
 .cv-table th { font: var(--text-caption); text-align: right; font-weight: 600; color: var(--muted); padding: var(--space-2) var(--space-2\.5); border-bottom: 1px solid var(--border); white-space: nowrap; }
 .cv-table .rz-tnum { white-space: nowrap; }
@@ -283,6 +285,7 @@
 .st-count { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; padding: var(--space-2) var(--space-2\.5); border: 1px solid var(--border-strong); border-radius: var(--radius-lg); background: var(--bg); font: var(--text-ui); }
 .st-note { display: flex; align-items: center; gap: var(--space-2); margin: 0; color: var(--text); font: var(--text-caption); overflow-wrap: anywhere; }
 .st-err { display: flex; align-items: center; gap: var(--space-2); margin: 0; color: var(--danger-text); font: var(--text-caption); }
+.st-body .rz-input[aria-invalid="true"] { border-color: var(--danger); }
 .st-path { overflow-wrap: anywhere; }
 .st-pathrow { display: flex; gap: var(--space-2); align-items: center; }
 .st-body .rz-input, .st-body .rz-select, .st-body .mv-f { width: 100%; }

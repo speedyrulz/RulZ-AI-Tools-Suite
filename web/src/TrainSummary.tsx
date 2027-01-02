@@ -13,7 +13,7 @@ import { ItemView } from './TrainControls'
 import { useTrain } from './trainCtx'
 import { showNoiseCheck } from './guideModel'
 import { fixLink, fixPart, shownIssues, shownWhy, type Fix, type ShownIssue } from './blockers'
-import { holdText, sortIssues, valueText, type Layout, type SectionId } from './trainModel'
+import { emptyUses, holdText, numText, sortIssues, valueText, type Layout, type SectionId } from './trainModel'
 import { folderName, runParts } from './trainParts'
 import { useModal } from './ui'
 import { ConfigMenu } from './TrainConfigMenu'
@@ -22,7 +22,7 @@ import { SendDialog } from './SendDialog'
 import { useSaladOn } from './useSalad'
 import { driveLoraText } from './driveLibraryModel'
 import { ColabDialog } from './ColabDialog'
-import type { Summary, SummaryIssue } from './trainTypes'
+import type { Summary, SummaryChange, SummaryIssue } from './trainTypes'
 
 export interface Actions {
   busy: 'start' | 'queue' | 'noise' | null
@@ -165,7 +165,13 @@ export function changeText(v: unknown): string {
 }
 
 function Changes({ s }: { s: Summary }) {
+  const { schema } = useTrain()
   const [all, setAll] = useState(false)
+  // an emptied number box is not "none": the run uses the setting's default
+  const now = (c: SummaryChange): string => {
+    const uses = c.value == null ? emptyUses(c.key, schema) : null
+    return uses == null ? changeText(c.value) : `empty, uses ${numText(uses)}`
+  }
   const list = all ? s.changes : s.changes.slice(0, 4)
   if (!s.changes.length) return null
   return (
@@ -175,7 +181,7 @@ function Changes({ s }: { s: Summary }) {
         {list.map((c) => (
           <li key={c.key}>
             <span className="sp-chg__name">{c.label}</span>
-            <span className="sp-chg__val" title={`${changeText(c.value)} (the app would use ${changeText(c.app)})`}>{changeText(c.value)}</span>
+            <span className="sp-chg__val" title={`${now(c)} (the app would use ${changeText(c.app)})`}>{now(c)}</span>
             <button type="button" className="rz-iconbtn rz-iconbtn--sm" aria-label={`Reset ${c.label} to ${changeText(c.app)}`} title={`Reset to ${changeText(c.app)}`} onClick={() => draftStore.reset(c.key)}>
               <I.RotateCcw className="rz-icon" aria-hidden />
             </button>
@@ -276,12 +282,29 @@ export function sendGate(draft: { id?: string; run_as?: { mode?: string } | null
   return { can: true, why: '' }
 }
 
+/**
+ * A pressed button that goes off while it works (or while its answer is checked) loses the focus to the page, and the
+ * next Tab starts from the top: once it is on again it gets the focus back, unless the person went elsewhere meanwhile.
+ */
+function useFocusBack(on: boolean): (e: { currentTarget: HTMLElement }) => void {
+  const pressed = useRef<HTMLElement | null>(null)
+  useEffect(() => {
+    const el = pressed.current
+    if (!on || !el) return
+    if (el.isConnected && document.activeElement === document.body) el.focus({ preventScroll: true })
+    pressed.current = null
+  }, [on])
+  return (e) => { pressed.current = e.currentTarget }
+}
+
 export function Buttons({ g, a, later, noise, runs = 0, send = { can: true, why: '' }, checking = false, to }: { g: Gate; a: Actions; later?: string; noise?: boolean; runs?: number; send?: { can: boolean; why: string }; checking?: boolean; to?: ReturnType<typeof useGoTo> }) {
   // what holds each button, as the page says it (blockers.ts): the line and, where the page knows the way, a link
   const startWhy = shownWhy(g.startWhy, g.queueCan)
   const queueWhy = shownWhy(g.queueWhy, g.queueCan)
   const sameWhy = startWhy.text === queueWhy.text
   const listed = g.issues.some((i) => i.message === queueWhy.text)
+  const startBack = useFocusBack(g.startCan)
+  const queueBack = useFocusBack(g.queueCan)
   const [sending, setSending] = useState(false)
   const [colab, setColab] = useState(false)
   const salad = useSaladOn()
@@ -293,11 +316,11 @@ export function Buttons({ g, a, later, noise, runs = 0, send = { can: true, why:
       {g.startCan
         ? <p className="sp-status sp-status--ok"><I.Check className="rz-icon" aria-hidden />Ready to start</p>
         : g.startWhy && <p className={`sp-status sp-why${checking ? ' sp-status--wait' : ''}`}>{checking ? <I.Clock className="rz-icon" aria-hidden /> : <I.Warn className="rz-icon" aria-hidden />}<span>{startWhy.text}{!checking && to && <FixLink fix={startWhy.fix} to={to} />}</span></p>}
-      <button type="button" className="rz-btn rz-btn--primary rz-btn--lg sp-start" disabled={!g.startCan || a.busy != null} onClick={a.start}>
+      <button type="button" className="rz-btn rz-btn--primary rz-btn--lg sp-start" disabled={!g.startCan} aria-disabled={a.busy != null || undefined} onClick={(e) => { startBack(e); a.start() }}>
         <I.Play className="rz-icon" aria-hidden />{a.busy === 'start' ? 'Starting...' : runsText('Start', runs)}
       </button>
       <div className="sp-pair">
-        <button type="button" className="rz-btn rz-btn--secondary sp-queue" disabled={!g.queueCan || a.busy != null} title={!g.queueCan ? queueWhy.text || undefined : undefined} onClick={a.queue}>
+        <button type="button" className="rz-btn rz-btn--secondary sp-queue" disabled={!g.queueCan} aria-disabled={a.busy != null || undefined} title={!g.queueCan ? queueWhy.text || undefined : undefined} onClick={(e) => { queueBack(e); a.queue() }}>
           <I.ListPlus className="rz-icon" aria-hidden />{a.busy === 'queue' ? 'Adding...' : runs >= 2 ? `Queue ${runs} runs` : 'Add to queue'}
         </button>
         <ConfigMenu />
@@ -322,7 +345,7 @@ export function Buttons({ g, a, later, noise, runs = 0, send = { can: true, why:
       {/* its own rule: LoRA files listed (the caller's `noise`) and nothing running; it needs no datasets and no steps, so the
           normal Start's gate does not apply, and the server's 409 `refused` text explains anything else */}
       {noise && a.noise && (
-        <button type="button" className="rz-btn rz-btn--secondary sp-noise" disabled={a.busy != null} onClick={a.noise}
+        <button type="button" className="rz-btn rz-btn--secondary sp-noise" aria-disabled={a.busy != null || undefined} onClick={a.noise}
           title="Draws the probes of the LoRA files you listed, with no training, to measure how much the likeness score moves by chance.">
           <I.Activity className="rz-icon" aria-hidden />{a.busy === 'noise' ? 'Starting the check...' : 'Check probe noise'}
         </button>
@@ -466,7 +489,7 @@ export function SummaryBar({ st, a, onOpen, btn }: { st: SummaryState; a: Action
         {more && <span className="tp-bar__more">{more}</span>}
         <I.ChevronUp className="rz-icon" aria-hidden />
       </button>
-      <button type="button" className="rz-btn rz-btn--primary rz-btn--lg tp-bar__start" disabled={!g.startCan || a.busy != null} onClick={a.start}>
+      <button type="button" className="rz-btn rz-btn--primary rz-btn--lg tp-bar__start" disabled={!g.startCan} aria-disabled={a.busy != null || undefined} onClick={a.start}>
         <I.Play className="rz-icon" aria-hidden />{a.busy === 'start' ? 'Starting' : runsText('Start', setCount(ctx.draft, ctx.shown))}
       </button>
     </div>

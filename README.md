@@ -751,6 +751,9 @@ is what starts the next run, so keep it running.
 - *Kill* pauses the queue; *Stop* goes on to the next run.
 - The queue is kept in `output/_queue.json`. A WebUI restarted with runs waiting and nothing running pauses the queue
   until you *Resume* it.
+- If that file is damaged, the queue starts a new one and a notice says so. The runs that waited are kept in
+  `_queue.unreadable-<time>.json` beside it: add them again, then move or delete that file and the notice goes.
+- While another program holds the file, the notice says that the queue cannot be read, and no waiting run starts.
 
 </details>
 
@@ -766,7 +769,9 @@ not share that file.
 <details><summary>What a channel can tell you, and what is sent</summary>
 
 - **On this PC:** a run finished, failed, was stopped or is getting slower, an automatic LoRA test finished or failed,
-  or the queue ran empty.
+  the queue ran empty, or the queue paused because a run could not start.
+- **On a rented instance:** it could not stop itself after its runs, so it goes on billing.
+- A new channel has the last two ticked. A channel you saved before they existed keeps its own list: tick them there.
 - **On vast.ai:** a run finished, failed, was lost or was continued after an interruption, a run could not be started,
   an instance went down, a watch you set went off, a send needs you.
 - **Spend:** your daily budget was passed, or the credit is running low.
@@ -1208,6 +1213,9 @@ left in the queue, the instance stops itself. The GPU's billing ends, but **the 
   instance); the WebUI only ever sends "stop".
 - The switch is kept in `output/_autostop.json` and is switched off before the stop is sent, so a restarted instance
   does not stop again.
+- If the stop fails, it is tried again after 1, 2, 5 and 10 minutes, then every 10 minutes. A channel with *A vast.ai
+  instance could not stop itself after its runs* ticked is told once. If the WebUI restarts in that time the tries end,
+  so stop the instance on vast.ai then.
 - The queue and the switch work with no browser open.
 
 </details>
@@ -1812,6 +1820,7 @@ An interrupted copy or upload leaves a picture cut off halfway. Its header is wh
 - The check reads each new picture once more. Measured on a 4-core CPU, one picture at a time: 94 ms for a 12-megapixel
   JPEG, 46 ms for a 1024 px PNG, shared over up to eight threads.
 - Damage that still decodes is not found: a JPEG or WebP with wrong bytes in the middle opens with wrong colours.
+- Large photos train: a phone's 200-megapixel photo is read. Only a picture of 420 megapixels or more is refused.
 - A picture whose header cannot be read is left out with a warning by the scan, as before, whatever the setting. A
   control picture without a readable header counts as unreadable instead: it stops the run, or its pair is left out with
   the switch on.
@@ -3370,6 +3379,18 @@ module_dropout: 0.1             # 0 = off (0 to 0.9). 0.1 to 0.3 is the range to
 
 ## Samples and monitoring
 
+**Two notices about the run** can stand above the Monitor's charts (in the new UI, on the run's page).
+
+<details><summary>What the two notices say</summary>
+
+- **Settings that are off or have no effect**, and why. For example: `body_loss_weight` without person masks, an
+  identity loss that did not load, or `lora_dropout` with an adapter it does not act on. The training goes on without
+  them.
+- **Something failed while the training goes on:** a save, a probe or a round of samples. The notice goes away once the
+  same job works again. `train.log` has the details.
+
+</details>
+
 - `sample_seed` is the seed of the first prompt; with `sample_walk_seed` each further prompt uses seed + 1.
 - A prompt line that ends in `--seed 77` (also `--seed=77` or kohya's `--d 77`) renders on seed 77 at every sample point
   instead, so a prompt with the trigger word and the same prompt without it can share a seed; the other prompts keep the
@@ -4103,6 +4124,9 @@ weight average used).
   (4.141.0) has the step-up follow the held-out photos: the sweeps then read at the highest resolution throughout.
 - A resumed run reads `region_sweep.json` back; without one its first sweep is of the already trained model and the log
   says so.
+- A resume from an older step drops the sweeps after that step, with the best score and the patience they counted. The
+  log says how many. If every saved sweep is later, the sweeps start again. The region watch does the same with its
+  epochs, readings and steering weights.
 - Output: `region_sweep.jsonl` (one line per sweep), the Monitor's Region watch section (a sweep line, and the sweeps'
   contrast beside the training steps' in the table).
 
@@ -5742,6 +5766,9 @@ each learned on its own fades. Untested on this trainer: compare by eye too.
     LoRA; a PSOFT run's files are plain LoRA files and soup exactly at rank 0, the soup's metadata does not say
     PSOFT); OFT, DoRA and GLoRA change the weights through the base weights, so they cannot be averaged from the files
     alone.
+  - A LoCon file (one that also trains convolutions larger than 1 x 1) is refused, and the message names the file and
+    the layer.
+  - A file that fits no layer of the run's model stops a probe-picked soup or a noise check before anything renders.
 - **Rank** (`soup_rank`, 32): the average of three rank-16 LoRAs has rank up to 48. `0` saves it exactly (LoRA files
   only: the factors side by side); a rank keeps the directions the files share and drops the ones only one has (an
   SVD, the full fine-tune's extraction).
@@ -5968,7 +5995,8 @@ probes.
   the factors (musubi-tuner averages the up and down matrices as they are, which is not the average of their
   products).
   - The result is saved at the inputs' rank, which keeps nearly all of it for checkpoints of one run (the report's
-    "kept" share). `--rank 0` saves it exactly, at the sum of the inputs' ranks. LoRA and LoKr files; not OFT or DoRA.
+    "kept" share). `--rank 0` saves it exactly, at the sum of the inputs' ranks. LoRA and LoKr files; not OFT, DoRA
+    or LoCon.
     The newest file's metadata (base model, config) is kept.
 - **The report** gives each file's weight and the step the average sits near (the weighted mean step).
 
@@ -7002,6 +7030,8 @@ quality gain above 8).
 <details><summary>Settings, file format and where it loads</summary>
 
 - `lora_rank`, `lora_alpha`, `lora_plus_ratio` and `lora_dropout` are LoRA-only; a LoKr layer's scale is 1.
+  - `lora_dropout` acts on LoRA, OFT + LoRA, LoRA + LoKr, OFT + LoRA + LoKr, DeLoRA and PSOFT. With LoKr, LoHa, GLoRA,
+    OFT, BOFT and OFT + LoKr it does nothing, and the run says so. HRA refuses it.
 - Saved keys are LyCORIS: `<stem>.lokr_w1`, `.lokr_w2`, `.alpha` (1.0), with the family's usual stems
   (`transformer.<module>` for the families saved in the diffusers / PEFT layout, FIBO 2.0, Krea 2 and Qwen-Image 2.1;
   `diffusion_model.<module>` for the others).
@@ -7555,6 +7585,9 @@ Unmeasured here. Its parts:
      **Subject is a** (`isolation_class`), else from the captions' "<trigger>, a [young] man". When the tokenizer splits
      the joined word so the class word is no longer a whole token (`zk | re | ab | oy`), the log warns: a trigger ending
      in a consonant cluster joins better.
+   - A trigger that already ends in a class word (`gweltman`) is used as written. When most captions open with another
+     class (`emmaroman, a woman in red`), the ending is chance and it is joined as usual (`emmaromanwoman`). A class you
+     set yourself wins over the captions.
 4. **Side-by-side pairs.** Each person gets `isolation_pairs` (16) 1024 x 512 pictures: one of their photos, cropped
    around the face, next to one of 32 generated strangers (8 ethnicities, men and women, 20s to 50s;
    ShootTheSound/fizgig-multi-person-strangers, CC BY 4.0, pinned, downloaded once into `models/`), side at random,
@@ -10572,6 +10605,9 @@ python -m rulztrainer.checkrun queue --config my_ltx2.yaml --only ltx23_stills,l
   The all-in-one file holds the transformer, video VAE, audio VAE and vocoder, so `vae_file` can stay empty. The
   tokenizer comes from the Gemma 3 12B file; the text encoder runs only while captions are cached, and
   `max_token_length` is fixed at 1024. The nvfp4 file (`Lightricks/LTX-2.3-nvfp4`) is refused (unsupported format).
+
+  `model_path` and `sample_model_path` take a local file or folder, `Lightricks/LTX-2.3` or `Lightricks/LTX-2.3-fp8`.
+  Anything else is an error that names the setting.
 - **Memory (estimates, not yet measured on hardware).** Transformer weights: bf16 38.0 GB, fp8 file 21.0 GB; quantized
   on load (`transformer_quant` int8 / nvfp4 as for other families): int8 about 19 GB, nvfp4 about 11 GB.
   - Gemma 3 12B text encoder (runs only during caption caching): fp8_scaled 13.2 GB (default), bf16 24.4 GB, fp4_mixed

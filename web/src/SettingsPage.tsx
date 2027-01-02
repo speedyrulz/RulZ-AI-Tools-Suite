@@ -362,6 +362,7 @@ export function SettingsPage() {
   const stop = data.autostop
   const pc = data.pc
   const AutoTestIcon = I[AUTO_TEST_ICON[pc?.auto_test_last?.state ?? ''] ?? 'Info'] as typeof I.Info
+  const noCommand = action === 'command' && !command.trim()
   const warnText = warn ?? String(pc?.gpu_busy_warn_gb ?? '')
   // (an empty box reads as 0 in Number(), which would switch the warning off unasked)
   const warnOk = warnText.trim() !== '' && Number(warnText) >= 0 && Number(warnText) <= 64
@@ -393,10 +394,11 @@ export function SettingsPage() {
             </label>
             {action === 'command' && (
               <label className="mv-f"><span className="rz-faint">Command</span>
-                <input className="rz-input" disabled={!local} value={command} onChange={(e) => setCommand(e.target.value)} placeholder="The command to run" />
+                <input className="rz-input" disabled={!local} value={command} onChange={(e) => setCommand(e.target.value)} placeholder="The command to run" aria-describedby={noCommand ? 'st-nocmd' : undefined} />
               </label>
             )}
-            <button type="button" className="rz-btn rz-btn--secondary" disabled={!local || busy} onClick={saveAfter}>Save</button>
+            {noCommand && <p className="st-off" id="st-nocmd"><I.Info className="rz-icon" aria-hidden />Type the command first.</p>}
+            <button type="button" className="rz-btn rz-btn--secondary" disabled={!local || busy || noCommand} onClick={saveAfter}>Save</button>
           </Card>
         )}
         {stop && (
@@ -424,8 +426,9 @@ export function SettingsPage() {
               </>
             )}
             <label className="mv-f"><span className="rz-faint">Warn when a GPU is already in use (GB)</span>
-              <input className="rz-input" type="number" min={0} max={64} step={0.5} disabled={!local} value={warnText} onChange={(e) => setWarn(e.target.value)} />
+              <input className="rz-input" type="number" min={0} max={64} step={0.5} disabled={!local} value={warnText} aria-invalid={(warn !== null && !warnOk) || undefined} aria-describedby={warn !== null && !warnOk ? 'st-warngb' : undefined} onChange={(e) => setWarn(e.target.value)} />
             </label>
+            {warn !== null && !warnOk && <p className="st-err" id="st-warngb" role="alert"><I.Error className="rz-icon" aria-hidden />A number from 0 to 64.</p>}
             <p className="cv-hint">Before a run starts, warns when a GPU it uses already has this much memory taken by other programs, such as ComfyUI or a game. The run still starts. 0 turns the warning off.</p>
             <button type="button" className="rz-btn rz-btn--secondary" disabled={!local || busy || warn === null || !warnOk} onClick={() => saveWarn(Number(warnText))}>Save the warning</button>
           </Card>

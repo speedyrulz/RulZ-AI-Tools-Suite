@@ -23,7 +23,7 @@ describe('a setting', () => {
     const out = html(createElement(ItemView, { item: item('lora_rank') }))
     expect(out).toContain('Rank')
     expect(out).toContain('hint of lora_rank')
-    expect(out).toContain('type="number"')
+    expect(out).toContain('inputMode="decimal"')
     expect(out).toContain('min="1"')
     expect(out).toContain('max="4096"')
     expect(out).toContain('yours')

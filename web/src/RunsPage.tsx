@@ -345,7 +345,7 @@ export function RunsPage() {
     if (inFlight.current) return
     inFlight.current = true
     setBusy(true)
-    fn().then(() => reload(), (e: unknown) => toast(e instanceof ApiError ? e.message : 'The request failed', 'error')).finally(() => {
+    fn().then(() => reload(), (e: unknown) => toast(e instanceof Error ? e.message : 'The request failed', 'error')).finally(() => {
       inFlight.current = false
       setBusy(false)
     })
@@ -394,7 +394,7 @@ export function RunsPage() {
       settleImport(await followImport(job))
     } catch (e) {
       setImporting(false)
-      toast(e instanceof ApiError ? e.message : 'The request failed', 'error')
+      toast(e instanceof Error ? e.message : 'The request failed', 'error')
     }
   }
   const names = Object.fromEntries(all.map((it) => [it.id, it.name]))
@@ -411,7 +411,7 @@ export function RunsPage() {
     toast('Making the report. This can take a minute.')
     fleetCalls.report(holderFor(`report:${key}`), key).then(
       (r) => watchReport(r.job),
-      (e: unknown) => toast(e instanceof ApiError ? e.message : 'The request failed', 'error')
+      (e: unknown) => toast(e instanceof Error ? e.message : 'The request failed', 'error')
     )
   }
 
@@ -422,7 +422,7 @@ export function RunsPage() {
         <div className="rn-chips" role="group" aria-label="Filter by state">
           {CHIPS.map((c) => (
             <button key={c.id} type="button" className="rz-chip" aria-pressed={filter.chip === c.id} onClick={() => setFilter({ ...filter, chip: c.id })}>
-              {c.label}<span className="rz-chip__count">{counts[c.id]}</span>
+              {c.label}{data && <span className="rz-chip__count">{counts[c.id]}</span>}
             </button>
           ))}
         </div>
@@ -441,7 +441,7 @@ export function RunsPage() {
         <button type="button" className="rz-btn rz-btn--secondary rn-desktop-only" disabled={!canRename} title={canRename ? 'Name the ticked run' : 'Tick one saved run to name it'} onClick={() => setDialog('rename')}><I.Pencil className="rz-icon" aria-hidden />Rename</button>
         <button type="button" className="rz-btn rz-btn--secondary rn-desktop-only" disabled={againTicked.length === 0} title={againTicked.length ? 'Queue the ticked runs again, on this PC or on the Fleet' : 'Tick runs that can be queued again'} onClick={() => queueAgainFor(againTicked)}><I.ListPlus className="rz-icon" aria-hidden />Queue again</button>
         <button type="button" className="rz-btn rz-btn--secondary rn-desktop-only" disabled={!canRemove} title={canRemove ? 'Remove the ticked runs from the list (their files stay)' : 'Tick runs that are not running to remove them from the list'} onClick={() => setDialog('remove')}><I.Trash className="rz-icon" aria-hidden />Remove</button>
-        <button type="button" className="rz-btn rz-btn--secondary rn-import" disabled={!local || importing} title={!local ? LOCAL_ONLY_TEXT : importing ? 'Importing the earlier runs' : 'Bring in runs from before the history existed, and the Fleet\'s vast.ai runs'} onClick={importOld}><I.Archive className="rz-icon" aria-hidden />{importing ? 'Importing' : 'Import old runs'}</button>
+        <button type="button" className="rz-btn rz-btn--secondary rn-import" disabled={!local} aria-disabled={importing || undefined} title={!local ? LOCAL_ONLY_TEXT : importing ? 'Importing the earlier runs' : 'Bring in runs from before the history existed, and the Fleet\'s vast.ai runs'} onClick={importOld}><I.Archive className="rz-icon" aria-hidden />{importing ? 'Importing' : 'Import old runs'}</button>
         {COMPARE_READY && (
           <button type="button" className="rz-btn rz-btn--primary rn-desktop-only" disabled={!!compareOff} title={compareOff || 'Compare the ticked runs'} onClick={compare}>
             <I.GitCompare className="rz-icon" aria-hidden />{compareLabel}

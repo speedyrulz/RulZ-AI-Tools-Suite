@@ -41,6 +41,8 @@ It holds these shared pieces (used by both sides, so their names and behaviour a
 - `prepare/ready.json` (written by the PC via the bridge): `{run_token, recipe_hash, render_hash, host, gpu, vram_gb,
   load_seconds, kinds: ["sample","probe"] or ["sample"], time}`; or `prepare/not_ready.json`:
   `{run_token, reason, time}`.
+  - The PC answers not_ready for a `cfg` whose `max_token_length` is not a whole number of 1 or more (it is part of the
+    embeds' file names here), and writes no embed outside its own work folder.
   - The trainer delegates nothing until ready.json matches its run_token, recipe_hash and render_hash.
   - A ready.json that matches wins over a stale not_ready.json left by an earlier attempt (the helper retries a failed
     preparation, and the trainer ignores not_ready.json once a matching ready.json exists).

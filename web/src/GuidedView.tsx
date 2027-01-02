@@ -225,7 +225,9 @@ export function GuidedView({ cat, remember }: { cat: GuideCatalog; remember: () 
     const go = (text: string) => <button type="button" className="rz-btn rz-btn--secondary" onClick={() => void doConfirm()}>{text}</button>
     switch (confirm.kind) {
       case 'goal':
-        return <Dialog title={`Set up again: ${confirm.title}?`} desc="This puts the goal's recommended settings back over the ones it sets. Undo takes it back." onClose={close} foot={<>{keep}{go('Set up again')}</>} />
+        return confirm.id === g.goal
+          ? <Dialog title={`Set up again: ${confirm.title}?`} desc="This puts the goal's recommended settings back over the ones it sets. Undo takes it back." onClose={close} foot={<>{keep}{go('Set up again')}</>} />
+          : <Dialog title={`Set up for ${confirm.title}?`} desc="This puts the goal's recommended settings over yours, for the ones it sets. Undo takes it back." onClose={close} foot={<>{keep}{go('Set up')}</>} />
       case 'apply':
         return <Dialog title="Put the recommendations over your values?" desc={`You set ${confirm.yours.join(', ')}. Apply recommended puts the recommendation over ${confirm.yours.length === 1 ? 'it' : 'them'}. Undo takes it back.`} onClose={close} foot={<>{keep}{go('Apply anyway')}</>} />
       case 'recipe':

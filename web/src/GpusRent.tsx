@@ -10,8 +10,8 @@ import { useMedia, PHONE_QUERY } from './useMedia'
 import { toast } from './toast'
 import { useKept } from './kept'
 import {
-  changedCount, errorText, fitBadge, groupFilters, hoursText, intentText, isChanged, localGate, marginMark, needsText, offerFacts, offerTitle, orderOffers, parseBound,
-  isRentOpen, perHour, pressNote, previewLines, RENT_OPEN_TEXT, RENT_SENDING, RENTALS_UNREADABLE_TEXT, SEARCH_AGAIN_TEXT, rentGate, rentLockAfter, setFilter, sshText, toggleIn, usd
+  changedCount, errorText, fitBadge, groupFilters, intentText, isChanged, localGate, marginMark, needsText, offerFacts, offerTitle, orderOffers, parseBound,
+  isRentOpen, perHour, pressNote, previewLines, RENT_OPEN_TEXT, RENT_SENDING, RENTALS_UNREADABLE_TEXT, SEARCH_AGAIN_TEXT, rentGate, rentLockAfter, setFilter, sshText, toggleIn
 } from './gpusModel'
 import type { FilterDef, FilterValues, FiltersAnswer, Intent, Offer, OffersAnswer, RentPreview } from './gpusModel'
 import { addSshKey, checkIntent, dismissIntent, markStarting, rent, rentPreview, savePrefs, searchOffers, setRentLock, useFilters, useRentLock } from './useGpus'
@@ -384,7 +384,7 @@ export function RentDialog({ offer, onClose, onRented, onSearchAgain, onChanged 
   return (
     <Dialog
       title={`Rent ${offerTitle(offer)}?`}
-      desc="It starts billing at once and keeps billing until you stop or destroy it."
+      desc="It starts billing at once."
       onClose={() => { if (!busy) onClose() }}
       foot={<>
         {note?.stale && <button type="button" className="rz-btn rz-btn--secondary" onClick={onSearchAgain}>Search again</button>}
@@ -400,8 +400,7 @@ export function RentDialog({ offer, onClose, onRented, onSearchAgain, onChanged 
         {p && (
           <>
             <ul className="gp-list">{lines.map((l) => <li key={l}>{l}</li>)}</ul>
-            {p.hours_after != null && <p className="gp-small rz-muted">With it, your credit lasts about {hoursText(p.hours_after)}. Credit {usd(p.credit)}.</p>}
-            {p.no_timer_note && <p className="gp-small rz-muted" data-timer="info">{p.no_timer_note}</p>}
+            {p.no_timer_note ? <p className="gp-small rz-muted" data-timer="info">{p.no_timer_note}</p> : <p className="gp-small rz-muted">{p.billing_note}</p>}
             {isBid && (
               <label className="gp-f"><span>Your bid ($ per hour for the GPU; at least {perHour(p.min_bid)})</span>
                 <div className="gp-pair"><input className="rz-input gp-num" inputMode="decimal" value={bid} onChange={(e) => setBid(e.target.value)} />

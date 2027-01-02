@@ -134,6 +134,7 @@ What the frame needs (the rail's running card and disk line). Every field is alw
   or `critical`.
 - `credit`: `{"dollars": 12.34, "hours_left": 40.5}` when this PC has a vast.ai account and something is billed, else
   null. On an instance always null.
+- `queue`: null while the queue's file cannot be read (another program holds it, or it is damaged).
 
 ### Run address
 
@@ -657,6 +658,7 @@ before anything is deleted. A folder is **kept** when:
 - a run that is running or waiting in the queue uses its job name (`Hooks.busy_job_names`);
 - it holds other job folders (a `status.json` below it);
 - the run came from a vast.ai instance: its downloaded files are removed on the GPUs page.
+- the queue's file cannot be read, so a waiting run may use the folder (`runremove.QUEUE_UNREAD`).
 
 Refused whole: `"files"` that is not true or false, a plan that does not hold a token for each id (400); a race
 configuration (409 `race_config`); a vast.ai or queue row (409 `state`); a server without the delete hook (503). The
@@ -724,6 +726,9 @@ the `current` topic, which the list lays over its row.
     warning banners: `side_job_error` (a save, a probe or a sample round that failed while training went on; the trainer
     drops it once the same job works again) and `training_notice` (the settings of this run that are off or have no
     effect, and why).
+  - `side_job_error` can hold several errors, joined with ` | `. `training_notice` is one text made of sentences. Both
+    keys are absent when there is nothing to say. A vast.ai run's status carries both; the view of one race
+    configuration does not, the race's own view does.
   - The best likeness is the controller's (`likeness.best`), else the highest combined score of the probes (a race has no
     best of the controller's own). The Overview and the Best chip of Charts take it from the same place (`likenessNow`).
 - `record`: for a `history:` run, the record without `config_all`: `identity`, `probes`, `probe_raw`, `sweeps`,
@@ -802,7 +807,7 @@ default]}` (`history.full_config`). The page labels keys with `/api/v1/schema`.
 | `POST /api/v1/runs/remove` `{"ids": [...]}` | Remove from the list; the files stay (since 4.136.1 a `local:` row too; see "Removing runs from the list" below). Answer `{"ok": true, "removed": N, "skipped": [{"id", "why"}]}`. The page asks first |
 | `POST /api/v1/runs/remove-plan` `{"ids": [...]}` | What Remove **with the files** would do to each run, changing nothing (since 4.137.0; "Removing runs with their files" below) |
 | `POST /api/v1/runs/remove` `{"ids", "files": true, "plan": {id: token}}` | Remove from the list and delete the job folders the plan named (since 4.137.0). Answer `{"ok", "removed", "skipped", "failed", "deleted": {"folders", "bytes", "recycled"}}` |
-| `POST /api/v1/runs/{id}/trim` `{"keep": N, "apply": false}` | Keep newest N (`trim.trim_checkpoints`): `apply: false` answers the plan (files, bytes, refusal), `apply: true` moves them. The page shows the plan before it applies; its button is off while the number's box is empty |
+| `POST /api/v1/runs/{id}/trim` `{"keep": N, "apply": false}` | Keep newest N (`trim.trim_checkpoints`): `apply: false` answers the plan (files, bytes, refusal), `apply: true` moves them. The page shows the plan before it applies; its button is off while the number's box is empty. 409 `state` while the queue's file cannot be read |
 | `POST /api/v1/runs/{id}/report` | the run report (`runreport.generate`) into the run folder; answers the files' URLs |
 | `GET /api/v1/runs/{id}/likeness.xlsx` | the likeness spreadsheet (`likeness_export.export`), for a run with probes |
 | `POST /api/v1/runs/{id}/comfyui` `{"name", "how"?: "replace"\|"both"}` | Copy to ComfyUI, as the classic Files box does: `{"result": "copied"\|"same", "targets", "copied", "note"}` (`copied`: the files it wrote; the page words it as the classic: "Copied X to <folder>" or "Already in ComfyUI: X", then the `note`). With the info card on, also `"card": {"written": bool, "note": str}` (see "The info card" below); the page shows `card.note` as its own toast |
@@ -859,6 +864,8 @@ Model card are phase 4.
     new route. New notification events `test_finished` and `test_failed` (local, ticked in a new channel; a saved
     channel keeps its own list); neither carries a picture, a link or an error's own words (those are in `note`). A
     finished run that is not tested has the reason in its own message.
+  - Two more local events, ticked in a new channel: `queue_paused` (a run could not start, so the queue paused) and
+    `autostop_failed` (an instance could not stop itself after its runs; told once while the stop is tried again).
   - `gpu_busy_warn_gb` (0 to 64, 0 = off): a GPU the run uses on which other programs hold that many GB or more (MiB /
     1024, from `nvidia-smi`, matched to `cuda:N` by PCI bus id) gives a warning, never a refusal. It is a `warning`
     entry (`blocks: []`) in `GET /api/v1/draft/summary`'s `issues` (from the last GPU sample, none older than 30 s; with
@@ -2388,9 +2395,9 @@ after `blind` and before the catch-all. This section is the whole contract for t
   instances, ssh route, launch). `None`: every `/api/v1/tests` route answers 503 `tester`. `scripts/demo_runs.py` gives
   one rooted in its own folder.
 - `tests/test_test_routes.py` checks that the classic tab calls `lt_form_spec`, `lt_start_local`, `lt_start_remote` and
-  `lt_stop_test`, and no longer `lt_start`, `lt_remote_start`, `lt_stop` or `lt_remote_stop` itself. It also checks that
-  the routes call the same functions, and that a start refused for a live test, a GPU held by training, a GPU held by
-  intruder reduction, or a busy model cleanup gives the same words both ways.
+  `lt_stop_test`, and no longer `lt_start`, `lt_stop` or `lt_remote_stop` itself. It also checks that the routes
+  call the same functions, and that a start refused for a live test, a GPU held by training, a GPU held by intruder
+  reduction, or a busy model cleanup gives the same words both ways.
 - Start on an instance makes the test id on this PC and sends it in the spec (`rulz_agent test-start` honours it).
   - No ssh route (nothing was sent), the precheck, or the instance's own refusal: "Not started: ...".
   - The start's answer was lost (ssh 255, timeout 124, or an exception), or a success came back that cannot be read:

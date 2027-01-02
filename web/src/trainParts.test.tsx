@@ -222,7 +222,9 @@ describe('the ticket', () => {
   it('sending: Start says it is starting, and no button can be pressed twice', () => {
     document.body.innerHTML = html(createElement(SummaryPanel, { st: st(ready), a: { ...actions, busy: 'start' } }), ctx({ draft: withData(guidedDraftFixture()) }))
     expect(document.querySelector('.sp-start')!.textContent).toBe('Starting...')
-    for (const sel of ['.sp-start', '.sp-queue', '.sp-send', '.sp-colab']) expect(document.querySelector<HTMLButtonElement>(sel)!.disabled).toBe(true)
+    // (the two that act are off with aria-disabled, so the pressed one keeps the focus; useActions takes one press at a time)
+    for (const sel of ['.sp-start', '.sp-queue']) expect(document.querySelector(sel)!.getAttribute('aria-disabled')).toBe('true')
+    for (const sel of ['.sp-send', '.sp-colab']) expect(document.querySelector<HTMLButtonElement>(sel)!.disabled).toBe(true)
     document.body.innerHTML = html(createElement(SummaryPanel, { st: st(ready), a: { ...actions, busy: 'queue' } }), ctx({ draft: withData(guidedDraftFixture()) }))
     expect(document.querySelector('.sp-queue')!.textContent).toBe('Adding...')
   })

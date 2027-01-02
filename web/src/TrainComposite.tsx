@@ -4,7 +4,7 @@ import { useEffect, useId, useMemo, useRef, useState, type FocusEvent, type RefO
 import * as I from './icons'
 import { draftStore, useDatasets } from './trainData'
 import {
-  editorShouldTake, expertOptions, moveRow, newPair, normPath, numText, pairValue, parseNumberText, raceOffer, raceRowsFromValue, raceSpecs, raceValueFromRows,
+  editorShouldTake, expertOptions, moveRow, newPair, normPath, numText, pairValue, raceOffer, readNumber, raceRowsFromValue, raceSpecs, raceValueFromRows,
   sameValue, setRowMember, tickDataset, untickDataset, type PairSpec, type RacePair
 } from './trainModel'
 import { BufferedBox, KeyText, Switch, TickBox, useHold, useKeepRows, useReset, useTrain, valueOf } from './trainCtx'
@@ -70,9 +70,10 @@ function RowNumber({ path, member, label, min, step, value, integer, off }: { pa
         invalid={bad != null}
         disabled={off}
         onRevert={() => setBad(null)}
-        onText={(t, badInput) => {
-          const p = badInput ? 'bad' : parseNumberText(t)
-          if (p === 'bad') return setBad('That is not a number.')
+        onText={(t) => {
+          const r = readNumber(t, { integer, min })
+          if ('why' in r) return setBad(r.why)
+          const p = r.value
           if (p == null && member === 'repeats') return setBad('Repeats needs a number: 1 or more.')
           setBad(null)
           draftStore.set('datasets', setRowMember(valueOf(ctx, 'datasets'), path, member, p), true)
@@ -306,7 +307,7 @@ function PairControl({ spec, pair, row, enabled, error, onChange }: { spec: Pair
           value={pair.text}
           disabled={!enabled}
           invalid={error}
-          onText={(t, bad) => onChange({ text: bad ? 'x' : t }, true)}
+          onText={(t) => onChange({ text: t }, true)}
         />
       )
   }
@@ -450,7 +451,7 @@ interface LocalMerge {
 
 /** What is wrong with a strength text, or null. An emptied box is a strength of none (null), which the server's checks name. */
 function strengthError(text: string): string | null {
-  return parseNumberText(text) === 'bad' ? 'The strength is not a number.' : null
+  return 'why' in readNumber(text) ? 'The strength is not a number.' : null
 }
 
 export function MergeBody({ enabled }: { enabled: boolean }) {
@@ -491,9 +492,9 @@ export function MergeBody({ enabled }: { enabled: boolean }) {
     setRows(next)
     const out: MergeRow[] = []
     for (const r of next) {
-      const s = parseNumberText(r.strength)
-      if (s === 'bad') return
-      out.push({ path: r.path, strength: s, expert: r.expert })
+      const s = readNumber(r.strength)
+      if ('why' in s) return
+      out.push({ path: r.path, strength: s.value, expert: r.expert })
     }
     last.current = out
     draftStore.set('merge_loras', out, typed)
@@ -513,7 +514,7 @@ export function MergeBody({ enabled }: { enabled: boolean }) {
             <div className="tf-merge__row">
               <BufferedBox label={`LoRA file ${i + 1}`} placeholder="Path of a LoRA file" mono value={r.path} disabled={!enabled} className="tf-merge__path" onText={(t) => edit(i, { path: t })} />
               <BrowseButton kind="file" label={`LoRA file ${i + 1}`} value={r.path} disabled={!enabled} onPick={(v) => edit(i, { path: v }, false)} />
-              <BufferedBox type="number" label={`Strength of LoRA ${i + 1}`} describedBy={why ? `${uid}-s${r.id}` : undefined} min={-10} max={10} step={0.05} value={r.strength} disabled={!enabled} invalid={why != null} className="tf-merge__str" onText={(t, bad) => edit(i, { strength: bad ? 'x' : t })} />
+              <BufferedBox type="number" label={`Strength of LoRA ${i + 1}`} describedBy={why ? `${uid}-s${r.id}` : undefined} min={-10} max={10} step={0.05} value={r.strength} disabled={!enabled} invalid={why != null} className="tf-merge__str" onText={(t) => edit(i, { strength: t })} />
               {experts && (
                 <select className="rz-select tf-in tf-merge__exp" aria-label={`Expert of LoRA ${i + 1}`} disabled={!enabled} value={r.expert} onChange={(e) => edit(i, { expert: e.target.value }, false)}>
                   {expertOpts.map((o) => <option key={String(o[0])} value={String(o[0])}>{o[1]}</option>)}

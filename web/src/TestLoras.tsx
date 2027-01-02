@@ -136,6 +136,7 @@ export function TestLorasPanel({ runs, step, search, onClose }: { runs: PanelRun
   const fromDrive = !!built && hasDrivePick(built.draft)
   // one start at a time fetches from Google Drive onto an instance
   const driveBusy = fromDrive && fetches.starts.some((s) => !s.gone && s.job.instance === target && startRunning(s.job))
+  const whyOff = built?.problems[0] ?? (check.error ? `The check failed: ${check.error}` : answer?.refusal)
   const canStart = ready && !!built && !built.problems.length && !!answer?.ok && !check.busy && !starting && !driveBusy
 
   const start = async () => {
@@ -412,7 +413,6 @@ export function TestLorasPanel({ runs, step, search, onClose }: { runs: PanelRun
                 {answer && (
                   <>
                     <p className="tl-count"><b>{answer.estimate || `${answer.pictures} picture${answer.pictures === 1 ? '' : 's'}`}</b></p>
-                    {answer.refusal && <p className="cp-err" role="alert">{answer.refusal}</p>}
                     {driverLines(answer.driver).map((l, i) => <p key={i} className="cp-hint tl-driver">{l}</p>)}
                   </>
                 )}
@@ -453,7 +453,9 @@ export function TestLorasPanel({ runs, step, search, onClose }: { runs: PanelRun
           )}
           {starting && <p className="bc-note" role="status">Starting the test. Wait for the answer: this panel stays open until it comes.</p>}
           {driveBusy && <p className="bc-note" role="status">A test is already on its way to this instance: wait until it has started, or cancel it.</p>}
-          <button type="button" className="rz-btn rz-btn--primary" disabled={!canStart} onClick={() => { void start() }}>
+          {/* why Start is off, beside it: the list above scrolls out of sight */}
+          {whyOff && <p className="cp-err" id="tl-why" role={answer?.refusal ? 'alert' : undefined}>{whyOff}</p>}
+          <button type="button" className="rz-btn rz-btn--primary" disabled={!canStart} aria-describedby={whyOff ? 'tl-why' : undefined} onClick={() => { void start() }}>
             <I.Play className="rz-icon" aria-hidden />{starting ? 'Starting...' : 'Start'}
           </button>
         </div>

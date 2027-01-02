@@ -7611,7 +7611,9 @@ class Trainer(RaceParallelMixin):
         if self.region_watch_off:
             return None
         steer = cfg.region_steer_settings()
-        watch = regionwatch.RegionWatch(items, self.job_dir, resume=bool(cfg.resume_state) and step > 0, steer=steer)
+        resume = bool(cfg.resume_state) and step > 0
+        watch = regionwatch.RegionWatch(items, self.job_dir, resume=resume, steer=steer,
+                                        resume_step=step if resume else None)
         rules = [] if not watch.steer else [text for text, on in (
             (f"cap {steer['cap']:g}", steer["cap"] > 0), (f"ahead {steer['ahead']:g}", steer["ahead"] > 0),
             (f"boost {steer['boost']:g}", steer["boost"] > 0), (f"prior {steer['prior']:g}", steer["prior"] > 0),

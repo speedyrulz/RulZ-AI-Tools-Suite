@@ -182,7 +182,7 @@ def test_a_load_that_fails_changes_nothing_and_appends_nothing(train, tmp_path, 
     was = train.get()
     r = train.post("/draft/load", path=str(p))
     assert r.status_code == 400 and r.json()["error"] == "config", r.text
-    start = {"missing": "Could not load config: [Errno 2] No such file or directory: ",
+    start = {"missing": f"There is no file {p}. Check the path, or pick one from the list.",
              "not_yaml": "Could not load config: while parsing a flow node\nexpected the node content",
              # (the classic page says "invalid literal for int() with base 10: 'abc'": the headless form's Rank
              # reads the text as a float first; reported, not changed in stage 3a)

@@ -7,7 +7,7 @@ import { draftStore } from './trainData'
 import { JobBar, PlanDialog } from './DatasetParts'
 import { useJobStore } from './useDatasets'
 import type { JobStore } from './datasetStore'
-import { FINDING_LABEL, countOf, dsPath, errText, moveErrors, plural, thumbUrl, worstFirst, type CaptionFindings, type CheckReport, type LookData, type LookMode, type MoveAnswer, type NearDupGroup, type Plan } from './datasetModel'
+import { FINDING_LABEL, countOf, dsPath, errText, moveErrors, picturesPath, plural, thumbUrl, worstFirst, type CaptionFindings, type CheckReport, type LookData, type LookMode, type MoveAnswer, type NearDupGroup, type PicturesAnswer, type Plan } from './datasetModel'
 
 function entriesOf(v: unknown): [string, string][] {
   if (!v) return []
@@ -18,8 +18,11 @@ function entriesOf(v: unknown): [string, string][] {
 
 // ---------------------------------------------------------------- check
 
+/** How many pictures have no caption (the pictures route counts them): null while it reads, or 'failed'. */
+type Missing = number | null | 'failed'
+
 /** The caption findings: worked out at every read, so there with or without a saved check. */
-function CaptionsBlock({ found, onShow }: { found: CaptionFindings; onShow: (names: string[]) => void }) {
+function CaptionsBlock({ found, missing, onShow, onNoCaption }: { found: CaptionFindings; missing: Missing; onShow: (names: string[]) => void; onNoCaption: () => void }) {
   const rows: { key: string; title: string; text: string; pictures: string[] }[] = [
     ...found.repeated.map((r, i) => ({ key: `r${i}`, title: `Same caption on ${plural(r.pictures.length, 'picture')}`, text: r.text, pictures: r.pictures })),
     ...(found.too_long.length ? [{ key: 'long', title: 'Probably too long', text: `${plural(found.too_long.length, 'caption')} may be cut off: the model reads about ${found.limit} tokens.`, pictures: found.too_long.map((t) => t.name) }] : []),
@@ -29,8 +32,15 @@ function CaptionsBlock({ found, onShow }: { found: CaptionFindings; onShow: (nam
     <div className="ds-caps">
       <h2 className="ds-h3">Captions</h2>
       <p className="rz-muted">Read from the caption files now; no model is needed. Token counts are estimates.</p>
-      {rows.length === 0 && <p className="ds-ok"><I.Check className="rz-icon" aria-hidden />No caption problems found.</p>}
+      {missing === 'failed' && <p className="ds-note"><I.Warn className="rz-icon" aria-hidden />The pictures without a caption could not be counted.</p>}
+      {rows.length === 0 && missing === 0 && <p className="ds-ok"><I.Check className="rz-icon" aria-hidden />No caption problems found.</p>}
       <ul className="ds-find">
+        {typeof missing === 'number' && missing > 0 && (
+          <li className="ds-find__item">
+            <span className="ds-find__text"><I.Warn className="rz-icon" aria-hidden /><span><b>No caption: </b>{plural(missing, 'picture')}.</span></span>
+            <button type="button" className="rz-btn rz-btn--ghost rz-btn--sm" onClick={onNoCaption}>Show {plural(missing, 'picture')}</button>
+          </li>
+        )}
         {rows.map((r) => (
           <li key={r.key} className="ds-find__item">
             <span className="ds-find__text"><I.Warn className="rz-icon" aria-hidden /><span><b>{r.title}: </b>{r.text}</span></span>
@@ -42,9 +52,10 @@ function CaptionsBlock({ found, onShow }: { found: CaptionFindings; onShow: (nam
   )
 }
 
-export function CheckPanel({ id, store, inUse, onShow, onChanged }: { id: string; store: JobStore; inUse: string | null; onShow: (names: string[]) => void; onChanged: () => void }) {
+export function CheckPanel({ id, store, inUse, onShow, onNoCaption, onChanged }: { id: string; store: JobStore; inUse: string | null; onShow: (names: string[]) => void; /** Show the pictures with no caption on the Pictures tab. */ onNoCaption: () => void; onChanged: () => void }) {
   const [report, setReport] = useState<CheckReport | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [missing, setMissing] = useState<Missing>(null)
   const [tick, setTick] = useState(0)
   const [keep, setKeep] = useState<Record<number, string>>({})
   const [plan, setPlan] = useState<Plan | null>(null)
@@ -55,6 +66,8 @@ export function CheckPanel({ id, store, inUse, onShow, onChanged }: { id: string
     getJson<CheckReport>(dsPath(id, '/check'))
       .then((r) => { if (!dead) { setReport(r); setKeep({}); setError(null) } })
       .catch((e: unknown) => { if (!dead) setError(errText(e, 'The check could not be read')) })
+    getJson<PicturesAnswer>(picturesPath(id, 0, 1, '', 'no_caption'))
+      .then((r) => { if (!dead) setMissing(r.matching ?? 'failed') }, () => { if (!dead) setMissing('failed') })
     return () => { dead = true }
   }, [id, tick])
   const run = async () => {
@@ -144,7 +157,7 @@ export function CheckPanel({ id, store, inUse, onShow, onChanged }: { id: string
           )}
         </>
       )}
-      {report?.captions && <CaptionsBlock found={report.captions} onShow={onShow} />}
+      {report?.captions && <CaptionsBlock found={report.captions} missing={missing} onShow={onShow} onNoCaption={onNoCaption} />}
       {plan && (
         <PlanDialog title={`Move ${plural(plan.count ?? moveCount, 'picture')} out?`} plan={plan} what="pictures" names={plan.names}
           lead={plan.text ? [] : ['These pictures are moved into the excluded_by_look folder inside the dataset. Nothing is deleted, and they are removed from the face and body reference lists. "Move all back" in the Look panel returns them.']}

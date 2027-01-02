@@ -72,7 +72,7 @@ export function KeyRow({ def, st, onChanged, removeNote = KEYS_REMOVE_WARNING }:
         <span className="kd-row__name">{def.label}</span>
         <span className={`rz-badge rz-badge--sm${st.set ? ' rz-badge--ok' : ''}`}>{st.set ? 'Set' : 'Not set'}</span>
       </div>
-      <p className="cv-hint kd-line">{st.line}</p>
+      {!(st.set === false && /not set\.?$/i.test(st.line)) && <p className="cv-hint kd-line">{st.line}</p>}
       <div className="kd-row__ctl">
         <input
           className="rz-input kd-input"

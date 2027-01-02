@@ -95,7 +95,7 @@ describe('the send dialog with files of Google Drive', () => {
     expect(section('Model files')!.textContent).toContain('anna.safetensors')
     expect(document.querySelector('.sd-block')!.textContent).toContain('anna: its zip is in Google Drive, which is not connected')
     expect(send().disabled).toBe(true)
-    expect(document.querySelector('.sd-prev > .sd-why')!.textContent).toBe('anna: its zip is in Google Drive, which is not connected')
+    expect(document.querySelector('.rz-dialog__foot .sd-why')!.textContent).toBe('anna: its zip is in Google Drive, which is not connected')
   })
 
   it('words a blocker of a dataset with its name, and leaves the known reasons as they were', () => {

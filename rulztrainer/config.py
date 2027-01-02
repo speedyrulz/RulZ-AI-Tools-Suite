@@ -1487,7 +1487,8 @@ class TrainConfig:
     # frees about tokens x hidden x 2 bytes per checkpointed block for more kept blocks or less block swap
     activation_offload: bool = False
     # checkpointed blocks keep their attention kernel's outputs (selective activation checkpointing), so the backward's
-    # recompute skips attention; same gradients, more memory per checkpointed block (experimental; 2.5 to 5.8% faster on an RTX 5090, see README)
+    # recompute skips attention; same gradients, more memory per checkpointed block (experimental; 2.5 to 5.8% faster on
+    # an RTX 5090, see README)
     checkpoint_save_attention: bool = False
     # MiniMax H3 (and P-H3-Image, MiniMax-H3-Image): the feed-forward layers run over this many tokens at a time in
     # training, each piece recomputed on its own in the backward, so the layer's temporaries (about 1.2 GB at 10k
