@@ -175,6 +175,9 @@ def register(api, ui, *, json_body, read_json, no_store: dict) -> None:
             kind, where, fail = "path", path, "Could not load config"
             try:
                 cfg, missing, unknown = TrainConfig.load_report(path)
+            except FileNotFoundError as e:
+                raise ApiError(400, "config", f"There is no file {path}. Check the path, or pick one from the "
+                                              "list.") from e
             except Exception as e:  # noqa: BLE001 - a file that cannot be read or is not a config: nothing changed
                 raise ApiError(400, "config", f"{fail}: {e}") from e
             run_as, run_note = configfiles.read_run_set(path)  # (the run-set file beside it: part of this one Load)

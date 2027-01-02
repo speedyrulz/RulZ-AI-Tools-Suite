@@ -1,7 +1,6 @@
 """The webui group of the audit of 2027-01-02: the run queue, the rented instance's own stop, what is unreadable read as
 empty, messages about a paused queue, and a start that is refused or half done."""
 import json
-import os
 import re
 import subprocess
 import sys

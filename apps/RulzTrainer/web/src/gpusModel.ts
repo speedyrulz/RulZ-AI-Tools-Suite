@@ -876,7 +876,7 @@ export function isRentOpen(e: unknown): boolean {
 /** The rent confirm's lines: price, disk, what the credit lasts, then the warnings. */
 export function previewLines(p: RentPreview): string[] {
   const out: string[] = []
-  out.push(`${perHour(p.price_per_hour)} with ${p.disk_gb} GB of disk (${usd(p.per_day)} a day). ${p.billing_note}`)
+  out.push(`${perHour(p.price_per_hour)} with ${p.disk_gb} GB of disk (${usd(p.per_day)} a day).`)
   if (p.credit != null) {
     const after = p.hours_after != null ? ` Your credit lasts about ${hoursText(p.hours_after)} with it running` : ''
     out.push(`Credit ${usd(p.credit)}; now billing ${perHour(p.burn_per_hour)}.${after}${after ? '.' : ''}`)

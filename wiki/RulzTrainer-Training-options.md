@@ -757,6 +757,9 @@ training, picked greedily by the likeness probes at `soup_strengths` (1.0, 1.15,
 exact) as `<job>_soup.safetensors`. `scripts/soup.py` makes the plain average without the model. In the new UI, seed
 soup is also on the Compare page (**Average**). See [Character LoRAs](RulzTrainer-Character-LoRAs).
 
+A LoCon file (one that also trains convolutions larger than 1 x 1) is refused, here and in post-hoc EMA. A file that fits
+no layer of the run's model stops the run before anything renders.
+
 </details>
 
 ## Second stage: likeness reward fine-tuning
@@ -838,7 +841,7 @@ The everyday settings with their config names and defaults, for anyone who edits
 | `max_grad_norm` | 1.0 | Gradient clip (Hull has its own clip, `hull_clip`). |
 | `warmup_steps` | 50 | Steps of warm-up (`warmup_fraction` replaces it when above 0). |
 | `lora_rank`, `lora_alpha` | 16, 16 | LoRA size and scale (see [Adapter](#adapter)). |
-| `lora_dropout` | 0.0 | Dropout inside the LoRA. HRA refuses a value above 0. |
+| `lora_dropout` | 0.0 | Dropout inside the LoRA. It acts on LoRA, OFT + LoRA, LoRA + LoKr, OFT + LoRA + LoKr, DeLoRA and PSOFT. With LoKr, LoHa, GLoRA, OFT, BOFT and OFT + LoKr it does nothing, and the run says so. HRA refuses a value above 0. |
 | `module_dropout` | 0.0 | Skips whole LoRA layers at random on each batch, 0 to 0.9 (see [Module dropout](#module-dropout-41200)). |
 | `lora_targets`, `lora_blocks` | empty | Which layer groups and which blocks train (for example `0-41`, `21-41`, `10-31,40`, `even`, `odd`, `all` or `none`). Empty means the model's own default groups and all blocks. |
 | `train_text_embedder` | off | Also trains the small text projection inside the model. Refused on SDXL, Anima, LTX-2.3, LTX-2.5, Wan 2.2 A14B and Ostris MGIT. |
@@ -1730,6 +1733,9 @@ picture is then compared with its own first sweep.
 **Why hold photos out.** A training picture getting better only shows that the model fits that picture. A photo the
 model never trained on getting better shows it has learned the person. The difference between the two is memorising.
 The log gives both, per part, after every sweep.
+
+**After a resume from an older step** the sweeps made after that step are dropped, with the best score and the patience
+they counted. The region watch drops its later epochs and steering weights in the same way. The log says how many.
 
 </details>
 
@@ -2780,6 +2786,8 @@ When you have a config ready, the check run cases `ltx23_stills` and `ltx23_clip
   - The text encoder is Gemma 3 12B from Comfy-Org/ltx-2: fp8_scaled 13.2 GB (default), bf16 24.4 GB or fp4_mixed 9.4
     GB; the tokenizer is rebuilt from that file.
   - The nvfp4 file and LTX-2.0 are refused.
+  - `model_path` and `sample_model_path` take a local file or folder, `Lightricks/LTX-2.3` or `Lightricks/LTX-2.3-fp8`.
+    Anything else is an error that names the setting.
 - **LTX-2.5 files.** Only the gated diffusers repo Lightricks/LTX-2.5-Diffusers (`model_source: hf`).
   - Accept the licence on Hugging Face and run `hf auth login` before the first download. Choosing LTX-2.5 in the
     WebUI switches to Hugging Face and hides the single-file fields.

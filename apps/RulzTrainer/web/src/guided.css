@@ -276,6 +276,15 @@ button.sp-part__b:hover { background: var(--hover); }
   .tp-page { padding-top: var(--space-5); gap: var(--space-4); }
 }
 
+/* A window under 800 px: the ticket scrolls as one, so its list is not left a strip over the buttons. What holds Start and
+   Start itself stay in view; the other ways (two rows of 56 px) come into view at the end, or when one has the focus */
+@media (max-height: 799.98px) and (min-width: 1240px) {
+  .tp-sum .sp { overflow: auto; }
+  .tp-sum .sp-scroll { flex: none; overflow: visible; }
+  .tp-sum .sp-foot { position: sticky; bottom: calc(-1 * (2 * 56px + var(--space-2) + var(--space-2\.5) + var(--space-5))); z-index: 1; background: var(--panel); }
+  .tp-sum .sp-foot:has(.sp-pair :focus-visible) { bottom: 0; }
+}
+
 /* ---------- the bar and the sheet: any window that has the narrow rail (below 1240 px), and a phone ---------- */
 /* toasts keep clear of Start: beside the ticket's column; over the bar where the ticket is one; at the top while its sheet is open */
 body:has(.tp-sum) .rz-toasts { right: calc(380px + var(--space-8) + var(--space-4)); }

@@ -68,6 +68,47 @@ export function parseNumberText(text: string): number | null | 'bad' {
   return Number.isFinite(n) ? n : 'bad'
 }
 
+/** What a number box takes: a whole number or any, and its lowest value (`above`: more than it). */
+export interface NumberRule {
+  integer?: boolean
+  min?: number
+  above?: number
+}
+
+/** The lowest values the settings' own checks name where the control carries no `min`. */
+const LOWEST: Record<string, NumberRule> = { steps: { min: 0 }, batch_size: { min: 1 }, gradient_accumulation: { min: 1 }, learning_rate: { min: 0 }, lora_alpha: { above: 0 }, timestep_shift: { above: 0 } }
+
+export function numberRule(key: string, setting: SchemaSetting | undefined, spec: ControlSpec | undefined): NumberRule {
+  return { integer: setting?.type === 'int', ...LOWEST[key], ...(spec?.min != null ? { min: spec.min } : {}) }
+}
+
+/** Why a number is not one the box takes, or null. */
+export function numberWhy(n: number, rule: NumberRule): string | null {
+  if (rule.integer && !Number.isInteger(n)) return 'Only whole numbers here.'
+  if (rule.min != null && n < rule.min) return `It must be ${rule.min} or more.`
+  if (rule.above != null && n <= rule.above) return `It must be more than ${rule.above}.`
+  return null
+}
+
+/**
+ * A number box's text as the value to send, or why it is not one. One comma counts as the decimal point; in a box for
+ * whole numbers it is refused ("2,000" may be two thousand or two).
+ */
+export function readNumber(text: string, rule: NumberRule = {}): { value: number | null } | { why: string } {
+  const comma = /^\s*[+-]?\d*,\d*([eE][+-]?\d+)?\s*$/.test(text)
+  if (comma && rule.integer) return { why: 'Only whole numbers here, without a comma.' }
+  const value = parseNumberText(comma ? text.replace(',', '.') : text)
+  if (value === 'bad') return { why: 'That is not a number.' }
+  const why = value == null ? null : numberWhy(value, rule)
+  return why ? { why } : { value }
+}
+
+/** What an emptied number box stands for: the setting's own default, which the run then uses; null when it has none. */
+export function emptyUses(key: string, schema: Schema | null): number | null {
+  const d = schema?.settings.find((s) => s.form_key === key)?.default
+  return typeof d === 'number' ? d : null
+}
+
 /** Only these count as "switched on" for the settings that wait for another (the owner of an experimental extra). */
 export function isOn(v: unknown): boolean {
   if (v === true) return true

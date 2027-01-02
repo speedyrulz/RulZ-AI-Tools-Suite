@@ -4,6 +4,7 @@ import * as I from './icons'
 import { navigate } from './nav'
 import type { StateLook } from './runsModel'
 import { setXMode, useXMode, X_MODE_TIP } from './xaxis'
+import { scaleOf } from './zoom'
 
 const STATE_ICON = { play: I.Play, clock: I.Clock, check: I.Check, stop: I.Stop, error: I.Error } as const
 
@@ -50,12 +51,56 @@ export function menuRows(items: MenuItem[]): MenuItem[] {
   return items.flatMap((it) => (it.sep && it.label ? [{ sep: true, label: '' }, { ...it, sep: false }] : [it]))
 }
 
+/** The room kept between a menu and its button, and between a menu and the window's edge. */
+const MENU_GAP = 6
+const MENU_EDGE = 8
+
+/**
+ * Where a menu goes: on the side it asks for when it fits there, else on the side with more room, never higher than that
+ * room (it then scrolls) and never past the window's edge. All in screen pixels.
+ */
+export function menuPlace(btn: { top: number; bottom: number; left: number; right: number }, size: { width: number; height: number }, win: { width: number; height: number }, want: { up?: boolean; left?: boolean }): { top: number; left: number; maxHeight: number } {
+  const below = win.height - btn.bottom - MENU_GAP - MENU_EDGE
+  const above = btn.top - MENU_GAP - MENU_EDGE
+  const up = want.up ? size.height <= above || above >= below : size.height > below && above > below
+  const maxHeight = Math.max(0, up ? above : below)
+  const left = want.left ? btn.left : btn.right - size.width
+  return {
+    top: up ? btn.top - MENU_GAP - Math.min(size.height, maxHeight) : btn.bottom + MENU_GAP,
+    left: Math.max(MENU_EDGE, Math.min(left, win.width - size.width - MENU_EDGE)),
+    maxHeight
+  }
+}
+
 /** A button that opens a menu (ARIA menu pattern: arrows, Home/End; Escape and a chosen item return focus to the button). */
 export function PopMenu(props: { label: string; icon: keyof typeof I; items: MenuItem[]; align?: 'left' | 'right'; small?: boolean; className?: string; /** A button with this text instead of the icon button. */ text?: string; /** The menu opens above its button. */ up?: boolean; /** Called when the menu is opened. */ onOpen?: () => void; /** The button is off (it opens nothing). */ disabled?: boolean }) {
   const [open, setOpen] = useState(false)
   const root = useRef<HTMLDivElement>(null)
   const btn = useRef<HTMLButtonElement>(null)
   const menu = useRef<HTMLDivElement>(null)
+  // the menu is placed in the window, not in the box that holds its button: a panel that scrolls or clips would cut it off
+  const place = () => {
+    const m = menu.current
+    const b = btn.current
+    if (!m || !b) return
+    const scale = scaleOf(b)
+    // (fixed first: inside its box it may be narrower than it is in the window)
+    Object.assign(m.style, { position: 'fixed', left: '0', right: 'auto', bottom: 'auto', overflowY: 'auto', maxWidth: `${(window.innerWidth - 2 * MENU_EDGE) / scale}px` })
+    const size = { width: m.offsetWidth * scale, height: (m.scrollHeight + m.offsetHeight - m.clientHeight) * scale }
+    const at = menuPlace(b.getBoundingClientRect(), size, { width: window.innerWidth, height: window.innerHeight }, { up: props.up, left: props.align === 'left' })
+    Object.assign(m.style, { top: `${at.top / scale}px`, left: `${at.left / scale}px`, maxHeight: `${at.maxHeight / scale}px` })
+  }
+  useLayoutEffect(place)
+  useEffect(() => {
+    if (!open) return
+    window.addEventListener('scroll', place, true)
+    window.addEventListener('resize', place)
+    return () => {
+      window.removeEventListener('scroll', place, true)
+      window.removeEventListener('resize', place)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open])
   useEffect(() => {
     if (!open) return
     menu.current?.querySelector<HTMLElement>('[role="menuitem"]:not([aria-disabled="true"])')?.focus()
@@ -253,8 +298,8 @@ export function useModal(box: RefObject<HTMLElement | null>, onClose: () => void
  * when `step` changes. Without it the pressed button is gone, or React has turned it into the next step's action, which a
  * second Enter would then press unread.
  */
-export function useStepFocus(step: unknown): RefObject<HTMLButtonElement | null> {
-  const to = useRef<HTMLButtonElement>(null)
+export function useStepFocus<T extends HTMLElement = HTMLButtonElement>(step: unknown): RefObject<T | null> {
+  const to = useRef<T>(null)
   const was = useRef(step)
   useLayoutEffect(() => {
     if (was.current === step) return
@@ -266,17 +311,19 @@ export function useStepFocus(step: unknown): RefObject<HTMLButtonElement | null>
 
 /**
  * A modal dialog in the guide's Dialog look. Escape and the scrim close it; for the focus see useModal. `data-autofocus`
- * never goes on a button that removes, stops, replaces or rents something: Enter would do it at once.
+ * never goes on a button that removes, stops, replaces or rents something: Enter would do it at once. `step`: what the
+ * dialog shows now, where it has several steps: the focus goes to the title when it changes (the pressed button is gone).
  */
-export function Dialog(props: { title: string; desc?: string; children?: ReactNode; foot: ReactNode; onClose: () => void }) {
+export function Dialog(props: { title: string; desc?: string; children?: ReactNode; foot: ReactNode; onClose: () => void; step?: string }) {
   const box = useRef<HTMLDivElement>(null)
   useModal(box, props.onClose)
+  const title = useStepFocus<HTMLHeadingElement>(props.step)
   return (
     <div className="rz-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) props.onClose() }}>
       <div className="rz-dialog" role="dialog" aria-modal="true" aria-label={props.title} ref={box}>
         <div className="rz-dialog__head">
           <div>
-            <h2 className="rz-dialog__title">{props.title}</h2>
+            <h2 className="rz-dialog__title" ref={title} tabIndex={props.step == null ? undefined : -1}>{props.title}</h2>
             {props.desc && <p className="rz-dialog__desc">{props.desc}</p>}
           </div>
         </div>

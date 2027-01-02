@@ -377,6 +377,12 @@ def _after_queue_save(action: str, command: str) -> None:
 AFTER_QUEUE = rulz_power.AfterQueue(save=_after_queue_save)  # the one-shot "when the queue is empty" action
 
 
+def after_queue_choose(action: str, command: str) -> None:
+    """The user's choice: saved first, so a choice that could not be kept is not done either. Raises OSError."""
+    _after_queue_save(action, command)
+    AFTER_QUEUE.configure(action, command)
+
+
 def _queue_waiting() -> int:
     """How many runs wait in the queue. A queue file that cannot be read counts as one: runs may be waiting in it, so
     nothing may put this PC to sleep or stop the instance on it."""
@@ -10819,8 +10825,9 @@ def caption_target(image, json_wins: bool) -> tuple[Path, bool]:
     reads. With `json_wins` (the selected model is Ideogram 4, Ideogram 4.6 or FIBO 2.0) a same-name .json when there is one, else
     the .txt; other models always read the .txt, so a .json beside it is left alone."""
     image = Path(image)
-    j = image.with_suffix(".json")
-    return (j, True) if json_wins and j.is_file() else (image.with_suffix(".txt"), False)
+    if json_wins and (j := image.with_suffix(".json")).is_file():
+        return j, True
+    return image.with_suffix(".txt"), False
 
 
 def json_caption_problem(text: str) -> str:
@@ -28170,11 +28177,9 @@ def build_page(local: bool = True):
                         def after_changed(_e=None):
                             if not local:
                                 return
-                            AFTER_QUEUE.configure(after_select.value, after_command.value or "")
                             after_command.visible = after_select.value == "command"
                             try:
-                                rulz_power.save(SETTINGS_FILE, {"action": AFTER_QUEUE.action,
-                                                                "command": AFTER_QUEUE.command})
+                                after_queue_choose(after_select.value, after_command.value or "")
                             except OSError as e:
                                 ui.notify(f"Could not save the setting: {e}", type="negative")
 

@@ -518,7 +518,8 @@ fade: the "model soup" idea (Wortsman et al., 2022), untested here so far.
 
 - List the LoRA files, one per line: different seeds, or a race's `_best` files. They must be LoRA, LoKr or LoHa files of
   the same model. Not OFT, BOFT, DoRA or GLoRA, which change the weights through the base weights and cannot be averaged
-  from the files alone, and not the combined kinds (OFT + LoRA, LoRA + LoKr and so on).
+  from the files alone, and not the combined kinds (OFT + LoRA, LoRA + LoKr and so on). A LoCon file (one that also
+  trains convolutions larger than 1 x 1) is refused too.
 - **Average now** makes the plain average at once (`<job>_soup_plain.safetensors`).
 - **Pick the soup with the probes when I press Start**: Start trains nothing; it scores each file with the likeness
   probes, then adds them best-first, keeping each only when the soup scores at least as well, at strengths 1.0, 1.15

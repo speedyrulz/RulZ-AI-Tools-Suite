@@ -96,19 +96,22 @@ export function SearchPhoneButton() {
 interface Loaded {
   runs: RunRow[]
   topics: IndexTopic[]
+  /** The lists that could not be read: a search that finds nothing says so. */
+  failed: string[]
 }
 
 function useSources(): Loaded {
-  const [d, setD] = useState<Loaded>({ runs: [], topics: [] })
+  const [d, setD] = useState<Loaded>({ runs: [], topics: [], failed: [] })
+  const fail = (what: string) => setD((o) => ({ ...o, failed: [...o.failed, what] }))
   useEffect(() => {
     let dead = false
     getJson<RunsList>('/api/v1/runs').then(
       (r) => { if (!dead) setD((o) => ({ ...o, runs: r.runs ?? [] })) },
-      () => undefined
+      () => { if (!dead) fail('the runs') }
     )
     fetchIndex().then(
       (t) => { if (!dead) setD((o) => ({ ...o, topics: t })) },
-      () => undefined
+      () => { if (!dead) fail('the help topics') }
     )
     return () => { dead = true }
   }, [])
@@ -133,6 +136,7 @@ function Palette() {
   )
   const groups = useMemo(() => search(entries, q), [entries, q])
   const flat = useMemo(() => groups.flatMap((g) => g.entries), [groups])
+  const failed = src.failed.length && !data.schema ? ['the settings', ...src.failed] : src.failed
   useModal(box, closeSearch)
   useEffect(() => setAt(0), [q])
   useEffect(() => {
@@ -230,7 +234,7 @@ function Palette() {
             </div>
           ))}
         </div>
-        {flat.length === 0 && <p className="sr__none" role="status">{q.trim() ? 'Nothing matches that.' : 'Type to search.'}</p>}
+        {flat.length === 0 && <p className="sr__none" role="status">{!q.trim() ? 'Type to search.' : failed.length ? `Nothing found, but ${failed.join(', ')} could not be read. Close the search and open it again to try once more.` : 'Nothing matches that.'}</p>}
         <p className="sr__foot rz-faint">Search only takes you there: it never starts or changes anything.</p>
       </div>
     </div>

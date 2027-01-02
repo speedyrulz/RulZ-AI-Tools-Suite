@@ -136,6 +136,8 @@ def after_put(hooks: Hooks, body) -> dict:
     command = body.get("command") or ""
     if not isinstance(command, str) or len(command) > 4096:
         raise bad("command: text.")
+    if body["action"] == "command" and not command.strip():
+        raise bad("Type the command first.")
     after = hooks.after_queue() if hooks.after_queue is not None else None
     if after is None or hooks.settings_file is None:
         raise ApiError(503, "unavailable", "The after-queue action is not available in this server.")

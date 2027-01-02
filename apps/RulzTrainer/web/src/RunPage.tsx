@@ -79,6 +79,7 @@ export function RunPage({ id, view }: { id: string; view: View }) {
   const [fdlg, setFdlg] = useState<'stop' | 'download' | 'forget' | 'removefiles' | null>(null)
   const gpus = useGpus(isLive && view === 'overview' && !remote)
   const [kill, setKill] = useState(false)
+  const [stopAsk, setStopAsk] = useState(false)
   const [busy, setBusy] = useState<'stop' | 'kill' | null>(null)
 
   useEffect(() => {
@@ -249,10 +250,10 @@ export function RunPage({ id, view }: { id: string; view: View }) {
             )}
             {isLive && !where.cloud && (
               <>
-                <button type="button" className="rz-btn rz-btn--secondary" disabled={busy != null} title="Stop after the current step and save the LoRA" onClick={() => call('stop')}>
+                <button type="button" className="rz-btn rz-btn--secondary" aria-disabled={busy != null || undefined} title="Stop after the current step and save the LoRA" onClick={() => { if (busy == null) setStopAsk(true) }}>
                   <I.Stop className="rz-icon" aria-hidden />{busy === 'stop' ? 'Stopping' : 'Stop and save'}
                 </button>
-                <button type="button" className="rz-btn rz-btn--danger" disabled={busy === 'kill'} title="End the process now, without a final save" onClick={() => setKill(true)}>
+                <button type="button" className="rz-btn rz-btn--danger" aria-disabled={busy === 'kill' || undefined} title="End the process now, without a final save" onClick={() => { if (busy !== 'kill') setKill(true) }}>
                   <I.X className="rz-icon" aria-hidden />Kill
                 </button>
               </>
@@ -312,6 +313,17 @@ export function RunPage({ id, view }: { id: string; view: View }) {
       {fdlg === 'download' && answer && <RunDownloadDialog id={answer.canonical} onClose={() => setFdlg(null)} onDone={q.reload} />}
       {fdlg === 'forget' && answer && <ForgetRunDialog keyName={fleetKey(answer.canonical)} name={name} onClose={() => setFdlg(null)} onDone={() => navigate(RUNS_HREF)} />}
       {fdlg === 'removefiles' && answer && <RemoveFleetRunsDialog runKeys={[fleetKey(answer.canonical)]} onClose={() => setFdlg(null)} onDone={() => navigate(RUNS_HREF)} />}
+      {stopAsk && isLive && (
+        <Dialog
+          title={`Stop ${name}?`}
+          desc={`The trainer saves the LoRA after the current step, then ends the run.${list.data?.queue.waiting.length && !list.data.queue.paused ? ' The next waiting run then starts.' : ''}`}
+          onClose={() => setStopAsk(false)}
+          foot={<>
+            <button type="button" className="rz-btn rz-btn--secondary" onClick={() => setStopAsk(false)}>Keep running</button>
+            <button type="button" className="rz-btn rz-btn--danger" onClick={() => { setStopAsk(false); call('stop') }}>Stop and save</button>
+          </>}
+        />
+      )}
       {kill && (
         <Dialog
           title="Kill this run?"

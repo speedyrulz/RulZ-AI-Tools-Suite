@@ -98,7 +98,7 @@ export function MapsView({ maps, state, id }: { maps: Loaded<MapsAnswer>; state:
   if (!maps.loaded) return <div className="rp-empty rp-empty--page"><I.Info className="rz-icon" aria-hidden /><span>Loading the training maps.</span></div>
   if (maps.error && !d) return <div className="rp-empty rp-empty--page"><I.Error className="rz-icon" aria-hidden /><span>The maps could not be read: {maps.error}</span></div>
   if (!d || !caps.length || !probes.length) {
-    return <div className="rp-empty rp-empty--page"><I.Info className="rz-icon" aria-hidden /><span>This run has no training maps. Turn on Training maps (Train, Training maps) before a run: a few training pictures are checked before training and about once an epoch.</span></div>
+    return <div className="rp-empty rp-empty--page"><I.Info className="rz-icon" aria-hidden /><span>This run has no training maps. Turn on Training maps (Train, Previews and saving) before a run: a few training pictures are checked before training and about once an epoch.</span></div>
   }
   const probeRec = probes.find((p) => p.id === probeId)
   const field = series[idx] ?? null

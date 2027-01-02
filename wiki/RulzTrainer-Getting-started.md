@@ -165,6 +165,10 @@ the same list:
 scores. On a screen 1640 px or wider its status tiles sit in a column on the right and the GPU, disk and memory tiles in
 one on the left, and both stay in view while you scroll.
 
+**Two notices above the charts.** One names the settings of this run that are off or have no effect, and why: for
+example a body loss without person masks. The other names a save, a probe or a sample round that failed while the
+training goes on. It goes away once the same job works again. The log has the details.
+
 **Save now and Sample now** (beside *Stop*) save the LoRA, or render your sample prompts, once after the current step.
 The run goes on and trains the same as without them. The files get the usual names, the samples their likeness scores,
 and a save counts for the limit on kept checkpoints.
@@ -187,6 +191,8 @@ to another tab and back does not reload the page.
 - Each queued run keeps a copy of the settings it was added with, so you can set up the next one right away.
 - Keep the WebUI running: it is what starts the next run (a WebUI restarted with runs waiting pauses the queue until you
   resume it).
+- If the queue's file (`output/_queue.json`) is damaged, a notice says so and a new queue starts. The runs that waited
+  are kept beside it in `_queue.unreadable-<time>.json`. Add them again, then move or delete that file.
 
 </details>
 
@@ -214,6 +220,8 @@ Both are only offered on a page opened on the PC the WebUI runs on, not over Tai
 - **Notifications** in the *Queue* section sends a message to ntfy, a Discord webhook or a webhook of your own when a run
   finishes, fails or is stopped, when the queue is empty, or when a vast.ai run needs you (lost, failed, a watch went
   off).
+  - It also tells you when the queue paused because a run could not start, and when a rented instance could not stop
+    itself after its runs. A channel you saved before these two existed keeps its own list: tick them there.
   - Job names, steps and instance numbers are sent, and nothing is sent until you add a channel.
   - **Send a test** checks it.
   - Each channel can also tick **Send pictures** (a small copy, without metadata, of the best probe or else the newest

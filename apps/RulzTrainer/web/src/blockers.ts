@@ -5,6 +5,7 @@
 // place names; those fold into one line of the page's own, and the server's words stay one click away under it.
 // blockers.test.ts reads the Python source for every `from` piece, so a reworded check fails a test and is seen.
 import { DATASETS_HREF, RUNS_HREF } from './route'
+import { PC, testHref } from './testRoute'
 import type { Layout, SectionId } from './trainModel'
 import { findSetting } from './settingJump'
 import { SECTION_LOOK } from './trainParts'
@@ -64,8 +65,8 @@ export const RULES: Rule[] = [
   },
   {
     id: 'lora-test',
-    test: /^Not started: LoRA test .+ is running and uses the GPUs\. /,
-    go: { href: '/app/compare', link: 'Open Compare' },
+    test: /^Not started: LoRA test (.+) is running and uses the GPUs\. /,
+    go: (m) => ({ href: testHref(PC, m[1]), link: 'Open the test' }),
     from: [['webui.py', 'f"Not started: LoRA test {live} is running and uses the GPUs. Wait for it or stop it first."']]
   },
   {
