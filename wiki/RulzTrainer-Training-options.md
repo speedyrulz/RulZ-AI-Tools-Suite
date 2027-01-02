@@ -1178,7 +1178,7 @@ Change it with **Preview recipe** in the Samples settings.
 | Krea 2 | Raw with its turbo LoRA at 0.7 | 10 | 1 | 1024 |
 | Qwen-Image 2.1 | its turbo LoRA, as before | 8 | 1 | 1024 |
 | MiniMax H3 | larryvrh's turbo LoRA v4 at 0.75 (a new download) | 6 | 1 | 768 |
-| SDXL | the model itself, no turbo LoRA, DPM++ 2M SDE Karras: slower than before | 30 | 3 | 1024 |
+| SDXL | the model itself, no turbo LoRA, DPM++ 2M SDE Karras (Euler on a zero-terminal-SNR model): slower than before | 30 | 3 | 1024 |
 | Anima | Anima Turbo as the sampling model (a second model to download) | 10 | 1 | 1024 |
 | Z-Image Base | Z-Image Turbo as the sampling model (a second model to download) | 8 | 1 | 1024 |
 | FLUX 3 Klein Base | the distilled Klein as the sampling model (a second model to download; gated: accept its license on Hugging Face first) | 16 | 1 | 1024 |
@@ -2612,7 +2612,8 @@ Settings that only one model family reads.
 <details><summary>SDXL, Z-Image and Anima</summary>
 
 - **SDXL prediction** (`sdxl_prediction`, default `auto`): what the UNet predicts: `auto` (read from the model's
-  scheduler config, or a single file's v-prediction key, else epsilon), `epsilon` or `v_prediction`.
+  scheduler config, or a single file's v-prediction key or metadata, else epsilon), `epsilon` or `v_prediction`. A
+  model named v-pred that does not say so gets a warning in the log: set `v_prediction` yourself.
   - **Zero terminal SNR** (`sdxl_zero_terminal_snr`, off) is for models whose schedule ends at zero SNR (a single
     file's own flag turns it on); it needs `v_prediction` and is refused with `epsilon`. Every other model ignores
     both.

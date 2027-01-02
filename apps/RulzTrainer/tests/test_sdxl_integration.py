@@ -61,8 +61,40 @@ def test_saved_lora_metadata_comes_from_the_arch():
     from rulztrainer.trainer import arch_metadata
 
     assert arch_metadata(arch_by_name("sdxl")) == arch_by_name("sdxl").lora_metadata()
-    assert arch_metadata(arch_by_name("krea2")) == {"modelspec.architecture": "krea-2"}
-    assert arch_metadata(types.SimpleNamespace(modelspec="x")) == {"modelspec.architecture": "x"}  # a test stub
+    assert arch_metadata(arch_by_name("krea2")) == {"modelspec.architecture": "krea-2",
+                                                    "ss_base_model_version": "krea-2"}
+    assert arch_metadata(types.SimpleNamespace(modelspec="x")) == {"modelspec.architecture": "x",  # a test stub
+                                                                   "ss_base_model_version": "x"}
+
+
+def test_every_family_names_its_base_model_version():
+    from rulztrainer.trainer import arch_metadata
+
+    for name in archs.ARCH_NAMES:
+        a = arch_by_name(name)
+        want = "sdxl_base_v1-0" if name == "sdxl" else a.modelspec
+        assert arch_metadata(a)["ss_base_model_version"] == want, name
+
+
+@pytest.mark.parametrize("pred,ztsnr,extra", [
+    ("epsilon", False, {}),
+    ("v_prediction", False, {"modelspec.prediction_type": "v"}),
+    ("v_prediction", True, {"modelspec.prediction_type": "v", "ss_zero_terminal_snr": "True"}),
+])
+def test_saved_metadata_says_the_loaded_models_prediction(pred, ztsnr, extra):
+    from rulztrainer.trainer import Trainer, arch_metadata, prediction_metadata
+
+    cfg = sdxl_cfg(job_name="p")  # (auto: only the loaded model says what it predicts)
+    arch_new = archs.SdxlArch()  # (not the registry's: bind_model remembers)
+    arch_new.bind_model(cfg, types.SimpleNamespace(prediction_type=pred, zero_terminal_snr=ztsnr))
+    assert prediction_metadata(arch_new, cfg) == extra
+    assert prediction_metadata(arch_by_name("krea2"), cfg) == {}
+    # every saved file of a run goes through _save_meta
+    run = types.SimpleNamespace(cfg=cfg, arch=arch_new, ema=None, race=None)
+    meta = Trainer._save_meta(run, 10)
+    plain = arch_metadata(arch_new)
+    assert {k: meta[k] for k in (*plain, *extra)} == {**plain, **extra}
+    assert ("modelspec.prediction_type" in meta, "ss_zero_terminal_snr" in meta) == (bool(extra), ztsnr)
 
 
 def test_names_guess_the_family():

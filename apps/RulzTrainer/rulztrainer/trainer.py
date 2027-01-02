@@ -582,9 +582,19 @@ def network_metadata(kind: str, rank: int, alpha: float, factor: int, block: int
 
 
 def arch_metadata(arch) -> dict:
-    """The architecture entries of a saved LoRA's metadata (Arch.lora_metadata; an arch-like stub: modelspec only)."""
+    """The architecture entries of a saved LoRA's metadata (Arch.lora_metadata; an arch-like stub: modelspec only),
+    with ss_base_model_version (the key the A1111 / kohya tools read): the family's own, else its modelspec name."""
     own = getattr(arch, "lora_metadata", None)
-    return own() if own is not None else {"modelspec.architecture": arch.modelspec}
+    meta = dict(own()) if own is not None else {"modelspec.architecture": arch.modelspec}
+    if version := getattr(arch, "modelspec", ""):
+        meta.setdefault("ss_base_model_version", version)
+    return meta
+
+
+def prediction_metadata(arch, cfg) -> dict:
+    """What the file of a run also says about its model's prediction type (SDXL v-prediction; else nothing)."""
+    own = getattr(arch, "prediction_metadata", None)
+    return own(cfg) if own is not None else {}
 
 
 def _shift_logit(s: torch.Tensor, logit_shift: float) -> torch.Tensor:
@@ -4144,7 +4154,8 @@ class Trainer(RaceParallelMixin):
             settings.update(self.ft_layout)  # a LoRA run that continues from one leaves those layers out
             kept = f", {len(ft.held)} layers kept from the fine-tune it continued"
         meta = {"ss_base_model": base_model_name(cfg),
-                "ss_steps": str(step), **arch_metadata(self.arch), **kohya_training_keys(cfg),
+                "ss_steps": str(step), **arch_metadata(self.arch), **prediction_metadata(self.arch, cfg),
+                **kohya_training_keys(cfg),
                 "rulztrainer_config": json.dumps(settings),
                 "rulztrainer_finetune": f"extracted at step {step}, cycle {ft.cycles}{kept}",
                 "ss_blocks": settings.get("lora_blocks") or "all",
@@ -4236,7 +4247,7 @@ class Trainer(RaceParallelMixin):
         meta = {"ss_base_model": base_model_name(cfg),
                 **network_metadata(cfg.network_type, cfg.lora_rank, cfg.lora_alpha, cfg.lokr_factor, cfg.oft_block_size,
                                    cfg.oft_constraint),
-                "ss_steps": str(step), **arch_metadata(self.arch),
+                "ss_steps": str(step), **arch_metadata(self.arch), **prediction_metadata(self.arch, cfg),
                 **kohya_training_keys(cfg), "rulztrainer_config": json.dumps(public_config(cfg)),
                 "ss_blocks": cfg.lora_blocks or "all"}
         if (self.ema if variant is None else variant.state.get("ema")) is not None:

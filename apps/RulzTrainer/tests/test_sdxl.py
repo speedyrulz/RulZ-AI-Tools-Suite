@@ -870,6 +870,68 @@ def test_is_sdxl_file_and_file_prediction_on_synthetic_headers(tmp_path):
     assert SF.file_prediction(e) == ("epsilon", None)
 
 
+@pytest.mark.parametrize("meta,want", [
+    ({"ss_v_parameterization": "True"}, ("v_prediction", None)),
+    ({"ss_v_parameterization": "True", "ss_zero_terminal_snr": "True"}, ("v_prediction", True)),
+    ({"modelspec.prediction_type": "v", "ss_zero_terminal_snr": "1"}, ("v_prediction", True)),
+    ({"ss_zero_terminal_snr": "true"}, (None, True)),
+    ({"ss_zero_terminal_snr": "False"}, (None, None)),
+    ({"modelspec.prediction_type": "epsilon", "ss_v_parameterization": "True"}, ("epsilon", None)),
+    # kohya's zero terminal SNR with epsilon training: read as before (SdxlArch refuses epsilon with it)
+    ({"ss_v_parameterization": "False", "ss_zero_terminal_snr": "True"}, (None, None)),
+    ({"modelspec.prediction_type": "epsilon", "ss_zero_terminal_snr": "True"}, ("epsilon", None)),
+])
+def test_file_prediction_reads_kohya_metadata(tmp_path, meta, want):
+    f = tmp_path / "m.safetensors"
+    safetensors_torch.save_file({"x": torch.zeros(1)}, str(f), metadata=meta)
+    assert SF.file_prediction(f) == want
+
+
+def test_a_false_metadata_value_does_not_override_the_ztsnr_marker(tmp_path):
+    f = tmp_path / "m.safetensors"
+    safetensors_torch.save_file({"ztsnr": torch.zeros(1)}, str(f), metadata={"ss_zero_terminal_snr": "False"})
+    assert SF.file_prediction(f) == (None, True)
+
+
+@pytest.mark.parametrize("name,warns", [
+    ("noobaiXL_vpred.safetensors", True), ("NoobAI-XL-Vpred-1.0.safetensors", True),
+    ("noobaiXLVpred10.safetensors", True), ("model_v-pred.safetensors", True), ("v_pred.safetensors", True),
+    ("some-v-prediction-mix.safetensors", True), ("noobaixlvpred10.safetensors", True),
+    ("illustriousxlvpred.safetensors", True), ("sd_xl_base_1.0.safetensors", False),
+    ("improved_predator.safetensors", False), ("rev_predictions.safetensors", False),
+])
+def test_a_v_pred_name_without_a_type_is_warned_about_once(tmp_path, caplog, name, warns):
+    f = tmp_path / name
+    safetensors_torch.save_file({"x": torch.zeros(1)}, str(f))
+    SL._warned_names.clear()
+    cfg = SimpleNamespace(sdxl_prediction="auto", sdxl_zero_terminal_snr=False)
+    with caplog.at_level(logging.WARNING, logger="rulztrainer"):
+        assert SL.resolve_prediction(cfg, f) == ("epsilon", False)  # the name changes nothing
+        SL.resolve_prediction(cfg, f)
+    said = [r.getMessage() for r in caplog.records if "sdxl_prediction" in r.getMessage()]
+    assert len(said) == (1 if warns else 0)
+
+
+def test_kohya_ztsnr_metadata_alone_resolves_like_the_marker(tmp_path):
+    f = tmp_path / "z.safetensors"
+    safetensors_torch.save_file({"x": torch.zeros(1)}, str(f), metadata={"ss_zero_terminal_snr": "True"})
+    # no type: "auto" gives epsilon with zero terminal SNR, which SdxlArch.bind_model refuses; naming the type trains it
+    for want in ("auto", "v_prediction"):
+        cfg = SimpleNamespace(sdxl_prediction=want, sdxl_zero_terminal_snr=False)
+        assert SL.resolve_prediction(cfg, f) == ("epsilon" if want == "auto" else want, True)
+
+
+def test_no_name_warning_when_the_type_is_given_or_in_the_file(tmp_path, caplog):
+    plain, marked = tmp_path / "a_vpred.safetensors", tmp_path / "b_vpred.safetensors"
+    safetensors_torch.save_file({"x": torch.zeros(1)}, str(plain))
+    safetensors_torch.save_file({"v_pred": torch.zeros(1)}, str(marked))
+    SL._warned_names.clear()
+    with caplog.at_level(logging.WARNING, logger="rulztrainer"):
+        SL.resolve_prediction(SimpleNamespace(sdxl_prediction="epsilon", sdxl_zero_terminal_snr=False), plain)
+        SL.resolve_prediction(SimpleNamespace(sdxl_prediction="auto", sdxl_zero_terminal_snr=False), marked)
+    assert not [r for r in caplog.records if "sdxl_prediction" in r.getMessage()]
+
+
 def test_single_file_unet_round_trip_matches_the_original(tiny_checkpoint):
     cfg = dict(tiny_checkpoint.unet.config)
     assert SF.is_sdxl_file(tiny_checkpoint.full)

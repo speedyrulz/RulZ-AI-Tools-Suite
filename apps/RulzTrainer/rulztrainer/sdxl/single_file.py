@@ -11,7 +11,8 @@ JSON files bundled in this package, so nothing is fetched from the network. Only
 from the file. A bare UNet or VAE file (no `model.diffusion_model.` / `first_stage_model.` prefix) loads too.
 
 Prediction type: a checkpoint that carries the (empty) `v_pred` tensor is a v-prediction model, and `ztsnr` marks zero
-terminal SNR (the A1111 / ComfyUI convention); a `modelspec.prediction_type` metadata entry is read as well."""
+terminal SNR (the A1111 / ComfyUI convention). The metadata is read as well: `modelspec.prediction_type`, and kohya's
+`ss_v_parameterization` / `ss_zero_terminal_snr`."""
 from __future__ import annotations
 
 import json
@@ -56,8 +57,9 @@ def is_sdxl_file(path: str | Path) -> bool:
 
 
 def file_prediction(path: str | Path) -> tuple[str | None, bool | None]:
-    """(prediction_type | None, zero_terminal_snr | None) from the `v_pred` / `ztsnr` marker tensors (or the
-    modelspec metadata). None means the file does not say."""
+    """(prediction_type | None, zero_terminal_snr | None) from the `v_pred` / `ztsnr` marker tensors, else the
+    metadata (modelspec.prediction_type, ss_v_parameterization, ss_zero_terminal_snr). None means the file does not
+    say."""
     from safetensors import safe_open
 
     pred, ztsnr = None, None
@@ -73,6 +75,14 @@ def file_prediction(path: str | Path) -> tuple[str | None, bool | None]:
         pred = "v_prediction"
     elif pred is None and spec in ("epsilon", "eps"):
         pred = "epsilon"
+    kohya_v = str(meta.get("ss_v_parameterization", "")).lower()
+    if pred is None and kohya_v in ("true", "1"):
+        pred = "v_prediction"
+    # kohya's zero terminal SNR also goes with epsilon training; SdxlArch refuses that pair, so a file whose metadata
+    # says epsilon keeps its schedule (only a true value counts: a false one never overrides the marker)
+    epsilon = pred == "epsilon" or (pred is None and kohya_v in ("false", "0"))
+    if not epsilon and str(meta.get("ss_zero_terminal_snr", "")).lower() in ("true", "1"):
+        ztsnr = True
     return pred, ztsnr
 
 

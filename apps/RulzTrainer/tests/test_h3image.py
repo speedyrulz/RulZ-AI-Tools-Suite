@@ -565,7 +565,7 @@ def test_grouped_int_weights_decode_to_int8_convrot():
         Q.decode_grouped_int8(packed6, s_rel, codebook)
     with pytest.raises(ValueError, match="does not match"):
         Q.decode_grouped_int8(packed[:, :-1].contiguous(), s_rel, codebook)
-    with pytest.raises(ValueError, match="only read for MiniMax H3"):
+    with pytest.raises(ValueError, match="read it with its side tensors"):
         Q.quant_weight_from_comfy({"format": "asym_w4a8_int8"}, packed, s_rel, None)
 
 

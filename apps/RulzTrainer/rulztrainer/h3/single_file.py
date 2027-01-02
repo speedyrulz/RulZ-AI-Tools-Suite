@@ -13,7 +13,8 @@ projections.
 
 Text encoder: Qwen3-VL-32B as Comfy-Org repackaged it, the language model truncated to its first 50 decoder layers with
 no final norm and no LM head (the files' "minimax_h3_te" metadata: "unnormalized_hidden_after_layer_50"), so the last
-layer's output is H3's conditioning; the vision tower is dropped. bf16, int8_convrot (the embedding bf16), or NVFP4 with
+layer's output is H3's conditioning; the vision tower is dropped. bf16, int8_convrot (the embedding bf16), asym_w4a8_int8
+(the *_w4a8 file, decoded on read as above; its embedding int8 per row, dequantized), or NVFP4 with
 AWQ (cybermotaz/Qwen3-VL-32B-Instruct-NVFP4 converted: per-16 fp8 block scales, an fp32 per-tensor scale, the embedding
 int8 per row, which is dequantized; o_proj and down_proj carry a pre_quant_scale multiplied into their inputs; the
 comfy_quant spec asks for full-precision matmuls, so the weights are dequantized per forward, no FP4 activations).
@@ -54,7 +55,7 @@ TOKENIZER_REPO = "MiniMaxAI/MiniMax-H3"  # its tokenizer/ (Qwen2 + H3's added to
 TOKENIZER_FILES = ("tokenizer.json", "tokenizer_config.json", "vocab.json", "merges.txt")
 H3_TOKENS = ("<d>", "</d>", "<|cutoff|>", "<|lyrics_start|>")  # added by H3's tokenizer (ComfyUI: fixed ids 151669+)
 # the side tensors of a grouped-scale integer weight (ComfyUI's asym_w4a8_int8 / w6a8_int8, rulztrainer.quant)
-GROUPED_PARTS = (".weight_s_rel", ".weight_s_channel", ".weight_codebook", ".weight_correction")
+GROUPED_PARTS = Q.GROUPED_PARTS
 
 
 def iter_state(path: str | Path, dtype=torch.bfloat16, keep_fp32=lambda key: False, want=lambda key: True):
@@ -73,12 +74,7 @@ def iter_state(path: str | Path, dtype=torch.bfloat16, keep_fp32=lambda key: Fal
             base = k[: -len(".weight")] if k.endswith(".weight") else None
             fmt = quant_meta.get(base, {}).get("format") if base is not None else None
             if fmt in Q.GROUPED_INT_FORMATS:  # w4a8 / w6a8: decoded to the int8 ConvRot weight they stand for
-                if f"{base}.weight_correction" in keys:
-                    raise ValueError(f"{Path(path).name}: {base} carries a w4a8 correction term, which this trainer "
-                                     "does not read")
-                codebook = f.get_tensor(f"{base}.weight_codebook") if f"{base}.weight_codebook" in keys else None
-                yield k, Q.quant_weight_from_grouped(quant_meta[base], t, f.get_tensor(f"{base}.weight_s_rel"),
-                                                     f.get_tensor(f"{base}.weight_s_channel"), codebook)
+                yield k, Q.read_grouped_weight(f.get_tensor, keys, base, t, quant_meta[base], Path(path).name)
                 continue
             if fmt is not None and not str(fmt).startswith("float8"):
                 s2 = f.get_tensor(f"{base}.weight_scale_2") if f"{base}.weight_scale_2" in keys else None
