@@ -1,7 +1,7 @@
 // What the run page derives from a status answer: live diffs, chart series, the key numbers, the banners and the
 // race strip. Plain functions (tested); the pages only draw them. Ported from the classic Monitor's poll().
 import type {
-  GpuInfo, GpusData, LikenessState, ProbeRec, RaceState, RecordSeries, RunRecord, RunStatusData, StatusAnswer, StatusDiff, StatusRest
+  GpuInfo, GpusData, LikenessState, ProbeRec, RaceState, RunRecord, RunStatusData, StatusAnswer, StatusDiff, StatusRest
 } from './runTypes'
 import type { Machine } from './types'
 import { durationText, fourDecimals, groupInt, oneDecimal, sciShort, sciText, wholePercent } from './format'
@@ -53,44 +53,7 @@ export function ema(points: Pt[], alpha: number): Pt[] {
   return out
 }
 
-export interface LossSeries {
-  raw: Pt[]
-  smooth: Pt[]
-  id: Pt[]
-}
-
-/** The retained losses numbered backward from the current step, smoothed as the classic does (EMA from the first value). */
-export function lossSeries(st: RunStatusData | null, smoothing: number): LossSeries {
-  const losses = st?.losses ?? []
-  const step = st?.step ?? 0
-  const start = Math.max(0, step - losses.length)
-  const raw: Pt[] = []
-  losses.forEach((v, i) => {
-    if (v != null && Number.isFinite(v)) raw.push([start + i + 1, v])
-  })
-  const idRaw: Pt[] = (st?.id_losses ?? []).filter((p) => Array.isArray(p) && Number.isFinite(p[1])).map((p) => [p[0], p[1]])
-  return { raw, smooth: ema(raw, smoothing), id: ema(idRaw, smoothing) }
-}
-
 // ---------- likeness ----------
-
-export interface LikenessLines {
-  combined: Pt[]
-  face: Pt[]
-  body: Pt[]
-  faceDots: Pt[]
-  bodyDots: Pt[]
-  gold: Pt[]
-}
-
-export interface Racer extends LikenessLines {
-  name: string
-}
-
-export interface LikenessChart extends LikenessLines {
-  racers: Racer[]
-  best: { step: number; score: number } | null
-}
 
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null)
 
@@ -101,17 +64,6 @@ function pts(rows: ProbeRec[], pick: (r: ProbeRec) => number | null | undefined)
     if (v != null) out.push([r.step, v])
   }
   return out
-}
-
-function linesOf(rows: ProbeRec[]): LikenessLines {
-  return {
-    combined: pts(rows, (r) => r.combined_ema),
-    face: pts(rows, (r) => r.face_norm_ema ?? r.face_ema),
-    body: pts(rows, (r) => r.body_norm_ema ?? r.body_ema),
-    faceDots: pts(rows, (r) => r.face_norm ?? r.face),
-    bodyDots: pts(rows, (r) => r.body_norm ?? r.body),
-    gold: pts(rows, (r) => r.gold_norm_ema ?? r.gold_ema)
-  }
 }
 
 const RACE_IMAGE = /^(?<name>.+?)_step(?<step>\d{6})_(?<rest>.+)\.png$/
@@ -126,46 +78,10 @@ export function probeRacer(rec: ProbeRec, names: string[]): string {
   return ''
 }
 
-const EMPTY_LINES: LikenessLines = { combined: [], face: [], body: [], faceDots: [], bodyDots: [], gold: [] }
-
 function bestOf(points: Pt[]): { step: number; score: number } | null {
   let best: { step: number; score: number } | null = null
   for (const [s, v] of points) if (!best || v > best.score) best = { step: s, score: v }
   return best
-}
-
-/** The likeness chart's lines from status.json's probes, or from the record's kept series when the folder is gone. */
-export function likenessChart(st: RunStatusData | null, record: RunRecord | null): LikenessChart {
-  const rows = st?.probes ?? []
-  if (rows.length) {
-    const names = st?.race?.names ?? []
-    const lines = linesOf(rows)
-    const racers: Racer[] = []
-    if (names.length) {
-      const by = new Map<string, ProbeRec[]>()
-      rows.forEach((r) => {
-        const n = probeRacer(r, names)
-        by.set(n, [...(by.get(n) ?? []), r])
-      })
-      for (const n of [...names, '']) {
-        const g = by.get(n)
-        if (g) racers.push({ name: n || 'winner', ...linesOf(g) })
-      }
-    }
-    const lk = st?.likeness
-    const best = lk && num(lk.best) != null && num(lk.best_step) != null ? { step: lk.best_step as number, score: lk.best as number } : bestOf(lines.combined)
-    return { ...lines, racers, best }
-  }
-  const series: RecordSeries | undefined = record?.probes
-  if (series && (series.combined?.length || series.face?.length)) {
-    const tidy = (p?: [number, number][]): Pt[] => (p ?? []).map((x) => [x[0], x[1]] as Pt)
-    const racers: Racer[] = Object.entries(series.racers ?? {}).map(([name, s]) => ({
-      name, ...EMPTY_LINES, combined: tidy(s.combined), face: tidy(s.face), body: tidy(s.body)
-    }))
-    const combined = tidy(series.combined)
-    return { ...EMPTY_LINES, combined, face: tidy(series.face), body: tidy(series.body), racers, best: bestOf(combined) }
-  }
-  return { ...EMPTY_LINES, racers: [], best: null }
 }
 
 // ---------- the key numbers ----------
@@ -324,6 +240,10 @@ export function banners(i: BannerInput): Banner[] {
   const out: Banner[] = []
   const err = i.status?.error ?? i.rowError
   if (err) out.push({ id: 'error', tone: 'error', text: `Error: ${err}` })
+  const side = String(i.status?.side_job_error ?? '').trim()
+  if (side) out.push({ id: 'sidejob', tone: 'warn', text: `Part of this run failed and training went on. ${side}${side.endsWith('.') ? '' : '.'} The Log tab has the details.` })
+  const training = String(i.status?.training_notice ?? '').trim()
+  if (training) out.push({ id: 'training', tone: 'warn', text: training })
   const resume = String(i.status?.resume_notice ?? '').trim()
   if (resume) out.push({ id: 'resume', tone: 'warn', text: resume })
   const likeness = String(i.status?.likeness_notice ?? '').trim()

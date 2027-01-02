@@ -419,12 +419,13 @@ class RegionSweep:
     picks the file names (file_names) and the extra keys are added to every summary row. reader: how the family's
     model is read (readings.py; None: the flow-matching families' noise). side: the one resolution every picture is
     read at when the run's own changes (resolution_step_up with step_up_holdout: the highest); None when the pictures
-    are the batcher's. A saved state read at another side is not carried on. stages: the held-out subject score is
+    are the batcher's. A saved state read at another side is not carried on. resume_step: the step the resumed training
+    state is from; sweeps saved after it belong to a stretch this run trains again. stages: the held-out subject score is
     also counted per resolution stage (new_stage starts one), which a row then carries as stage_since / stage_mark."""
 
     def __init__(self, job_dir, probes: list[dict], every: int, rotate: int = 0, resume: bool = False,
                  patience: int = 0, tag: str = "", extra: dict | None = None, sigmas=SIGMAS, reader=None,
-                 side: int | None = None, stages: bool = False):
+                 side: int | None = None, stages: bool = False, resume_step: int | None = None):
         from .readings import DEFAULT
 
         self.reader = reader or DEFAULT
@@ -461,14 +462,14 @@ class RegionSweep:
         self.stage_after = -1  # the step this stage began at: a sweep of that step or earlier is no count for it
         self.last_stage = False  # the highest resolution: a stall here is the run's early stop (count_after applies)
         if resume:
-            self.late = not self._load()
+            self.late = not self._load(resume_step)
         else:
             for name in (self.state_name, self.log_name):
                 with contextlib.suppress(OSError):
                     (self.job_dir / name).unlink()
 
     # ------------------------------------------------------------ persistence
-    def _load(self) -> bool:
+    def _load(self, resume_step: int | None = None) -> bool:
         try:
             data = json.loads((self.job_dir / self.state_name).read_text(encoding="utf-8"))
             keys = {p["key"] for p in self.probes}
@@ -495,10 +496,51 @@ class RegionSweep:
             self.stage_mark = None if mark is None else float(mark)
             self.stage_since = int(data.get("stage_since", 0))
             self.stage_after = int(data.get("stage_after", -1))
+            if resume_step is not None and not self._rewind(int(resume_step)):
+                self.base, self.latest, self.history = {}, {}, []  # every sweep is from after that step: start again
+                self.best = self.mark = self.stage_mark = None
+                self.since_best, self.held_best, self.held_flat = 0, {}, {}
+                self.stage_since, self.stage_after = 0, -1
+                return False
             if self.history:
                 self.next_step = int(self.history[-1]["step"]) + self.every
         except (OSError, ValueError, KeyError, TypeError, IndexError):
             return False
+        return True
+
+    def _rewind(self, step: int) -> bool:
+        """Back to how the saved state stood at `step`, when it holds later sweeps (the run went on past the training
+        state it resumes from): those sweeps are dropped, with the best and the counts toward the stop they made.
+        False when none is left."""
+        kept = [r for r in self.history if int(r["step"]) <= step]
+        if len(kept) == len(self.history):
+            return True
+        if not kept:
+            return False
+        log.info("Region sweep: %d sweep(s) after step %d belong to the stretch this run trains again, so they are "
+                 "dropped", len(self.history) - len(kept), step)
+        self.history, last = kept, kept[-1]
+        self.latest = {k: v for k, v in self.latest.items() if int(v["step"]) <= step}
+        best = last.get("best")
+        self.best = (float(best[0]), int(best[1])) if best else None
+        self.since_best = int(last.get("since_best", 0))
+        self.held_flat = {str(k): int(v) for k, v in (last.get("flat") or {}).items()}
+        self.mark, self.held_best = None, {}
+        for row in kept:  # the scores the counts run from are not in the rows: read again as _summarise does
+            held = {} if row.get("first") else row.get("held") or {}
+            for c, v in held.items():
+                if v is None:
+                    continue
+                if c == SUBJECT and (self.mark is None or v > self.mark + STALL):
+                    self.mark = v
+                if c in REGIONS and (c not in self.held_best or v > self.held_best[c] + STALL):
+                    self.held_best[c] = v
+        if self.stage_after < int(last["step"]):  # the last sweep left counted for the stage that runs now
+            mark = last.get("stage_mark")
+            self.stage_mark = None if mark is None else float(mark)
+            self.stage_since = int(last.get("stage_since", 0))
+        else:
+            self.stage_mark, self.stage_since = None, 0
         return True
 
     def _save(self) -> None:

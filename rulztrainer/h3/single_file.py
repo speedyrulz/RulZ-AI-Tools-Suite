@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import re
 from pathlib import Path
@@ -44,7 +45,6 @@ from . import convert as C
 from . import fasth3
 
 log = logging.getLogger("rulztrainer")
-FLOAT8 = {getattr(torch, n) for n in ("float8_e4m3fn", "float8_e5m2") if hasattr(torch, n)}
 # quantize the 50 blocks' Linears (attention, MLP, AdaLN), as Comfy-Org's int8 files do; the token refiner, the
 # projections, the time embedder and the final layer stay as they are
 QUANT_FILTER = lambda name: name.startswith("blocks.")  # noqa: E731
@@ -84,13 +84,10 @@ def iter_state(path: str | Path, dtype=torch.bfloat16, keep_fp32=lambda key: Fal
                 s2 = f.get_tensor(f"{base}.weight_scale_2") if f"{base}.weight_scale_2" in keys else None
                 yield k, Q.quant_weight_from_comfy(quant_meta[base], t, f.get_tensor(f"{base}.weight_scale"), s2)
                 continue
-            if base is not None and f"{base}.weight_scale" in keys:  # scaled fp8: per-tensor or per-row scale
-                t = t.to(torch.float32) * f.get_tensor(f"{base}.weight_scale").to(torch.float32)
-            if t.dtype in FLOAT8:
-                t = t.to(torch.float32)
-            if t.is_floating_point():
-                t = t.to(torch.float32 if (t.dtype == torch.float32 or keep_fp32(k)) else dtype)
-            yield k, t
+            # what the file stores in fp32 stays fp32, not what only becomes fp32 while it is dequantized
+            to = torch.float32 if t.dtype == torch.float32 or keep_fp32(k) else dtype
+            scaled = base is not None and f"{base}.weight_scale" in keys
+            yield k, sf._plain_tensor(t, f.get_tensor(f"{base}.weight_scale") if scaled else None, to)
 
 
 def read_state(path: str | Path, dtype=torch.bfloat16, keep_fp32=lambda key: False) -> dict:
@@ -99,11 +96,21 @@ def read_state(path: str | Path, dtype=torch.bfloat16, keep_fp32=lambda key: Fal
 
 
 def is_quantized_file(path: str | Path) -> bool:
+    """Does the file hold weights that stay quantized when they are read? Scaled fp8 does not: it is read up to bf16."""
     try:
         with safe_open(str(path), "pt") as f:
-            return any(k.endswith(".comfy_quant") for k in f.keys())
+            return any(not str(Q.parse_comfy_quant(f.get_tensor(k)).get("format")).startswith("float8")
+                       for k in f.keys() if k.endswith(".comfy_quant"))
     except Exception:  # noqa: BLE001
         return False
+
+
+def loaded_bytes(path: str | Path) -> int:
+    """The file's size with its fp8 tensors counted at the two bytes a weight they take once read."""
+    with safe_open(str(path), "pt") as f:
+        parts = [f.get_slice(k) for k in f.keys()]
+        fp8 = sum(math.prod(p.get_shape()) for p in parts if p.get_dtype().startswith("F8"))
+    return Path(path).stat().st_size + fp8
 
 
 def int8_attention_modules(path: str | Path) -> frozenset:
@@ -161,7 +168,7 @@ def load_transformer_file(path: str | Path, device, quant: str = "auto", dtype=t
     if problem := fasth3.problem(path):  # before the whole file is read to end in a list of unexpected keys
         raise ValueError(problem)
     return L.build_transformer(file_reader(path, dtype), device, quant, dtype, quant_devices, source=Path(path).name,
-                               quantized=is_quantized_file(path), source_bytes=Path(path).stat().st_size)
+                               quantized=is_quantized_file(path), source_bytes=loaded_bytes(path))
 
 
 def file_reader(path: str | Path, dtype=torch.bfloat16):
@@ -531,10 +538,7 @@ def resolve_tokenizer(tokenizer_path: str, models_dir: str = "models", repo: str
         from ..downloads import hf_file
 
         log.info("Downloading the MiniMax H3 tokenizer (%s) to %s", repo, local)
-        local.mkdir(parents=True, exist_ok=True)
-        for f in TOKENIZER_FILES:
-            src = Path(hf_file(repo, f"tokenizer/{f}"))
-            (local / f).write_bytes(src.read_bytes())
+        sf.copy_whole({f: Path(hf_file(repo, f"tokenizer/{f}")) for f in TOKENIZER_FILES}, local)
     return local
 
 

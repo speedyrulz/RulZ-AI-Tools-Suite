@@ -2637,7 +2637,14 @@ def quant_weight_from_comfy(meta: dict, weight: torch.Tensor, scale: torch.Tenso
     fmt = meta.get("format")
     if fmt == "int8_tensorwise":
         convrot = bool(meta.get("convrot"))
-        return QuantWeight("int8_convrot" if convrot else "int8", weight, scale.float(), None,
+        scale = scale.float()
+        if weight.ndim == 2:  # one scale for the whole tensor or one per row: [out, 1] from here on, as our own int8 has
+            rows = weight.shape[0]
+            if scale.numel() != 1 and tuple(scale.shape) not in ((rows,), (rows, 1)):
+                raise ValueError(f"int8_tensorwise: the scale {tuple(scale.shape)} is neither one value nor one per row "
+                                 f"of the weight {tuple(weight.shape)}; this layout is not read")
+            scale = scale.reshape(-1, 1).expand(rows, 1).contiguous()
+        return QuantWeight("int8_convrot" if convrot else "int8", weight, scale, None,
                            tuple(weight.shape), int(meta.get("convrot_groupsize", 256)))
     if fmt == "nvfp4":
         _note_nvfp4_file()

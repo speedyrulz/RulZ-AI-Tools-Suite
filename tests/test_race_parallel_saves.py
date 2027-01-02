@@ -61,7 +61,8 @@ def test_a_step_no_lane_could_save_at_does_not_end_the_race(stubbed, tmp_path, m
     assert _train(tr, [a, b], 6) == "done"
     assert a.state["step"] == b.state["step"] == 6
     assert _files(tmp_path) == [f"job_{n}_00000{s}.safetensors" for n in "ab" for s in (4, 6)]
-    assert len(tr.status.data["saved"]) == 4 and "Saving at step 2" in tr.status.data["side_job_error"]
+    assert len(tr.status.data["saved"]) == 4 and "Saving at step 2 failed" in caplog.text
+    assert "side_job_error" not in tr.status.data  # (both configurations' next saves worked)
     assert "the checkpoint of a at step 2" in caplog.text and "the checkpoint of b at step 2" in caplog.text
 
 

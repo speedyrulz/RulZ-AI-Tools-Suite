@@ -79,7 +79,7 @@ class RunLister:
         # (record id, folder) -> (when looked at, may be continued, the run can continue at all, when the state was read,
         # the record's `updated`, job folder stamp, newest state folder, its stamp): _can_continue_local
         self._local: dict = {}
-        self._errors: dict = {}  # (id, updated) -> the error line
+        self._errors: dict = {}  # (id, updated) -> (the error line, when to look again or None)
         self._cfg: dict = {}  # (file, mtime) -> config.yaml's keys
         self._local_rows: OrderedDict = OrderedDict()  # job folder -> (its files' stamps, its row): local_row
         self._whole: dict = {}  # (file, mtime) -> config.yaml has settings: _has_config
@@ -159,20 +159,26 @@ class RunLister:
     def _failed_line(self, rec: dict) -> str | None:
         key = (rec.get("id"), rec.get("updated"))
         with self._lock:
-            if key in self._errors:
-                return self._errors[key]
-        line = None
+            line, again = self._errors.get(key, (None, 0.0))
+        if again is None or time.monotonic() < again:
+            return line
+        line, again = None, None
         if self.res.history_job_dir is not None:
+            d = st = None
             try:
                 d = self.res.history_job_dir(rec, self.res.history_index().records)
                 st = jobs.read_status(d) if d else None
                 line = str((st or {}).get("error") or "") or None
             except Exception:  # noqa: BLE001
                 line = None
+            if d and st is None:  # (locked or half written for a moment: the next list reads it again)
+                return None
+            if st is None:  # (its folder is gone, or only away with its drive)
+                again = time.monotonic() + STATE_SECONDS
         with self._lock:
             if len(self._errors) > 500:
                 self._errors.clear()
-            self._errors[key] = line
+            self._errors[key] = (line, again)
         return line
 
     def _config_yaml(self, folder: Path) -> dict:
@@ -700,8 +706,10 @@ class RunLister:
                 item["error"] = str(r["error"])
             recent.append(item)
         paused = bool(snap.get("paused"))
-        return {"paused": paused, "waiting": waiting, "recent": recent,
-                "hold": self.hold_text() if waiting and not paused else "",
+        # (the queue file was damaged or cannot be read: without this the page would show an empty queue)
+        problem = getattr(self.hooks.queue(), "problem", None) if self.hooks.queue is not None else None
+        return {"paused": paused, "problem": str(problem() or "") if problem is not None else "",
+                "waiting": waiting, "recent": recent, "hold": self.hold_text() if waiting and not paused else "",
                 "after": self.after_view() if local else None, "autostop": self.autostop_view()}
 
     def hold_text(self) -> str:

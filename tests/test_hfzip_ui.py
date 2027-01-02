@@ -76,7 +76,7 @@ def test_marks_and_cards(fake):
     marks = webui.hf_source_marks()
     assert marks[webui.DatasetPicker.key("datasets/gone")] == "on Hugging Face, not on this PC"
     assert marks[webui.DatasetPicker.key("datasets/here")] == "changed here since it was unzipped"
-    cards = {c["name"]: c for c in webui.dataset_cards(["datasets/gone", "datasets/here"])}
+    cards = {c["name"]: c for c in webui.dataset_cards_counts(["datasets/gone", "datasets/here"])[0]}
     assert cards["gone"]["source"]["repo_id"] == "me/pics" and cards["gone"]["here"] is False
     assert cards["here"]["source"]["changed_here"] is True and cards["here"]["here"] is True
 
@@ -168,7 +168,7 @@ def test_quick_listing_does_not_walk_folders(fake):
     assert mod.digest_calls and not any(mod.digest_calls)
     mod.digest_calls.clear()
     webui.hf_source_marks()
-    webui.dataset_cards(["datasets/ok"])
+    webui.dataset_cards_counts(["datasets/ok"])
     assert mod.digest_calls == [True, True]
 
 

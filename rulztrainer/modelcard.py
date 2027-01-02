@@ -31,6 +31,7 @@ from pathlib import Path
 from . import __version__
 from . import combined as CB
 from . import runreport
+from .history import probe_racer
 from .savemeta import _clean, _is_path
 
 _HUB = ("CommitOperationAdd", "HfApi")
@@ -360,14 +361,38 @@ def _lora_path(job_dir: Path, name: str) -> Path:
     return p
 
 
-def matching_scores(job_dir, step, keep=None) -> dict | None:
-    """The likeness.jsonl record whose step is `step` (the last one when a race wrote several), reduced to its score
-    fields; None when no record has that step. Another step's scores are never used. keep(row): only the rows it
-    keeps (a race configuration's own probes, by their images: release 4e)."""
+def _race_rows(job_dir: Path, rows: list[dict], file: str) -> list[dict]:
+    """Of the probe records of one step, those of the race configuration a LoRA file holds: every configuration counts
+    its own steps, so a race has a record of each at the same step. The file's header names it (rulztrainer_race),
+    else its name (<job>_<configuration>_...); without a file, or with the run's own names, it is the winner. All of them without a race."""
+    race = (runreport._json(job_dir / "race.json", None)
+            or (runreport._json(job_dir / "status.json", {}) or {}).get("race"))
+    names = [str(n) for n in race.get("names") or []] if isinstance(race, dict) else []
+    if not names:
+        return rows
+    owner = str(race.get("winner") or "")
+    if file:
+        try:
+            text = str(read_header(job_dir / file).get("rulztrainer_race") or "")
+        except (OSError, CardError):
+            text = ""
+        named = [n for n in names if file.startswith(f"{job_dir.name}_{n}_")]
+        owner = next((n for n in names if text.startswith(f"{n}: ")), max(named, key=len, default=owner))
+    # the one that trained on after the race: its later probes carry no name ("last"; the winner in an older race.json)
+    mine = {owner, ""} if owner and owner == race.get("last", race.get("winner")) else {owner} if owner else {""}
+    return [r for r in rows if probe_racer(r, names) in mine]
+
+
+def matching_scores(job_dir, step, keep=None, file: str = "") -> dict | None:
+    """The likeness.jsonl record whose step is `step`, reduced to its score fields; None when no record has that step.
+    Another step's scores are never used. keep(row): only the rows it keeps (a race configuration's own probes, by
+    their images: release 4e). file: the LoRA's name in the folder, for a race: whose record it is (_race_rows)."""
     if step is None:
         return None
     rows = [r for r in runreport._jsonl(Path(job_dir) / "likeness.jsonl") if isinstance(r, dict)]
     rows = [r for r in rows if r.get("step") == step and (keep is None or keep(r))]
+    if keep is None:
+        rows = _race_rows(Path(job_dir), rows, file)
     if not rows:
         return None
     rec = rows[-1]
@@ -1021,7 +1046,7 @@ def _write_card(job_dir, opts: CardOptions, name: str | None = None, run_cfg: di
             dest = f"images/sample_{i:02d}.png"
             write_clean_image(p, card / dest)
             upload.append(dest)
-    scores = matching_scores(job_dir, scored_step(src, header), keep_row) if opts.include_scores else None
+    scores = matching_scores(job_dir, scored_step(src, header), keep_row, src.name) if opts.include_scores else None
     cfg_for_text = {**{k: cfg[k] for k in ("network_type", "dora") if k in cfg}, **cfg_json}
     header = effective_header(header, cfg_json, cfg)
     (card / "README.md").write_text(build_readme(header, cfg_for_text, opts, arch, scores, len(images)),

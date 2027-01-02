@@ -10,6 +10,7 @@ import argparse
 import asyncio
 import atexit
 import concurrent.futures
+import contextlib
 import copy
 import dataclasses
 import gc
@@ -49,7 +50,7 @@ from rulztrainer.config import (AUTOMAGIC, EVERY_KEYS, KEEL, ON_A5, KEEL_SWITCH_
                                 TrainConfig, mp_to_side, quick_yaml, read_config_text, side_to_mp)
 from rulztrainer import (__version__, blockaudit, capabilities, ckptnames, datacheck, facesim, history, lookfilter, loratest, machine,
                          oom_recovery, promptcheck, safenames, storage, trainclock, votes)
-from rulztrainer.train_queue import StartDeferred, TrainQueue, replace_file
+from rulztrainer.train_queue import StartDeferred, TrainQueue, read_object, replace_file
 from rulztrainer.listenport import free_port as _free_port
 from rulztrainer import ledger as rulz_ledger, notify as rulz_notify, power as rulz_power
 from rulztrainer import notify_media
@@ -214,9 +215,6 @@ def form_keyframe_args(w: dict) -> dict:
             "files": val("model_source") == FILE_SOURCE, "finetune": bool(val("finetune"))}
 
 
-def model_files_allowed(preset: str, model_path: str = "") -> bool:
-    """True when the model the form names (the preset, or a Custom path typed) can be read from single files."""
-    return single_file_source_allowed(preset_arch(preset, model_path))
 QUANTS = ["auto", "none", "int8", "int8_convrot", "nvfp4"]
 MP_OPTIONS = {mp: f"{mp:g} MP ({mp_to_side(mp)}^2)" for mp in MEGAPIXEL_CHOICES}
 SAMPLE_MP_OPTIONS = {mp: f"{mp:g} MP ({mp_to_side(mp)}^2)" for mp in SAMPLE_MP_CHOICES}  # (+ 6 / 8 / 12 / 16 MP)
@@ -454,8 +452,27 @@ def auto_tests_waiting() -> list[str]:
 
 def after_queue_blockers(remote: dict | None = None) -> list[str]:
     """Why the after-queue action must not run now: pc_work with every waiting run, those of a paused queue too, and
-    a queue file that cannot be read (_queue_waiting)."""
-    return pc_work(_queue_waiting(), remote)
+    a queue file that cannot be read (_queue_waiting), and vast.ai work that cannot be read."""
+    unread = [] if _remote_work_readable() else ["the work on vast.ai cannot be read"]
+    return pc_work(_queue_waiting(), remote) + unread
+
+
+def _remote_work_readable() -> bool:
+    """Whether pc_remote_work's numbers can be trusted: it counts a part it cannot read as no work."""
+    try:
+        f = fleet()
+    except Exception:  # noqa: BLE001  (no Fleet here)
+        f = None
+    try:
+        if f is not None:
+            f.check_state()  # (read() gives an empty queue for a damaged state file)
+            f.downloads()
+        mgr = getattr(vastui.SERVICES, "manager", None) if vastui is not None else None
+        if mgr is not None:
+            mgr.sends(active=True)
+    except Exception:  # noqa: BLE001
+        return False
+    return True
 
 
 AWAKE = rulz_awake.Awake()  # used by queue_loop's thread only: Windows' request belongs to the thread that made it
@@ -971,8 +988,10 @@ async def pick_path(kind: str, initial: str = "", filetypes=None, native: bool =
 def keep_earlier_logs(job_dir: Path) -> str | None:
     """A run that carries on its own job folder (resumes from one of its states) must not wipe the first segment's
     train.log, console.log and status.json: rename each to the first free `<name>_segment<N>.<ext>` (the Monitor reads
-    only the plain names, so it shows the new segment). Returns why one could not be kept, else None."""
+    only the plain names, so it shows the new segment). Returns why one could not be kept (the others then have their
+    names back), else None."""
     job_dir = Path(job_dir)
+    moved: list[tuple[Path, Path]] = []
     for stem, ext in (("train", ".log"), ("console", ".log"), ("status", ".json")):
         src = job_dir / (stem + ext)
         if not src.is_file():
@@ -980,9 +999,14 @@ def keep_earlier_logs(job_dir: Path) -> str | None:
         n = 1
         while (job_dir / f"{stem}_segment{n}{ext}").exists():
             n += 1
+        kept = job_dir / f"{stem}_segment{n}{ext}"
         try:
-            src.rename(job_dir / f"{stem}_segment{n}{ext}")
+            src.rename(kept)
+            moved.append((src, kept))
         except OSError as e:  # in use or locked: the start would write over it, so it does not start
+            for was, now in moved:
+                with contextlib.suppress(OSError):
+                    now.rename(was)
             return f"{src.name} could not be kept ({e}); close what holds it and start again"
     return None
 
@@ -1165,14 +1189,15 @@ def _start_run_checked(cfg: TrainConfig, recovery_note: str | None = None, queue
     # the global _job_dir is set only once the process runs: a failed save or start leaves it on the earlier job
     job_dir = cfg.job_dir()
     job_dir.mkdir(parents=True, exist_ok=True)
-    if recovery_note is None:
-        oom_recovery.reset(job_dir)
-    cfg_path = job_dir / "config.yaml"
-    cfg.save(cfg_path)
     if recovery_note is None and carries_on(job_dir, cfg.resume_state):
         kept = keep_earlier_logs(job_dir)  # the first segment's log, console and status stay next to the new ones
         if kept is not None:
             return {"ok": False, "message": f"Not started: {kept}", "job_dir": None}
+    # after the last refusal: a folder whose run is not started keeps its settings and its recovery tries
+    if recovery_note is None:
+        oom_recovery.reset(job_dir)
+    cfg_path = job_dir / "config.yaml"
+    cfg.save(cfg_path)
     # (a drop, a pick, a save or samples asked of an earlier run)
     for stale in ("status.json", "STOP", "RACE_DROP", "RACE_PICK", "SAVE_NOW", "SAMPLE_NOW"):
         p = job_dir / stale
@@ -1194,6 +1219,7 @@ def _start_run_checked(cfg: TrainConfig, recovery_note: str | None = None, queue
                                 cwd=str(ROOT), env=env, stdout=console, stderr=subprocess.STDOUT,
                                 stdin=subprocess.DEVNULL, **detach)
         JOB.proc, JOB.adopted, JOB.job_dir = proc, None, job_dir  # known at once (closing the file could raise)
+        JOB.killed_pids.discard(proc.pid)  # (pids are used again: this run is not the one that was killed)
     _record_job(JOB.proc.pid, JOB.job_dir)
     done = {"ok": True, "message": f"Started job '{cfg.job_name}' (pid {JOB.proc.pid}). Config saved to {cfg_path}",
             "job_dir": job_dir}
@@ -1312,11 +1338,15 @@ def _start_queued(config: dict) -> tuple[bool, str]:
     return msg.startswith("Started"), msg
 
 
-def _waiting_job_names() -> set[str]:
-    """The job names of the runs waiting in the queue."""
+def _waiting_job_names(strict: bool = False) -> set[str]:
+    """The job names of the runs waiting in the queue. A queue file that cannot be read: none, or ValueError with
+    strict=True."""
     try:
-        return {e["job"] for e in QUEUE.snapshot()["waiting"]}
-    except Exception:  # noqa: BLE001  (an unreadable queue file: no names to skip)
+        return {e["job"] for e in QUEUE.snapshot(strict=True)["waiting"]}
+    except Exception:  # noqa: BLE001
+        if strict:
+            raise ValueError("The run queue cannot be read, so it is not known whether a waiting run uses this folder. "
+                             "Try again in a moment.") from None
         return set()
 
 
@@ -1386,10 +1416,10 @@ def queue_name_checks(cfg: TrainConfig, taken: set[str], guard: bool = False):
     yield from _checked_in_turn((running_or_queued, lambda: job_name_refusal(cfg, taken)), guard)
 
 
-def taken_job_names() -> set[str]:
+def busy_job_names(strict: bool = False) -> set[str]:
     """The job names a run added to the queue may not use: the waiting runs' and the running job's (as this process
-    knows it)."""
-    taken = _waiting_job_names()
+    knows it). strict=True, for a caller that deletes or moves files: ValueError when the queue cannot be read."""
+    taken = _waiting_job_names(strict)
     if _running() and JOB.job_dir is not None:
         taken.add(JOB.job_dir.name)
     return taken
@@ -1417,7 +1447,7 @@ def _queue_add_locked(cfg: TrainConfig) -> dict:
         with QUEUE.lock:
             from rulztrainer import runplan
 
-            taken = taken_job_names()
+            taken = busy_job_names()
             # a taken name is not refused (since 4.140.0): the run is queued under the next free one
             renamed = runplan.settle_job_name(cfg, taken, taken)
             refusal = next(queue_name_checks(cfg, taken), None)
@@ -1547,7 +1577,7 @@ def start_run_set(cfg: TrainConfig, seeds_text: str, *, check=None, starter=None
 def _start_run_set_locked(cfg: TrainConfig, seeds_text: str, check, starter) -> dict:
     refused = {"ok": False, "job_dir": None, "entries": []}
     try:
-        variants = run_set_variants(cfg, seeds_text, taken_job_names())
+        variants = run_set_variants(cfg, seeds_text, busy_job_names())
     except ValueError as e:
         return {**refused, "message": f"Not started: {e}"}
     why = _run_set_refusal(variants, check, True)
@@ -1592,7 +1622,7 @@ def queue_run_set(cfg: TrainConfig, seeds_text: str, *, check=None) -> dict:
             with QUEUE.lock:
                 refused = {"ok": False, "entries": []}
                 try:
-                    variants = run_set_variants(cfg, seeds_text, taken_job_names())
+                    variants = run_set_variants(cfg, seeds_text, busy_job_names())
                 except ValueError as e:
                     return {**refused, "message": f"Not queued: {e}"}
                 why = _run_set_refusal(variants, check, False)
@@ -1714,7 +1744,7 @@ def blocking(cfg: TrainConfig, *, merge_issues=None) -> dict:
     start += list(start_checks(cfg, reattach=False, merge_issues=merge_issues, guard=True, names=False))
     queue += list(queue_checks(cfg, merge_issues=merge_issues, guard=True))
     try:
-        taken = taken_job_names()
+        taken = busy_job_names()
     except Exception as e:  # noqa: BLE001
         queue.append(_broke(e))
         taken = set()
@@ -2013,6 +2043,9 @@ def _queue_tick_locked() -> None:
         print(f"[oom recovery] {note}", flush=True)
     if done is not None:
         print(f"[queue] {done.get('job')}: {done.get('message')}", flush=True)
+        if done.get("error"):  # the queue paused itself: nothing more starts until someone looks
+            notify_post({"kind": "queue_paused", "source": "local", "job": done.get("job"), "message": done["error"],
+                         "waiting": _queue_waiting()})
     if ended is not None:
         why = auto_test_skipped(ended_run)
         if why:
@@ -2032,6 +2065,15 @@ def _queue_tick_locked() -> None:
 
 
 _process_created = process_created  # (when the run's process started: what tells it from a later one with its pid)
+
+
+def run_notices(st: dict) -> dict[str, str]:
+    """The Monitor's warnings from a run's status.json: "training" (settings that are off or have no effect, and why:
+    training_notice) and "side" (a save, probe or sample round that failed while the run goes on: side_job_error)."""
+    side = str(st.get("side_job_error") or "").strip()
+    return {"training": str(st.get("training_notice") or "").strip(),
+            "side": f"{side}{'' if side.endswith('.') else '.'} The training goes on. Details are in train.log." if side
+            else ""}
 
 
 def slow_notify() -> None:
@@ -2264,7 +2306,10 @@ def autostop_tick() -> tuple[bool, str] | None:
     if not AUTOSTOP.armed:
         return None  # (looking for a test reads files: only while it matters)
     testing = lt_live_test() is not None or scoreruns.holder(sf_root()) is not None
-    return AUTOSTOP.tick(_running(), _queue_waiting(), testing=testing)
+    done = AUTOSTOP.tick(_running(), _queue_waiting(), testing=testing)
+    if done is not None and not done[0] and AUTOSTOP.failures == 1:  # (told once: it is tried again until it works)
+        notify_post({"kind": "autostop_failed", "source": "local", "message": done[1]})
+    return done
 
 
 def queue_loop() -> None:
@@ -4346,10 +4391,6 @@ class DatasetPicker(form_rules.PickHistory):
         self._show_probe = bool(visible)
         for r in self.rows.values():
             r["pface"].visible = r["pbody"].visible = self._show_probe
-
-    def control_dir_for(self, path: str) -> str:
-        r = self.rows.get(self.key(path))
-        return str(r["ctrl"].value or "").strip() if r else ""
 
     def control_dirs(self) -> dict[str, str]:
         return {r["path"]: str(r["ctrl"].value or "").strip()
@@ -8065,14 +8106,6 @@ def config_from_dict(data: dict) -> tuple[TrainConfig, list[str]]:
     return TrainConfig(**TrainConfig.numbers({k: v for k, v in data.items() if k in known})), unknown
 
 
-def busy_job_names() -> set[str]:
-    """The job names the queue or the running job uses (queue_run's own check)."""
-    taken = _waiting_job_names()
-    if _running() and JOB.job_dir is not None:
-        taken.add(JOB.job_dir.name)
-    return taken
-
-
 def free_job_name(name: str, busy, output_dir, resume_state: str = "") -> str:
     """name when a new run may use it (no running or waiting run has it, and its folder holds no output, unless the
     run carries on from its own state), else the next free name (queue_run's rule: runplan.next_free_name)."""
@@ -9690,25 +9723,26 @@ def dataset_fleet_users(path) -> list[str]:
     """Names of the runs of the Fleet (vast.ai) that still have to read the dataset folder `path` on this PC: runs
     waiting or starting in the Fleet's queue with the folder in their list to send, and Sends under way (before the
     datasets step is done) whose settings read it (a relative path in a Send is read from that Send's saved root). A
-    live Send whose settings cannot be read counts as a user. Nothing when the Fleet has no state; no network."""
+    live Send whose settings cannot be read counts as a user. Nothing when there is no Fleet here or it has no state;
+    raises when its state or the list of Sends cannot be read. No network."""
     users: list[str] = []
+    entries = []
     try:
-        st = fleet().read()
+        fl = fleet()
+    except Exception:  # noqa: BLE001  (no Fleet here: nothing is waiting)
+        fl = None
+    if fl is not None:
+        fl.check_state()  # (read() gives an empty queue for a damaged state file)
+        st = fl.read()
         entries = [*st["queue"]["waiting"], *st["queue"]["active"]]
-    except Exception:  # noqa: BLE001  (no Fleet, no state file: nothing is waiting)
-        entries = []
     for e in entries:
         try:
             if any(_reads_folder(p, path) for p in e.get("push") or []):
                 users.append(str(e.get("job") or "a queued run"))
         except Exception:  # noqa: BLE001
             users.append(f"a Fleet queue entry whose folders cannot be read: {e.get('job') if isinstance(e, dict) else '?'}")
-    try:
-        manager = vastui.SERVICES.manager if vastui is not None else None
-        sends = list(manager._all()) if manager is not None else []
-    except Exception:  # noqa: BLE001
-        sends = []
-    for s in sends:
+    manager = vastui.SERVICES.manager if vastui is not None else None
+    for s in manager._all() if manager is not None else []:
         if s.get("state") not in ("going", "waiting", "running", "interrupted"):
             continue
         try:
@@ -9734,6 +9768,13 @@ def dataset_delete_refusal(path, root: Path | None = None) -> str | None:
     except ValueError as e:
         return str(e)
     name = target.name
+    sources = root / _hfzip().SOURCES_FILE
+    try:
+        read_object(sources)  # (hf_source_containing finds nothing in a list it cannot read)
+    except (OSError, ValueError):
+        return (f"The list of Hugging Face zip datasets ({sources.name} in the datasets folder) cannot be read, so it "
+                f"is not known whether {name} is one. Close the program that holds the file; if it is damaged, move it "
+                "away.")
     if hf_source_containing(str(target), root) is not None:
         return f"{name} is a Hugging Face zip dataset: use Forget on its card (it can also delete the unzipped folder)."
     try:
@@ -9743,7 +9784,7 @@ def dataset_delete_refusal(path, root: Path | None = None) -> str | None:
     if running is not None and any(_reads_folder(p, target) for p in running):
         return f"The run going on this PC reads {name}: stop it first."
     try:
-        waiting = list(QUEUE.snapshot()["waiting"])
+        waiting = list(QUEUE.snapshot(strict=True)["waiting"])
     except Exception:  # noqa: BLE001
         return "The run queue cannot be read, so it is not known whether a waiting run reads this dataset."
     used: list[str] = []
@@ -9763,7 +9804,11 @@ def dataset_delete_refusal(path, root: Path | None = None) -> str | None:
         return f"A Hugging Face zip dataset called {name} is being downloaded: wait for it to finish."
     if _copy_count(target):
         return f"A copy into {name} is under way (from another page, or this one): wait for it to finish."
-    users = dataset_fleet_users(target)
+    try:
+        users = dataset_fleet_users(target)
+    except Exception as e:  # noqa: BLE001
+        return (f"The Fleet's runs and Sends cannot be read, so it is not known whether one still reads {name} from "
+                f"this PC: {e}")
     if users:
         return f"{', '.join(users)} on the Fleet (vast.ai) still sends or reads {name} from this PC: wait or remove it first."
     return None
@@ -10510,8 +10555,9 @@ def dataset_counts(paths, control_dirs: dict[str, str] | None = None) -> dict[st
 
 def dataset_cards_counts(paths, n_thumbs: int = 4, control_dirs: dict[str, str] | None = None,
                          count_dirs: dict[str, str] | None = None) -> tuple[list[dict], dict[str, tuple[int, int]]]:
-    """(dataset_cards(paths, n_thumbs, control_dirs), dataset_counts(paths, count_dirs)) from one walk of each folder;
-    a folder whose control folder differs between the two (control_dirs and count_dirs) is walked again for its counts."""
+    """(the Dataset tab's cards: name, path, image and caption counts and a few thumbnails spread over the dataset;
+    dataset_counts(paths, count_dirs)) from one walk of each folder; a folder whose control folder differs between the two
+    (control_dirs and count_dirs) is walked again for its counts."""
     cdirs = {DatasetPicker.key(k): v for k, v in (control_dirs or {}).items()}
     kdirs = {DatasetPicker.key(k): v for k, v in (count_dirs or {}).items()}
     sources = {DatasetPicker.key(hf_source_path(src)): src for src in hf_sources()}
@@ -10533,11 +10579,6 @@ def dataset_cards_counts(paths, n_thumbs: int = 4, control_dirs: dict[str, str] 
                 others = list_dataset_images(p, kdirs.get(key, ""))
                 counts[p] = (len(others), sum(1 for i in others if _captioned(i)))
     return cards, counts
-
-
-def dataset_cards(paths, n_thumbs: int = 4, control_dirs: dict[str, str] | None = None) -> list[dict]:
-    """The Dataset tab's cards: name, path, image and caption counts and a few thumbnails spread over the dataset."""
-    return dataset_cards_counts(paths, n_thumbs, control_dirs, control_dirs)[0]
 
 
 def datasets_summary(paths, control_dirs: dict[str, str] | None = None) -> dict | None:
@@ -13326,6 +13367,7 @@ def start_warnings(cfg: TrainConfig) -> list[str]:
     except (ValueError, NotImplementedError):
         arch = None
     missing = wordless = doubled = images = 0  # (wordless: the missing ones of a dataset without a trigger word)
+    unread: list[str] = []
     doubled_words = set()
 
     def caption_of(img: Path) -> Path:
@@ -13356,14 +13398,18 @@ def start_warnings(cfg: TrainConfig) -> list[str]:
                 missing += bare
                 wordless += bare and not trigger
                 continue
-            if pattern is not None:
-                try:
-                    text = read_caption_text(cap)
-                except OSError:
-                    continue
-                if pattern.search(text):
-                    doubled += 1
-                    doubled_words.add(trigger)
+            try:
+                # (without a trigger word only a file short enough to be blank is opened)
+                text = read_caption_text(cap) if pattern is not None or cap.stat().st_size < 64 else "a caption"
+            except OSError:
+                unread.append(cap.name)
+                continue
+            if not text.strip():  # a file with nothing in it is no caption
+                missing += 1
+                wordless += not trigger
+            elif pattern is not None and pattern.search(text):
+                doubled += 1
+                doubled_words.add(trigger)
     out += left_out_warnings(cfg)
     if cfg.reg_dir:
         from rulztrainer.dataset import reg_new_types_warning  # (it loads PyTorch)
@@ -13383,6 +13429,9 @@ def start_warnings(cfg: TrainConfig) -> list[str]:
         out.append(f"{missing} of {images} images have no caption: they train on "
                    + ("the trigger word alone." if not wordless else "an empty prompt." if wordless == missing else
                       f"the trigger word alone, {wordless} of them (no trigger word is set) on an empty prompt."))
+    if unread:
+        out.append(f"{len(unread)} of {images} caption files cannot be read (such as {unread[0]}): the run may stop at "
+                   "them. Close the program that holds them, or check the files.")
     if doubled:
         out.append(f"{doubled} of {images} captions already hold the trigger word ({', '.join(sorted(doubled_words))}). "
                    "RulZ AI Trainer puts it at the start of every caption, so those captions have it twice: take it "
@@ -17480,13 +17529,6 @@ LT_START_TIMEOUT = 600  # seconds test-start may take on the instance (it valida
 LT_NO_ANSWER = (255, 124)  # ssh could not connect or dropped (rulz_remote.SSH_FAILED), or gave no answer in time
 
 
-def lt_remote_start(remote, instance, spec: dict, pulls: Path | None = None) -> tuple[str | None, str]:
-    """lt_start_remote on one route (remote) as (test id or None, message): the id also when the start may have
-    happened (its answer was lost), so the caller follows that test."""
-    got = lt_start_remote(lambda _iid: remote, instance, spec, pulls)
-    return (got["test_id"] if got.get("folder") else None), got["message"]
-
-
 def lt_start_remote(remote_of, instance, spec: dict, pulls: Path | None = None, drive: dict | None = None) -> dict:
     """Start a test on an instance (the classic Start test and POST /api/v1/tests). remote_of(instance) gives its ssh
     route (blocking). {"test_id", "message", "started", "folder"}: started True (it runs there), False (it was not
@@ -18502,9 +18544,14 @@ def it_launch(folder: Path, cmd: list[str], base: Path | None = None) -> int:
     with open(Path(folder) / "log.txt", "w", encoding="utf-8") as log:
         proc = subprocess.Popen(cmd, cwd=str(base or ROOT), env=env, stdout=log, stderr=subprocess.STDOUT,
                                 stdin=subprocess.DEVNULL, **detach)
-    meta = lt_read_json(Path(folder) / "run.json") or {}
-    meta.update(pid=proc.pid, pid_created=it_pid_created(proc.pid))
-    loratest.write_json(Path(folder) / "run.json", meta)
+    try:
+        meta = lt_read_json(Path(folder) / "run.json") or {}
+        meta.update(pid=proc.pid, pid_created=it_pid_created(proc.pid))
+        loratest.write_json(Path(folder) / "run.json", meta)
+    except Exception:  # without its pid nothing could stop it, and the caller says it did not start
+        _kill_tree(proc)
+        proc.wait(timeout=30)
+        raise
     return proc.pid
 
 
@@ -20107,7 +20154,11 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None, is_visible
         ask.delete()
         if n is None:
             return
-        plan = await run.io_bound(trim.trim_checkpoints, job_dir, int(n), busy_job_names(), True)
+        try:
+            plan = await run.io_bound(trim.trim_checkpoints, job_dir, int(n), busy_job_names(strict=True), True)
+        except ValueError as e:  # (the run queue cannot be read: this folder may be a waiting run's)
+            ui.notify(f"{name}: {e}", type="warning", multi_line=True)
+            return
         if plan.refused:
             ui.notify(f"{name}: {plan.refused}", type="warning", multi_line=True)
             return
@@ -20127,7 +20178,11 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None, is_visible
         if not ok:
             return
         # asked again at the moment of the move: a run may have started while the dialog was open
-        done = await run.io_bound(trim.trim_checkpoints, job_dir, int(n), busy_job_names(), False)
+        try:
+            done = await run.io_bound(trim.trim_checkpoints, job_dir, int(n), busy_job_names(strict=True), False)
+        except ValueError as e:
+            ui.notify(f"{name}: {e}", type="warning", multi_line=True)
+            return
         ui.notify(f"{name}: {done.summary()}", type="negative" if done.refused else "positive", multi_line=True)
         refresh_files()
 
@@ -28034,6 +28089,10 @@ def build_page(local: bool = True):
                 likeness_box.visible = False
                 merge_box = ui.label("").classes("rz-banner warning")  # LoRAs merged into the model (merge_notice)
                 merge_box.visible = False
+                training_box = ui.label("").classes("rz-banner warning")  # settings that are off (training_notice)
+                training_box.visible = False
+                side_box = ui.label("").classes("rz-banner warning")  # a save or probe that failed (side_job_error)
+                side_box.visible = False
                 slow_box = ui.label("").classes("rz-banner warning")  # steps getting slower (status "slowdown")
                 slow_box.visible = False
                 disk_box = ui.label("").classes("rz-banner warning")
@@ -28728,11 +28787,13 @@ def build_page(local: bool = True):
 
             def queue_draw(force: bool = False):
                 q = QUEUE.snapshot()
+                problem = QUEUE.problem()
                 waits = bool(q["waiting"]) and not q["paused"]
                 hold_text = (auto_test_hold() or ("Waiting for the LoRA test to finish" if lt_live_test() is not None
                                                   else "")) if waits else ""
                 sig = json.dumps([[e["id"] for e in q["waiting"]], q["paused"], [r.get("started") or r.get("error")
-                                                                                  for r in q["recent"][:5]], hold_text])
+                                                                                  for r in q["recent"][:5]],
+                                  hold_text, problem])
                 if sig == queue_shown["sig"] and not force:
                     return
                 queue_shown["sig"] = sig
@@ -28750,7 +28811,12 @@ def build_page(local: bool = True):
                 queue_shown["n"] = n
                 queue_pause.props(f"icon={'play_arrow' if q['paused'] else 'pause'}")
                 queue_list.clear()
+                if problem and not queue_shown.get("problem"):
+                    queue_exp.value = True
+                queue_shown["problem"] = problem
                 with queue_list:
+                    if problem:
+                        ui.label(problem).classes("rz-banner warning")
                     for i, e in enumerate(q["waiting"]):
                         c = e.get("config") or {}
                         what = ", ".join(x for x in (
@@ -29023,6 +29089,7 @@ def build_page(local: bool = True):
                     resume_box.visible = False
                     likeness_box.visible = False
                     merge_box.visible = False
+                    training_box.visible = side_box.visible = False
                     slow_box.visible = False
                     stage_box.visible = False
                     return
@@ -29084,6 +29151,9 @@ def build_page(local: bool = True):
                 notice = str(st.get("merge_notice") or "").strip()
                 merge_box.text = notice
                 merge_box.visible = bool(notice)
+                notices = run_notices(st)
+                training_box.text, side_box.text = notices["training"], notices["side"]
+                training_box.visible, side_box.visible = bool(notices["training"]), bool(notices["side"])
                 slow = st.get("slowdown") if isinstance(st.get("slowdown"), dict) else None
                 slow_box.text = str(slow.get("message") or "") if slow else ""
                 slow_box.visible = bool(slow_box.text)

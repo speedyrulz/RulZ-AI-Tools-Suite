@@ -190,7 +190,7 @@ def _component_files(directory: Path, stem: str) -> list[Path]:
     index = directory / f"{stem}.safetensors.index.json"
     if index.is_file():
         mapping = json.loads(index.read_text(encoding="utf-8"))["weight_map"]
-        return [directory / f for f in sorted(set(mapping.values()))]
+        return [moss_loading.shard_path(directory, f) for f in sorted(set(mapping.values()))]
     return [directory / f"{stem}.safetensors"]
 
 

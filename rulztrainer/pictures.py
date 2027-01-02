@@ -48,6 +48,10 @@ SHARED_NAMED = 3  # caption files shared_caption_note lists before "and N more"
 
 log = logging.getLogger("rulztrainer")
 
+# Pillow refuses a picture of more than twice this many pixels as a likely attack. Its own limit (179 million) left a
+# phone's 200-megapixel photos out of training; a file that claims 420 million or more is still refused.
+Image.MAX_IMAGE_PIXELS = 210_000_000
+
 ALPHA_MODES = ("RGBA", "LA", "PA", "RGBa", "La")
 WHITE = (255, 255, 255, 255)
 SKIP_DIRS = {".rulz_cache", "excluded_by_look"}  # folders inside a dataset that never train (cache, look filter)

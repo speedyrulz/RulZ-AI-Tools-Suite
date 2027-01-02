@@ -16,7 +16,6 @@ import rulz_remote as remote
 
 _SHA = re.compile(r"[0-9a-f]{64}")
 _STATE = re.compile(r"state_(\d+)")
-_TEST = re.compile(r"[a-z0-9-]+")
 
 # The programs' own notes in output/ on the machine: none is a result, and several change all the time. Only a name that
 # is listed here is left out; any other file has to be on this PC, so a new kind of file stops a delete until it is

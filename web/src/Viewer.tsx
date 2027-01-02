@@ -20,6 +20,9 @@ export function Viewer({ items, index, onIndex, onClose }: { items: ViewerItem[]
   // A modal like the others: the focus goes to Close, Tab stays in the viewer (the page behind is inert), Escape closes
   // it and the focus goes back. Until 4.136.0 it only moved the focus in: a second Tab left for the page under it.
   useModal(box, onClose)
+  // Its picture is gone (the set got shorter): close, or the page behind stays inert with no viewer to see.
+  const gone = !it
+  useEffect(() => { if (gone) onClose() }, [gone, onClose])
   useEffect(() => {
     const on = (e: KeyboardEvent) => {
       if (e.key === 'ArrowLeft' && index > 0) { e.preventDefault(); onIndex(index - 1) }

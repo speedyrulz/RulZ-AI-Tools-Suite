@@ -55,7 +55,7 @@ def test_the_dataset_lists_count_recordings_beside_the_video_clips(tmp_path):
     (ds / "clip.mp4").write_bytes(b"x")
     images, clips, sounds, unread = webui._ds_media(ds)
     assert (len(images), len(clips), len(sounds), len(unread)) == (0, 1, 2, 0)
-    card = webui.dataset_cards([str(ds)])[0]
+    card = webui.dataset_cards_counts([str(ds)])[0][0]
     assert card["images"] == 0 and card["recordings"] == 2
     info = webui.dataset_summary(str(ds))
     assert info["images"] == 0 and info["recordings"] == 2

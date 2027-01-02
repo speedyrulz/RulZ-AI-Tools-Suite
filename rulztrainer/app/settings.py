@@ -67,12 +67,17 @@ def _merge_channel(raw, saved_by_id: dict) -> dict:
     if url is not None and not isinstance(url, str):
         raise bad("url: text.")
     url = (url or "").strip()
-    keep = saved_by_id.get(raw.get("id"))
+    ident, kind, events = raw.get("id"), raw.get("kind"), raw.get("events")
+    if ident is not None and not isinstance(ident, str):
+        raise bad("id: text.")
+    if isinstance(events, list) and not all(isinstance(e, str) for e in events):
+        raise bad("events: a list of texts.")
+    keep = saved_by_id.get(ident)
     if not url and keep is not None:
         url = keep["url"]  # (empty keeps the saved one, as the classic box)
     if len(url) > URL_MAX:
         raise bad("url: too long.")
-    if raw.get("kind") not in notify.CHANNEL_KINDS:
+    if not isinstance(kind, str) or kind not in notify.CHANNEL_KINDS:
         raise bad("kind: ntfy, discord or webhook.")
     ch = notify._clean_channel({**raw, "url": url})
     if ch is None:
@@ -134,11 +139,11 @@ def after_put(hooks: Hooks, body) -> dict:
     after = hooks.after_queue() if hooks.after_queue is not None else None
     if after is None or hooks.settings_file is None:
         raise ApiError(503, "unavailable", "The after-queue action is not available in this server.")
-    after.configure(body["action"], command)
-    try:
-        power.save(hooks.settings_file, {"action": after.action, "command": after.command})
+    try:  # (saved first: an action whose save failed must not put the PC to sleep)
+        power.save(hooks.settings_file, {"action": body["action"], "command": command})
     except OSError as e:
         raise ApiError(500, "save", f"Could not save the setting: {e}") from e
+    after.configure(body["action"], command)
     return {"ok": True, "action": after.action, "command": after.command}
 
 

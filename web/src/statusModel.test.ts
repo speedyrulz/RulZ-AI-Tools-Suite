@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  applyDiff, applyStatusEvent, banners, ema, gpuLines, keyNumbers, likenessChart, likenessNow, lossSeries, probeRacer, raceNote,
+  applyDiff, applyStatusEvent, banners, ema, gpuLines, keyNumbers, likenessNow, probeRacer, raceNote,
   racerRows, timestepStageText, workingRate
 } from './statusModel'
 import type { ProbeRec, RaceState, RunStatusData, StatusAnswer } from './runTypes'
@@ -63,48 +63,19 @@ describe('applyStatusEvent', () => {
 })
 
 describe('loss', () => {
-  it('numbers the retained losses backward from the step and skips unusable points', () => {
-    const s = lossSeries({ step: 10, losses: [1, null, 3] }, 0)
-    expect(s.raw).toEqual([[8, 1], [10, 3]])
-    expect(lossSeries({ step: 2, losses: [1, 2, 3, 4] }, 0).raw[0][0]).toBe(1)
-  })
   it('smooths like the classic: the first value, then a * previous + (1 - a) * value', () => {
     expect(ema([[1, 1], [2, 0]], 0.8)).toEqual([[1, 1], [2, 0.8]])
-    const s = lossSeries({ step: 2, losses: [1, 0], id_losses: [[1, 2], [2, 0]] }, 0.5)
-    expect(s.smooth[1][1]).toBeCloseTo(0.5)
-    expect(s.id[1][1]).toBeCloseTo(1)
-    expect(lossSeries(null, 0.8)).toEqual({ raw: [], smooth: [], id: [] })
   })
 })
 
 const probe = (step: number, extra: Partial<ProbeRec> = {}): ProbeRec => ({ step, combined_ema: 40 + step / 100, face_ema: 50, body_ema: 30, face_norm_ema: 55, body_norm_ema: 33, face: 52, body: 29, ...extra })
 
 describe('likeness', () => {
-  it('uses the normalized smoothed scores, falling back to the raw ones', () => {
-    const c = likenessChart({ probes: [probe(200), probe(400, { face_norm_ema: null, body_norm_ema: null })] }, null)
-    expect(c.face).toEqual([[200, 55], [400, 50]])
-    expect(c.body).toEqual([[200, 33], [400, 30]])
-    expect(c.combined.map((p) => p[1])).toEqual([42, 44])
-    expect(c.faceDots).toEqual([[200, 52], [400, 52]])
-    expect(c.best).toEqual({ step: 400, score: 44 })
-  })
-  it('takes the controller best when it has one', () => {
-    const c = likenessChart({ probes: [probe(200), probe(400)], likeness: { best: 60, best_step: 200 } }, null)
-    expect(c.best).toEqual({ step: 200, score: 60 })
-  })
-  it('splits a race by the configuration name in the image names', () => {
+  it('tells the racer of a probe by the configuration name in the image names', () => {
     const names = ['a', 'b']
     const p = (step: number, name: string) => probe(step, { images: [`probes/${name}_step${String(step).padStart(6, '0')}_face_1.png`] })
     expect(probeRacer(p(200, 'a'), names)).toBe('a')
     expect(probeRacer(probe(200, { images: ['probes/step000200_face_1.png'] }), names)).toBe('')
-    const c = likenessChart({ probes: [p(200, 'a'), p(200, 'b'), probe(400, { images: ['probes/step000400_face_1.png'] })], race: { names } }, null)
-    expect(c.racers.map((r) => r.name)).toEqual(['a', 'b', 'winner'])
-  })
-  it('draws a record\'s kept series when the folder is gone', () => {
-    const c = likenessChart(null, { probes: { combined: [[200, 40], [400, 52]], face: [[200, 50]], body: [] } })
-    expect(c.combined).toEqual([[200, 40], [400, 52]])
-    expect(c.best).toEqual({ step: 400, score: 52 })
-    expect(likenessChart(null, null).combined).toEqual([])
   })
   it('the numbers: latest smoothed scores, best, and the scale', () => {
     const n = likenessNow({ probes: [probe(200), probe(400)], likeness: { best: 61.5, best_step: 200 } }, null)

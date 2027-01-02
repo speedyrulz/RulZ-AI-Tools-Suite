@@ -160,6 +160,19 @@ _LORA_PARTS = ("lora_up", "lora_down", "lora_A", "lora_B")
 _OTHER_PARTS = ("lokr_w", "hada_w")
 
 
+def conv_refusal(name: str, shapes: dict) -> str | None:
+    """Why the file `name` ({key: shape} of its tensors) cannot be averaged when it trains a convolution with a kernel
+    above 1x1 (LoCon files): the averaging and the files it writes know linear layers only. A 1x1 one is a linear
+    layer."""
+    for k in sorted(shapes):
+        part = next((p for p in ("lora_mid", *_LORA_PARTS, *_OTHER_PARTS) if f".{p}" in k), None)
+        # (lora_mid: the kernel of a Tucker LoCon layer, whose other two factors are 1x1)
+        if part == "lora_mid" or part and any(n != 1 for n in shapes[k][2:]):
+            return (f"{name}: {k[: k.index(f'.{part}')]} is a convolution layer (a LoCon file), which cannot be "
+                    "averaged; use LoRA files that train linear layers only")
+    return None
+
+
 def read_header(path) -> dict:
     """A safetensors file's header (its tensor names and metadata) without reading a tensor: no torch."""
     import json
@@ -181,7 +194,7 @@ def read_header(path) -> dict:
 def ingredient_refusal(paths, rank: int | None = None) -> str | None:
     """Why these files cannot be souped, from their headers alone (soup.read_ingredient's refusals, before a job or a
     run starts): a file that is not safetensors, a combined file (OFT + LoRA ...), OFT, BOFT, DoRA, GLoRA, no LoRA /
-    LoKr / LoHa layers; and an exact soup (rank 0) of anything but LoRA files."""
+    LoKr / LoHa layers, convolution layers; and an exact soup (rank 0) of anything but LoRA files."""
     from . import combined as CB
     from . import lycoris_kinds as LY
 
@@ -189,7 +202,8 @@ def ingredient_refusal(paths, rank: int | None = None) -> str | None:
     for p in paths:
         name = Path(p).name
         try:
-            keys = [k for k in read_header(p) if k != "__metadata__"]
+            header = read_header(p)
+            keys = [k for k in header if k != "__metadata__"]
         except (OSError, ValueError, UnicodeDecodeError):
             return f"{name}: not a readable safetensors file"
         if any(CB.is_combined_key(k) for k in keys):
@@ -205,6 +219,9 @@ def ingredient_refusal(paths, rank: int | None = None) -> str | None:
         rest = any(part in k for k in keys for part in _OTHER_PARTS)
         if not lora and not rest:
             return f"{name}: no LoRA, LoKr or LoHa layers found"
+        why = conv_refusal(name, {k: header[k].get("shape", ()) for k in keys})
+        if why:
+            return why
         other = other or rest
     if rank == 0 and other:
         return "An exact soup (rank 0) needs LoRA files: a LoKr or LoHa change is not low-rank; give a rank"

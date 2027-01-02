@@ -6,6 +6,7 @@ import { FoldCard, foldSlug } from './FoldCard'
 import { toast } from './toast'
 import { groupInt, whenText } from './format'
 import type { ComfyCopyAnswer, SendStudioAnswer } from './runTypes'
+import { PHONE_QUERY, useMedia } from './useMedia'
 import { useRunRoute } from './useRuns'
 import { ComfyFolderDialog } from './ComfyFolder'
 import { RemoteDownload } from './RemoteFile'
@@ -72,34 +73,56 @@ export function bestWord(kind: string): string {
   return kind === 'best_face' ? 'Best face' : kind === 'best_body' ? 'Best body' : kind === 'holdout_best' ? 'Best held-out' : 'Best'
 }
 
+/** The number of the Keep newest box, in its range; null while it holds none. */
+function keepNumber(text: string): number | null {
+  const n = text.trim() ? Number(text) : NaN
+  return Number.isFinite(n) ? Math.max(1, Math.min(999, Math.round(n))) : null
+}
+
 const errText = (e: unknown): string => (e instanceof ApiError ? e.message : 'The request failed')
 
-function FileRow({ f, comfyui, studio, pair, busy, remote, onCopy, onStudio, onFolder }: { f: SavedFile; comfyui: boolean; studio: boolean; pair: boolean; busy: boolean; remote: boolean; onCopy: (f: SavedFile) => void; onStudio: (f: SavedFile) => void; onFolder: () => void }) {
-  return (
-    <tr>
-      <td className="cv-left"><b>{f.name}</b>{f.best && <span className="rz-badge rz-badge--sm rz-badge--ok fv-best"><I.Trophy className="rz-icon" aria-hidden />{bestWord(f.kind)}</span>}</td>
-      <td className="rz-tnum">{f.step != null ? groupInt(f.step) : '-'}</td>
-      <td className="rz-tnum">{f.likeness != null ? <>{`${f.likeness.toFixed(1)}%`}{f.likeness_of && <small className="fv-of"> {f.likeness_of}</small>}</> : '-'}</td>
-      <td className="rz-tnum">{sizeText(f.size)}</td>
-      <td className="rz-tnum">{whenText(f.modified) || '-'}</td>
-      <td className="fv-act">
-        {remote
-          ? <RemoteDownload url={f.url} name={f.name} />
-          : <a className="rz-btn rz-btn--secondary rz-btn--sm" href={f.url} download><I.Download className="rz-icon" aria-hidden />Download</a>}
-        {comfyui && <button type="button" className="rz-btn rz-btn--ghost rz-btn--sm" disabled={busy} onClick={() => onCopy(f)}><I.Copy className="rz-icon" aria-hidden />Copy to ComfyUI</button>}
-        {comfyui && studio && (pair
-          ? <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" disabled title={STUDIO_PAIR_REASON}><I.Send className="rz-icon" aria-hidden />Send to RulZ Render</button>
-          : <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" disabled={busy} title="Copy it into ComfyUI as Copy to ComfyUI does, then ask the launcher to open it in RulZ Render" onClick={() => onStudio(f)}><I.Send className="rz-icon" aria-hidden />Send to RulZ Render</button>)}
-        {comfyui && <button type="button" className="rz-btn rz-btn--ghost rz-btn--sm" aria-label="ComfyUI LoRA folder settings" title="ComfyUI LoRA folder settings" onClick={onFolder}><I.Settings className="rz-icon" aria-hidden /></button>}
-      </td>
-    </tr>
-  )
+/** A file's name, which may break after each - and _ (a line that has to break anywhere cuts words). */
+function FileName({ name }: { name: string }) {
+  return <b className="fv-name">{(name.match(/[^-_]*[-_]|[^-_]+/g) ?? []).map((part, i) => <Fragment key={i}>{i > 0 && <wbr />}{part}</Fragment>)}</b>
+}
+
+function FileRow({ f, phone, comfyui, studio, pair, busy, remote, onCopy, onStudio, onFolder }: { f: SavedFile; /** The name and the buttons on lines of their own: a phone has no room for them beside the numbers. */ phone: boolean; comfyui: boolean; studio: boolean; pair: boolean; busy: boolean; remote: boolean; onCopy: (f: SavedFile) => void; onStudio: (f: SavedFile) => void; onFolder: () => void }) {
+  const name = <>
+    <FileName name={f.name} />{f.best && <span className="rz-badge rz-badge--sm rz-badge--ok fv-best"><I.Trophy className="rz-icon" aria-hidden />{bestWord(f.kind)}</span>}
+  </>
+  const numbers = <>
+    <td className="rz-tnum">{f.step != null ? groupInt(f.step) : '-'}</td>
+    <td className="rz-tnum">{f.likeness != null ? <>{`${f.likeness.toFixed(1)}%`}{f.likeness_of && <small className="fv-of"> {f.likeness_of}</small>}</> : '-'}</td>
+    <td className="rz-tnum">{sizeText(f.size)}</td>
+    <td className="rz-tnum">{whenText(f.modified) || '-'}</td>
+  </>
+  const acts = <>
+    {remote
+      ? <RemoteDownload url={f.url} name={f.name} />
+      : <a className="rz-btn rz-btn--secondary rz-btn--sm" href={f.url} download><I.Download className="rz-icon" aria-hidden />Download</a>}
+    {comfyui && <button type="button" className="rz-btn rz-btn--ghost rz-btn--sm" disabled={busy} onClick={() => onCopy(f)}><I.Copy className="rz-icon" aria-hidden />Copy to ComfyUI</button>}
+    {comfyui && studio && (pair
+      ? <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" disabled title={STUDIO_PAIR_REASON}><I.Send className="rz-icon" aria-hidden />Send to RulZ Render</button>
+      : <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" disabled={busy} title="Copy it into ComfyUI as Copy to ComfyUI does, then ask the launcher to open it in RulZ Render" onClick={() => onStudio(f)}><I.Send className="rz-icon" aria-hidden />Send to RulZ Render</button>)}
+    {comfyui && <button type="button" className="rz-btn rz-btn--ghost rz-btn--sm" aria-label="ComfyUI LoRA folder settings" title="ComfyUI LoRA folder settings" onClick={onFolder}><I.Settings className="rz-icon" aria-hidden /></button>}
+  </>
+  if (phone) {
+    return <>
+      <tr className="fv-more"><td className="cv-left" colSpan={4}>{name}</td></tr>
+      <tr className="fv-more">{numbers}</tr>
+      <tr><td className="fv-act" colSpan={4}>{acts}</td></tr>
+    </>
+  }
+  return <tr><td className="cv-left fv-file">{name}</td>{numbers}<td className="fv-act">{acts}</td></tr>
 }
 
 export function FilesView({ answer, isLive }: { answer: StatusAnswer; isLive: boolean; job?: string }) {
   const id = answer.canonical
   const saved = useRunRoute<SavedAnswer>(id, '/saved', answer.files)
-  const [keep, setKeep] = useState(3)
+  const phone = useMedia(PHONE_QUERY)
+  /** As typed: an empty box stays empty (it became 1 at once, so clearing 3 and typing 5 gave 15). */
+  const [keepText, setKeepText] = useState('3')
+  const keep = keepNumber(keepText)
   /** The number as it is now: a plan that comes for another one is not shown (its button moves files by the number now). */
   const keepNow = useRef(keep)
   keepNow.current = keep
@@ -223,12 +246,12 @@ export function FilesView({ answer, isLive }: { answer: StatusAnswer; isLive: bo
             <FoldCard key={b.title} fold={`files:${foldSlug(b.title)}`} title={b.title} className="cv-sec">
               <ScrollBox className="cv-tablewrap" label={`${b.title}, table`}>
                 <table className="cv-table" aria-label={b.title}>
-                  <thead><tr><th className="cv-left">File</th><th>Step</th><th>Likeness</th><th>Size</th><th>Saved</th><th><span className="rz-sr">Actions</span></th></tr></thead>
+                  <thead><tr>{!phone && <th className="cv-left">File</th>}<th>Step</th><th>Likeness</th><th>Size</th><th>Saved</th>{!phone && <th><span className="rz-sr">Actions</span></th>}</tr></thead>
                   <tbody>
                     {b.groups.map((g) => (
                       <Fragment key={g.title}>
-                        {g.title !== b.title ? <tr className="fv-grouprow"><th className="cv-left" colSpan={6} scope="colgroup">{g.title}</th></tr> : null}
-                        {g.files.map((f) => <FileRow key={f.name} f={f} comfyui={d.comfyui} studio={!!d.send_studio && !remote} pair={g.pair} busy={busy} remote={remote} onCopy={(x) => copy(x.name)} onStudio={(x) => sendStudio(x.name)} onFolder={() => setFolderDlg({})} />)}
+                        {g.title !== b.title ? <tr className="fv-grouprow"><th className="cv-left" colSpan={phone ? 4 : 6} scope="colgroup">{g.title}</th></tr> : null}
+                        {g.files.map((f) => <FileRow key={f.name} f={f} phone={phone} comfyui={d.comfyui} studio={!!d.send_studio && !remote} pair={g.pair} busy={busy} remote={remote} onCopy={(x) => copy(x.name)} onStudio={(x) => sendStudio(x.name)} onFolder={() => setFolderDlg({})} />)}
                       </Fragment>
                     ))}
                   </tbody>
@@ -255,9 +278,9 @@ export function FilesView({ answer, isLive }: { answer: StatusAnswer; isLive: bo
         <p className="cv-hint">Move the older checkpoint files of this run into a side folder, keeping the newest ones (and the best). You see the plan first; nothing moves until you apply it.</p>
         <div className="fv-btns">
           <label className="mv-f"><span className="rz-faint">Keep the newest</span>
-            <input className="rz-input fv-keep" type="number" min={1} max={999} value={keep} onChange={(e) => { setKeep(Math.max(1, Math.min(999, Math.round(Number(e.target.value) || 1)))); setPlan(null) }} />
+            <input className="rz-input fv-keep" type="number" min={1} max={999} value={keepText} onChange={(e) => { setKeepText(e.target.value); setPlan(null) }} onBlur={() => { if (keep != null) setKeepText(String(keep)) }} />
           </label>
-          <button type="button" className="rz-btn rz-btn--secondary" disabled={busy || isLive} title={isLive ? 'Not while the run is running' : undefined} onClick={makePlan}>Show the plan</button>
+          <button type="button" className="rz-btn rz-btn--secondary" disabled={busy || isLive || keep == null} title={isLive ? 'Not while the run is running' : keep == null ? 'Type how many to keep first' : undefined} onClick={makePlan}>Show the plan</button>
         </div>
         {plan && (
           <div className="fv-plan" role="status">

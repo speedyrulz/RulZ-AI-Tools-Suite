@@ -144,7 +144,8 @@ def resolve_subject(dataset: str, trigger: str, captions: list[str], cls: str = 
         raise ValueError(f"{dataset}: subject kind must be one of {KINDS}, got {kind!r}")
     if kind == "style":
         return Subject(dataset, trigger, "", trigger, "style", [])
-    if trigger.lower().endswith(CLASS_WORDS) and not cls:  # already joined ("gweltman"): used as written
+    # already joined ("gweltman") and no caption says otherwise: used as written
+    if trigger.lower().endswith(CLASS_WORDS) and not cls and not _captions_disagree(trigger, captions):
         noun = next(w for w in sorted(CLASS_WORDS, key=len, reverse=True) if trigger.lower().endswith(w))
         if len(trigger) > len(noun):
             phrase = ("an " if noun[0] in "aeiou" else "a ") + noun
@@ -177,6 +178,31 @@ def _rules(trigger: str, phrase: str, fused: str) -> list:
     return [(f"{trigger}, {phrase}", fused), (f"{trigger} {phrase}", fused), (trigger, fused)]
 
 
+# class words that do not contradict each other: "gweltman, a guy in a hat" still says that gweltman is a man
+_ALIKE = (frozenset({"woman", "girl", "lady"}), frozenset({"man", "boy", "guy"}), frozenset({"dog", "puppy"}),
+          frozenset({"cat", "kitten"}))
+_ANYBODY = frozenset({"person", "child", "kid", "baby", "teenager"})
+
+
+def _joined_noun(trigger: str) -> str:
+    """The class word a trigger ends in ("gweltman": man), "" when it ends in none or is the word itself."""
+    noun = next((w for w in sorted(CLASS_WORDS, key=len, reverse=True) if trigger.lower().endswith(w)), "")
+    return noun if len(trigger) > len(noun) else ""
+
+
+def _captions_disagree(trigger: str, captions: list[str]) -> bool:
+    """The trigger only happens to end in a class word ("emmaroman", "bobcat"): most captions that open with what it is
+    ("emmaroman, a woman in red") name something else."""
+    noun = _joined_noun(trigger)
+    opens = re.compile(r"^\s*" + re.escape(trigger) + r"\s*,?\s*an?\s+(?:[A-Za-z'-]+\s+){0,3}?(" +
+                       "|".join(CLASS_WORDS) + r")\b", re.I)
+    said = [m.group(1).lower() for c in captions if (m := opens.match(c))] if noun else []
+    alike = next((group for group in _ALIKE if noun in group), frozenset({noun}))
+    if noun in PEOPLE_WORDS:
+        alike |= frozenset(PEOPLE_WORDS) if noun in _ANYBODY else _ANYBODY
+    return sum(word not in alike for word in said) * 2 > len(said)
+
+
 def _kind(kind: str, noun: str) -> str:
     return kind if kind in ("person", "thing") else ("person" if noun.lower() in PEOPLE_WORDS else "thing")
 
@@ -207,7 +233,7 @@ def settings_subject(cfg, spec, trigger: str, captions: list[str]) -> Subject:
     cls, kind = class_and_kind(cfg, spec)
     noun = (cls.split() or [""])[-1].lower()
     if not spec.subject_class and noun in CLASS_WORDS and len(trigger) > len(noun) and trigger.lower().endswith(noun):
-        cls = ""
+        cls, captions = "", []  # (the box says what it is: the captions are not asked)
     return resolve_subject(spec.path, trigger, captions, cls, kind)
 
 
@@ -242,6 +268,8 @@ def resumed_subject(state, spec, trigger: str, captions: list[str]) -> Subject |
     was = next((sp for sp in specs if sp.path == spec.path), specs[0] if specs else None)
     if was is None:
         return None
+    if _joined_noun(trigger):  # those versions took such a word as joined, whatever the captions said
+        captions = []
     try:
         return resolve_subject(spec.path, trigger, captions, *_class_and_kind_before(saved, was))
     except ValueError:  # (the captions have changed since: they no longer say it)
@@ -250,6 +278,16 @@ def resumed_subject(state, spec, trigger: str, captions: list[str]) -> Subject |
 
 NO_TRIGGER = ("LoRA Isolation joins the trigger word to a class word it read from the captions, so no trigger word is "
               "given here. The run's log says which word to prompt with.")
+
+
+def _caption_files(folder) -> list[str]:
+    """The captions in a dataset folder; [] when it is gone or cannot be read."""
+    from .caption_text import read_caption_text
+
+    try:
+        return [read_caption_text(p) for p in sorted(Path(folder).rglob("*.txt"))]
+    except OSError:
+        return []
 
 
 def prompt_triggers(cfg) -> tuple[list[str], str]:
@@ -266,7 +304,9 @@ def prompt_triggers(cfg) -> tuple[list[str], str]:
             continue
         if cfg.isolation:
             try:
-                fused = {settings_subject(cfg, spec, trigger, []).fused,
+                # (a word that ends in a class word by chance trains joined to the captions' class: _captions_disagree)
+                fused = {settings_subject(cfg, spec, trigger, _caption_files(spec.path) if _joined_noun(trigger)
+                                          else []).fused,
                          resolve_subject(spec.path, trigger, [], *_class_and_kind_before(cfg, spec)).fused}
             except ValueError:
                 return [], NO_TRIGGER

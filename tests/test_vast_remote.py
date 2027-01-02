@@ -249,8 +249,8 @@ def test_a_staged_send_moves_the_dataset_in_whole_with_its_mark(tmp_path):
     remote.send(target, [(tmp_path / "set", "set_ab12")], "datasets", hidden=False, staged=True,
                 marks={"set_ab12": "digest1"})
     shell, = target.shells
-    assert "tar -xf - -C datasets/.rulz_incoming/" in shell and "mv datasets/.rulz_incoming/" in shell
-    assert shell.index("tar -xf") < shell.index("mv ") and shell.endswith("exit $rc")
+    assert "tar -xf - -C datasets/.rulz_incoming/" in shell and "S=datasets/.rulz_incoming/" in shell
+    assert shell.index("tar -xf") < shell.index('mv "$S/$N" "$T/$N"') and shell.endswith("exit $rc")
     with tarfile.open(tmp_path / "archive.tar") as tar:
         names = tar.getnames()
         assert tar.extractfile(f"set_ab12/{remote.UPLOAD_MARK}").read() == b"digest1"

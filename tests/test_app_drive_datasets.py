@@ -438,7 +438,7 @@ def test_the_classic_lists_show_it_and_a_run_here_is_refused(w):
     listed = webui.known_datasets()
     assert "datasets/anna" in listed and "datasets/here" in listed
     assert webui.hf_source_marks() == {webui.DatasetPicker.key("datasets/anna"): "in Google Drive, not on this PC"}
-    card = next(c for c in webui.dataset_cards(["datasets/anna"]))
+    card = next(c for c in webui.dataset_cards_counts(["datasets/anna"])[0])
     assert card["source"] is None and card["drive"]["name"] == "anna" and card["here"] is False
     row = next(r for r in webui.dataset_list() if r["name"] == "anna")
     assert row["mark"] == "in Google Drive, not on this PC"

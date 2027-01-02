@@ -47,7 +47,8 @@ SENT = "models/sent"
 BUCKET_PREFIX = "rulz-trainer"
 FIRST_POLL = 0.5  # seconds before the first look at a download on the instance, doubled each time up to `poll`
 MAX_FAILURES = 10  # consecutive dropped connections before a transfer gives up
-BATCH_FILES = 20  # small files per staged send: its shell command must stay short (ssh cuts one at ~8190 characters)
+BATCH_FILES = 20  # small files per staged send
+BATCH_NAMES = 5000  # bytes of their names, quoted: they are in its shell command, and ssh cuts one at ~8190 characters
 BATCH_BYTES = 64 * 1024 * 1024
 BUCKET_BATCH_FILES = 16
 HASH_BLOCK = 8 * 1024 * 1024
@@ -514,11 +515,14 @@ def upload_tree(remote, path, *, progress=None, cancel=None, sleep=time.sleep, h
             by_dir.setdefault(posixpath.dirname(f["rel"]), []).append(f)
         failed = False
         for folder, group in sorted(by_dir.items()):
-            batch, batch_bytes = [], 0
+            batch, batch_bytes, names = [], 0, 0
             for f in group + [None]:
-                if f is not None and len(batch) < BATCH_FILES and batch_bytes + f["size"] <= BATCH_BYTES:
+                own = len(shlex.quote(posixpath.basename(f["rel"])).encode("utf-8")) + 1 if f is not None else 0
+                if f is not None and len(batch) < BATCH_FILES and batch_bytes + f["size"] <= BATCH_BYTES \
+                        and names + own <= BATCH_NAMES:
                     batch.append(f)
                     batch_bytes += f["size"]
+                    names += own
                     continue
                 if batch:
                     _check(cancel)
@@ -540,7 +544,7 @@ def upload_tree(remote, path, *, progress=None, cancel=None, sleep=time.sleep, h
                         retry.failed("a copy of small files did not get through")
                         failed = True
                         break
-                batch, batch_bytes = ([f], f["size"]) if f is not None else ([], 0)
+                batch, batch_bytes, names = ([f], f["size"], own) if f is not None else ([], 0, 0)
             if failed:
                 break
         clean_pass = not failed
