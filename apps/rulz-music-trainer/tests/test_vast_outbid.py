@@ -229,3 +229,58 @@ def test_no_word_about_the_state_is_not_a_machine_that_stopped_itself(world):  #
 def test_the_page_offers_a_stop_for_an_outbid_machine():
     from rulzmusic.webui import vastui
     assert [vastui._can_stop(s) for s in (BACK, OUTBID, UNKNOWN, STOPPED)] == [True, True, False, False]
+
+
+def queue_run(world):  # noqa: F811
+    with world.mgr.fleet.edit() as st:
+        st["queue"]["paused"] = True
+        st["queue"]["waiting"].append({"id": "later", "job": "later", "instance": 1, "added": world.clock.t})
+
+
+def test_an_outbid_machine_that_is_back_gets_its_30_minutes_to_answer(world):  # noqa: F811
+    send = world.create(after="stop")
+    finish_run_and_reach_after(world, send["id"])
+    queue_run(world)
+    set_row(world, OUTBID)
+    ticks(world, 40)
+    set_row(world, BACK)
+    world.machines["1"].down = True  # it runs, ssh does not answer yet
+    ticks(world, 10)
+    assert not world.market.of("stop")
+    ticks(world, 25)
+    assert world.market.of("stop") == [("stop", 1)]
+
+
+def test_a_second_request_that_comes_through_ends_what_was_known_of_the_wait(world):  # noqa: F811
+    set_row(world, OUTBID)
+    world.market.stop_errors = [refused()]
+    assert world.mgr._request_stop(1, [], after_run=False) == "failed"
+    world.tick(60)
+    assert world.mgr._request_stop(1, [], after_run=False) == "requested"
+    set_row(world, {**BACK, "intended_status": "running", "started": world.clock.t + 20})  # the owner starts it
+    ticks(world, 15, 130)
+    assert len(world.market.of("stop")) == 2 and not world.mgr._read_stops()
+
+
+def test_a_first_stop_answered_gone_once_is_kept_until_that_is_sure(world):  # noqa: F811
+    world.market.stop_errors = [rulz_market.MarketError("gone", "gone", True)]
+    world.market.unlisted.add(1)
+    world.mgr._request_stop(1, [], after_run=False)
+    assert world.mgr._read_stops() and not events(world, "send_alert")
+    ticks(world, 2, 130)
+    assert world.market.rows[1]["billing"] is False
+
+
+def test_a_stop_of_a_machine_that_is_really_gone_ends_without_an_alert(world):  # noqa: F811
+    world.market.rows.pop(1)
+    world.mgr._request_stop(1, [], after_run=False)
+    ticks(world, 4, 130)
+    assert not world.mgr._read_stops() and not events(world, "send_alert")
+
+
+def test_a_pending_stop_leaves_an_outbid_machine_that_a_queued_run_waits_for(world):  # noqa: F811
+    set_row(world, OUTBID)
+    queue_run(world)
+    pending_stop(world)
+    ticks(world, 40)
+    assert not world.market.of("stop") and world.mgr._read()["pending_stops"]
