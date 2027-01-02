@@ -17,7 +17,7 @@ from test_vast_send import Machine, MarketError, SendError, World, mrow, offer, 
 
 import rulz_market as mk  # noqa: E402
 
-STOPPED = {"status": "exited", "actual_status": "exited", "billing": False}
+STOPPED = {"status": "exited", "actual_status": "exited", "intended_status": "stopped", "billing": False}
 RUNNING = {"status": "running", "actual_status": "running", "billing": True}
 
 
