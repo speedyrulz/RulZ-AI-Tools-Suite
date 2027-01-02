@@ -203,7 +203,7 @@ def ltx_model_file(**kw):
 @pytest.mark.parametrize("path", ["D:/models/ltx-2.3-typo.safetensors", "someone/LTX-2.3-finetune", "krea/Krea-2-Raw"])
 def test_single_files_refuse_an_unknown_ltx_path_too(path):
     """Seen on a rented GPU: with the default source the dev model was fetched before the path was looked at."""
-    with pytest.raises(ValueError, match="transformer_file") as e:
+    with pytest.raises(ValueError, match="diffusion model file") as e:
         ltx_model_file(model_path=path)
     assert path in str(e.value)
     assert ltx_model_file(model_path=path, transformer_file="D:/mine.safetensors") == []  # (the path is not read then)
