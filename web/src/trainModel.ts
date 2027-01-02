@@ -533,14 +533,16 @@ export interface PairSpec {
   label: string
   /** select and names: the choices. */
   choices: OptionPair[]
+  /** number: what its box takes, as the setting's own box does. */
+  rule?: NumberRule
 }
 
-function pairSpec(key: string, m: RaceSettingSpec, ctl: ControlSpec | undefined, options: OptionPair[] | undefined): PairSpec | null {
+function pairSpec(key: string, m: RaceSettingSpec, ctl: ControlSpec | undefined, options: OptionPair[] | undefined, setting: SchemaSetting | undefined): PairSpec | null {
   const choices = options ?? []
   if ('control' in m) {
     const label = ctl?.label ?? key
     switch (ctl?.kind) {
-      case 'number': return { key, kind: 'number', label, choices: [] }
+      case 'number': return { key, kind: 'number', label, choices: [], rule: numberRule(key, setting, ctl) }
       case 'switch':
       case 'checkbox': return { key, kind: 'switch', label, choices: [] }
       case 'select':
@@ -562,7 +564,7 @@ export function raceSpecs(schema: Schema | null, draft: Draft): Map<string, Pair
   const out = new Map<string, PairSpec>()
   const members = schema?.controls?.race_configs?.rows_of?.settings ?? {}
   for (const [key, m] of Object.entries(members)) {
-    const s = pairSpec(key, m, schema?.controls?.[key], draft.fields[key]?.options)
+    const s = pairSpec(key, m, schema?.controls?.[key], draft.fields[key]?.options, schema?.settings.find((x) => x.form_key === key))
     if (s) out.set(key, s)
   }
   return out
@@ -630,7 +632,7 @@ export function newPair(spec: PairSpec, current: unknown): RacePair {
   const p = pairFromValue(spec, spec.key, current)
   if (!p.odd) return p
   switch (spec.kind) {
-    case 'number': return { key: spec.key, value: 0, text: '0', odd: false }
+    case 'number': return { key: spec.key, value: 0, text: (spec.rule?.min ?? 0) > 0 ? '' : '0', odd: false }  // (empty: 0 is under its lowest)
     case 'switch': return { key: spec.key, value: false, text: '', odd: false }
     case 'select': return { key: spec.key, value: spec.choices[0]?.[0] ?? '', text: '', odd: false }
     case 'names': return { key: spec.key, value: [], text: '', odd: false }
@@ -645,9 +647,11 @@ export function pairValue(spec: PairSpec | undefined, p: RacePair): PairValue {
   if (p.odd || !spec) return { ok: true, value: p.value }
   switch (spec.kind) {
     case 'number': {
-      const n = parseNumberText(p.text)
-      if (n === 'bad') return { ok: false, error: 'That is not a number.' }
-      return n == null ? { ok: false, error: 'Needs a number.' } : { ok: true, value: n }
+      // (the value the pair came with is taken as it is: the app's own can sit under the lowest, "0 = off")
+      if (typeof p.value === 'number' && p.text === numText(p.value)) return { ok: true, value: p.value }
+      const r = readNumber(p.text, spec.rule)
+      if ('why' in r) return { ok: false, error: r.why }
+      return r.value == null ? { ok: false, error: 'Needs a number.' } : { ok: true, value: r.value }
     }
     case 'numbers': {
       const parts = p.text.split(/[\s,]+/).filter(Boolean)

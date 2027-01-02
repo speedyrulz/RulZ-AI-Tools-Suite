@@ -259,6 +259,26 @@ def _move(g: float, target: float, step: float, lo: float, hi: float) -> float:
     return min(hi, max(lo, g))
 
 
+def drop_rows_after(path, step: int) -> None:
+    """A .jsonl of rows with a "step" without those after `step`: a run resumed from there writes that stretch again."""
+    from .atomic import writing  # here, not at the top: see RegionWatch._save
+
+    try:
+        lines = Path(path).read_text(encoding="utf-8").splitlines()
+        kept = []
+        for line in lines:
+            try:
+                if int(json.loads(line)["step"]) <= step:
+                    kept.append(line)
+            except (ValueError, KeyError, TypeError):
+                continue  # half a line, from a kill while it was written
+        if len(kept) < len(lines):
+            with writing(Path(path)) as tmp:
+                tmp.write_text("".join(f"{line}\n" for line in kept), encoding="utf-8")
+    except OSError:
+        pass
+
+
 class RegionWatch:
     def __init__(self, items, job_dir, resume: bool = False, steer: dict | None = None,
                  resume_step: int | None = None):
@@ -289,6 +309,7 @@ class RegionWatch:
         self.epoch_n = {c: 0 for c in COLUMNS}
         self.history: list[dict] = []
         self.past: list[dict] = []  # {"step", "pictures"} of the last PAST epochs, pictures as in the state file
+        self.log_end = resume_step if resume else None  # the log's rows after it go when the first new one is written
         self.unread = 0  # samples without a usable parts map this epoch
         self._lock = threading.Lock()
         if resume:
@@ -480,6 +501,9 @@ class RegionWatch:
                 row["steer"] = self._steer(self.contrasts(self._signal()))
             self.history.append(row)
             self.past = [*self.past, {"step": int(step), "pictures": self._pictures()}][-PAST:]
+            if self.log_end is not None:
+                drop_rows_after(self.job_dir / LOG_FILE, self.log_end)
+                self.log_end = None
             try:
                 with open(self.job_dir / LOG_FILE, "a", encoding="utf-8") as f:
                     f.write(json.dumps(row) + "\n")

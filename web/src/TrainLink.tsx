@@ -1,7 +1,7 @@
 // The model link box (`transformer_link`) with its Check button, and the Civitai token box beside it
 // (docs/new-ui-contract.md, "The model link and the Civitai token").
 import { useEffect, useRef, useState } from 'react'
-import { ApiError, getJson, sendJson } from './api'
+import { getJson, sendJson } from './api'
 import { BufferedBox, valueOf, useTrain } from './trainCtx'
 import { draftStore } from './trainData'
 import { draftCall } from './trainActions'
@@ -74,7 +74,7 @@ export function TokenBox() {
     let live = true
     getJson<TokenStatus>(TOKEN_PATH).then(
       (s) => { if (live) setStatus(s) },
-      (e: unknown) => { if (live) setMsg({ bad: true, text: e instanceof ApiError ? e.message : 'The token status could not be read.' }) }
+      (e: unknown) => { if (live) setMsg({ bad: true, text: e instanceof Error ? e.message : 'The token status could not be read.' }) }
     )
     return () => { live = false }
   }, [])
@@ -92,7 +92,7 @@ export function TokenBox() {
     try {
       take(await sendJson<TokenAnswer>('PUT', TOKEN_PATH, { token }))
     } catch (e) {
-      setMsg({ bad: true, text: e instanceof ApiError ? e.message : 'The token could not be saved.' })
+      setMsg({ bad: true, text: e instanceof Error ? e.message : 'The token could not be saved.' })
     }
     setBusy(false)
   }
@@ -101,7 +101,7 @@ export function TokenBox() {
     try {
       take(await sendJson<TokenAnswer>('DELETE', TOKEN_PATH))
     } catch (e) {
-      setMsg({ bad: true, text: e instanceof ApiError ? e.message : 'The saved token could not be removed.' })
+      setMsg({ bad: true, text: e instanceof Error ? e.message : 'The saved token could not be removed.' })
     }
     setBusy(false)
   }

@@ -71,10 +71,11 @@ def test_a_stop_that_failed_is_tried_again_until_it_works(tmp_path):
     assert len(calls) == 3 and not a.armed and not machine.AutoStop(a.path).armed
 
 
-def test_while_a_failed_stop_is_tried_again_the_file_stays_off(tmp_path):
+def test_while_a_failed_stop_is_tried_again_the_file_stays_off(tmp_path, monkeypatch):
     """A stop whose answer was lost may have worked: the instance must not stop again right after its next start."""
     a, _ = failing_stop(tmp_path, [(False, "timed out")])
     a.tick(False, 0, now=11)
+    monkeypatch.setattr(machine, "booted", lambda: 1.0)  # its next start
     assert a.armed and not machine.AutoStop(a.path).armed
 
 

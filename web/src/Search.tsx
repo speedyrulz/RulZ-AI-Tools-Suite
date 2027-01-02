@@ -234,7 +234,7 @@ function Palette() {
             </div>
           ))}
         </div>
-        {flat.length === 0 && <p className="sr__none" role="status">{!q.trim() ? 'Type to search.' : failed.length ? `Nothing found, but ${failed.join(', ')} could not be read. Close the search and open it again to try once more.` : 'Nothing matches that.'}</p>}
+        {flat.length === 0 && <p className="sr__none" role="status">{!q.trim() ? 'Type to search.' : failed.length ? `Nothing found, but ${failed.join(', ').replace(/, ([^,]*)$/, ' and $1')} could not be read. Close the search and open it again to try once more.` : 'Nothing matches that.'}</p>}
         <p className="sr__foot rz-faint">Search only takes you there: it never starts or changes anything.</p>
       </div>
     </div>

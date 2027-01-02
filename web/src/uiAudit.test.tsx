@@ -194,7 +194,7 @@ describe('the command run when the queue ends', () => {
 
 describe('the This PC card', () => {
   const BOX = '[role="checkbox"][aria-label="Keep this PC awake while it works"]'
-  const GB = 'input[type="number"][max="64"]'
+  const GB = '.st-card input[inputmode="decimal"]'
   const withPc = (pc: Record<string, unknown>, local = true) => ({ ...settings(), local, pc: { gpu_busy_warn_gb: 2.5, ...pc } })
   beforeEach(() => { forgetSettingsKeep() })
   it('shows the saved choice and saves the other one', async () => {
@@ -220,7 +220,10 @@ describe('the This PC card', () => {
     on('GET /api/v1/settings', () => [200, withPc({ keep_awake: true, gpu_busy_warn_gb: gb, windows: true })])
     on('PUT /api/v1/settings/pc', (c) => { gb = Number(c.body.gpu_busy_warn_gb); return [200, { ok: true, keep_awake: true, gpu_busy_warn_gb: gb, windows: true }] })
     await mount(createElement(SettingsPage))
-    expect((button('Save the warning') as HTMLButtonElement).disabled).toBe(true) // nothing changed yet
+    // nothing changed yet: off, but not `disabled`, which would take the focus from it after a save
+    expect(button('Save the warning').getAttribute('aria-disabled')).toBe('true')
+    await click(button('Save the warning'))
+    expect(sent('PUT', '/api/v1/settings/pc')).toHaveLength(0)
     for (const bad of ['', '65']) {
       await typeIn(q<HTMLInputElement>(GB), bad)
       expect((button('Save the warning') as HTMLButtonElement).disabled).toBe(true)

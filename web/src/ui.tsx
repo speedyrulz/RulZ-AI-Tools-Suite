@@ -56,20 +56,24 @@ const MENU_GAP = 6
 const MENU_EDGE = 8
 
 /**
- * Where a menu goes: on the side it asks for when it fits there, else on the side with more room, never higher than that
- * room (it then scrolls) and never past the window's edge. All in screen pixels.
+ * Where a menu goes: on the side it asks for when it fits there, else on the side with more room, never past the window's
+ * edge. Where neither side holds it, it stands beside its button, or over it where there is no room beside it (a phone),
+ * so its last items are in view; only a menu higher than the window scrolls. All in screen pixels.
  */
 export function menuPlace(btn: { top: number; bottom: number; left: number; right: number }, size: { width: number; height: number }, win: { width: number; height: number }, want: { up?: boolean; left?: boolean }): { top: number; left: number; maxHeight: number } {
   const below = win.height - btn.bottom - MENU_GAP - MENU_EDGE
   const above = btn.top - MENU_GAP - MENU_EDGE
   const up = want.up ? size.height <= above || above >= below : size.height > below && above > below
   const maxHeight = Math.max(0, up ? above : below)
-  const left = want.left ? btn.left : btn.right - size.width
-  return {
-    top: up ? btn.top - MENU_GAP - Math.min(size.height, maxHeight) : btn.bottom + MENU_GAP,
-    left: Math.max(MENU_EDGE, Math.min(left, win.width - size.width - MENU_EDGE)),
-    maxHeight
+  const left = Math.max(MENU_EDGE, Math.min(want.left ? btn.left : btn.right - size.width, win.width - size.width - MENU_EDGE))
+  if (size.height > maxHeight) {
+    const room = Math.max(0, win.height - 2 * MENU_EDGE)
+    const before = btn.left - MENU_GAP - size.width
+    const after = btn.right + MENU_GAP
+    const beside = (want.left ? [after, before] : [before, after]).find((x) => x >= MENU_EDGE && x + size.width <= win.width - MENU_EDGE)
+    return { top: Math.max(MENU_EDGE, Math.min(btn.top, win.height - MENU_EDGE - size.height)), left: beside ?? left, maxHeight: room }
   }
+  return { top: up ? btn.top - MENU_GAP - size.height : btn.bottom + MENU_GAP, left, maxHeight }
 }
 
 /** A button that opens a menu (ARIA menu pattern: arrows, Home/End; Escape and a chosen item return focus to the button). */
@@ -318,6 +322,9 @@ export function Dialog(props: { title: string; desc?: string; children?: ReactNo
   const box = useRef<HTMLDivElement>(null)
   useModal(box, props.onClose)
   const title = useStepFocus<HTMLHeadingElement>(props.step)
+  const body = useRef<HTMLDivElement>(null)
+  // each step starts at its top, not where the one before was scrolled to
+  useLayoutEffect(() => { body.current?.scrollTo(0, 0) }, [props.step])
   return (
     <div className="rz-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) props.onClose() }}>
       <div className="rz-dialog" role="dialog" aria-modal="true" aria-label={props.title} ref={box}>
@@ -327,7 +334,7 @@ export function Dialog(props: { title: string; desc?: string; children?: ReactNo
             {props.desc && <p className="rz-dialog__desc">{props.desc}</p>}
           </div>
         </div>
-        {props.children && <div className="rz-dialog__body">{props.children}</div>}
+        {props.children && <div className="rz-dialog__body" ref={body}>{props.children}</div>}
         <div className="rz-dialog__foot">{props.foot}</div>
       </div>
     </div>

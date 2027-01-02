@@ -444,7 +444,8 @@ export interface Draft {
   /** Left out without an "Also load" file. */
   companions?: { path: string; strength: number }[]
 }
-export function draftOf(s: PanelState): { draft: Draft; problems: string[] } {
+/** `wrong`: the two of `problems` that belong to a box, shown under it. */
+export function draftOf(s: PanelState): { draft: Draft; problems: string[]; wrong: { seeds: string | null; strengths: string | null } } {
   const seeds = parseNumbers(s.seeds, 'Seeds', true)
   const strengths = parseNumbers(s.strengths, 'Strengths', false)
   const problems = [seeds.error, strengths.error].filter((x): x is string => !!x)
@@ -467,7 +468,8 @@ export function draftOf(s: PanelState): { draft: Draft; problems: string[] } {
       seeds: seeds.values, strengths: strengths.values, devices: s.devices, base: s.base,
       ...(companions.length ? { companions } : {})
     },
-    problems
+    problems,
+    wrong: { seeds: seeds.error, strengths: strengths.error }
   }
 }
 export const draftSig = (d: Draft): string => JSON.stringify(d)

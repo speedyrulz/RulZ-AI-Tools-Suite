@@ -9964,13 +9964,13 @@ class Trainer(RaceParallelMixin):
         log.info("Keel lookahead: timestep sampling %s -> %s at step %d (stage %d of %d, pull lr %s), %s", frm, to,
                  self.la_now, self.ts_stage + 1, len(switches) + 1, f"{lr:g}" if lr > 0 else "as set",
                  "after its step limit" if why == "limit" else "the score stalled")
+        self._la_hold_refresh()
         if not self._la_pending():  # the last type: the early stops count from here
             if self.controller is not None:
                 self.controller.since_improve = 0
                 self.controller.stage_since_improve = 0
             if self.sweep is not None:
                 self.sweep.restart_patience()
-        self._la_hold_refresh()
         self.status.update(timestep_stage=self._ts_status())
         self._save_switch_lora(self.ts_stage, frm, to)
         return frm, to

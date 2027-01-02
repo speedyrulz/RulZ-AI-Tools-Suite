@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import * as I from './icons'
-import { ApiError, getJson, sendJson } from './api'
+import { getJson, sendJson } from './api'
 import { CheckBox, Dialog } from './ui'
 import { toast } from './toast'
 
@@ -17,7 +17,7 @@ export const COMFY_CARD_LABEL = 'Write an info card beside each copy'
 export const COMFY_CARD_HINT = 'Adds name.rulz.json (trigger word, strength, steps, CFG) and name.preview.png, a picture of what the LoRA was trained to make.'
 export const COMFY_NONE_FOUND = 'No ComfyUI found through the RulZ ComfyUI Launcher; type the folder.'
 
-const errText = (e: unknown): string => (e instanceof ApiError ? e.message : 'The request failed')
+const errText = (e: unknown): string => (e instanceof Error ? e.message : 'The request failed')
 
 /** Read the ComfyUI LoRA folder setting. */
 export function loadComfyFolder(): Promise<ComfyFolderState> {
@@ -33,6 +33,7 @@ export function ComfyFolderForm({ initial, onCancel, onSaved }: { initial: Comfy
   const [note, setNote] = useState('')
   const [error, setError] = useState('')
   const detect = async () => {
+    if (busy) return
     setBusy(true)
     setNote('')
     try {
@@ -48,6 +49,7 @@ export function ComfyFolderForm({ initial, onCancel, onSaved }: { initial: Comfy
     }
   }
   const save = async () => {
+    if (busy) return
     setBusy(true)
     setError('')
     try {
@@ -66,14 +68,14 @@ export function ComfyFolderForm({ initial, onCancel, onSaved }: { initial: Comfy
       onClose={onCancel}
       foot={<>
         <button type="button" className="rz-btn rz-btn--secondary" onClick={onCancel}>Cancel</button>
-        <button type="button" className="rz-btn rz-btn--primary" disabled={busy} onClick={save}>Save</button>
+        <button type="button" className="rz-btn rz-btn--primary" aria-disabled={busy || undefined} onClick={save}>Save</button>
       </>}
     >
       {error && <p className="st-err" role="alert"><I.Error className="rz-icon" aria-hidden />{error}</p>}
       <label className="mv-f"><span className="rz-faint">Folder</span>
         <span className="st-pathrow">
           <input className="rz-input" data-autofocus value={folder} onChange={(e) => setFolder(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') save() }} />
-          <button type="button" className="rz-btn rz-btn--secondary" disabled={busy} title="Find ComfyUI through the RulZ ComfyUI Launcher" onClick={detect}><I.Search className="rz-icon" aria-hidden />Detect</button>
+          <button type="button" className="rz-btn rz-btn--secondary" aria-disabled={busy || undefined} title="Find ComfyUI through the RulZ ComfyUI Launcher" onClick={detect}><I.Search className="rz-icon" aria-hidden />Detect</button>
         </span>
       </label>
       {note && <p className="cv-hint" role="status"><I.Info className="rz-icon" aria-hidden /> {note}</p>}

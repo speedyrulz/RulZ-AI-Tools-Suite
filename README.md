@@ -1214,8 +1214,11 @@ left in the queue, the instance stops itself. The GPU's billing ends, but **the 
 - The switch is kept in `output/_autostop.json` and is switched off before the stop is sent, so a restarted instance
   does not stop again.
 - If the stop fails, it is tried again after 1, 2, 5 and 10 minutes, then every 10 minutes. A channel with *A vast.ai
-  instance could not stop itself after its runs* ticked is told once. If the WebUI restarts in that time the tries end,
-  so stop the instance on vast.ai then.
+  instance could not stop itself after its runs* ticked is told once. A WebUI that restarts in that time goes on
+  trying. Only when it cannot read when the instance started do the tries end, so stop the instance on vast.ai then.
+- If vast.ai accepts the stop but the instance is still on after a minute, the switch shows on again and counts down to
+  the next request: ten minutes after the last one, with nothing running or waiting. The owner is told once. Switching
+  it off or **Kill** ends it, and the next start of the instance never stops because of it.
 - The queue and the switch work with no browser open.
 
 </details>
@@ -4126,7 +4129,7 @@ weight average used).
   says so.
 - A resume from an older step drops the sweeps after that step, with the best score and the patience they counted. The
   log says how many. If every saved sweep is later, the sweeps start again. The region watch does the same with its
-  epochs, readings and steering weights.
+  epochs, readings and steering weights. Their `.jsonl` files lose the later lines when the first new one is written.
 - Output: `region_sweep.jsonl` (one line per sweep), the Monitor's Region watch section (a sweep line, and the sweeps'
   contrast beside the training steps' in the table).
 
@@ -7586,8 +7589,9 @@ Unmeasured here. Its parts:
      the joined word so the class word is no longer a whole token (`zk | re | ab | oy`), the log warns: a trigger ending
      in a consonant cluster joins better.
    - A trigger that already ends in a class word (`gweltman`) is used as written. When most captions open with another
-     class (`emmaroman, a woman in red`), the ending is chance and it is joined as usual (`emmaromanwoman`). A class you
-     set yourself wins over the captions.
+     class (`emmaroman, a woman in red`), the ending is chance and it is joined as usual (`emmaromanwoman`). One odd
+     caption is not enough: they must be more than a third of the captions with the trigger. A class you set yourself
+     wins over the captions.
 4. **Side-by-side pairs.** Each person gets `isolation_pairs` (16) 1024 x 512 pictures: one of their photos, cropped
    around the face, next to one of 32 generated strangers (8 ethnicities, men and women, 20s to 50s;
    ShootTheSound/fizgig-multi-person-strangers, CC BY 4.0, pinned, downloaded once into `models/`), side at random,

@@ -3,8 +3,8 @@
 // own values (never from the summary's text), and its state from the issues the page already counts per section.
 import type * as Icons from './icons'
 import { GUIDE_ICON, guidedSteps } from './guideModel'
-import { optionLabel, type Layout, type SectionId } from './trainModel'
-import type { Draft, GuideCatalog } from './trainTypes'
+import { emptyUses, optionLabel, type Layout, type SectionId } from './trainModel'
+import type { Draft, GuideCatalog, Schema } from './trainTypes'
 
 export type IconName = keyof typeof Icons
 export type Tint = 'blue' | 'amber' | 'orange' | 'violet' | 'teal' | 'pink' | 'neutral'
@@ -56,6 +56,11 @@ const count = (n: number, one: string, many: string) => `${n.toLocaleString('en-
 export function noDataset(draft: Draft): boolean {
   const ds = draft.values.datasets
   return Array.isArray(ds) && ds.length === 0
+}
+
+/** The draft with each emptied number box as the default that the run uses, so a part does not read as if it were not set. */
+export function filledDraft(draft: Draft, schema: Schema | null): Draft {
+  return { ...draft, values: Object.fromEntries(Object.entries(draft.values).map(([k, v]) => [k, v ?? emptyUses(k, schema) ?? v])) }
 }
 
 /** A part's value now. Each line reads the controls the form has today and says nothing when one is not there. */

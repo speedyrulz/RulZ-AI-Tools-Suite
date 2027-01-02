@@ -166,7 +166,7 @@ describe('Settings', () => {
   })
   it('a wrong number of GB says what is taken', async () => {
     await open()
-    const box = all('.st-card input[type="number"]')[0]
+    const box = all('.st-card input[inputmode="decimal"]')[0]
     expect(text()).not.toContain('A number from 0 to 64.')
     for (const v of ['-4', '', '999']) {
       await set(box, v)

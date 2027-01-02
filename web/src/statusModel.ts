@@ -241,7 +241,7 @@ export function banners(i: BannerInput): Banner[] {
   const err = i.status?.error ?? i.rowError
   if (err) out.push({ id: 'error', tone: 'error', text: `Error: ${err}` })
   const side = String(i.status?.side_job_error ?? '').trim()
-  if (side) out.push({ id: 'sidejob', tone: 'warn', text: `Part of this run failed and training went on. ${side}${side.endsWith('.') ? '' : '.'} The Log tab has the details.` })
+  if (side) out.push({ id: 'sidejob', tone: 'warn', text: `${side}${side.endsWith('.') ? '' : '.'} The run itself was not stopped by this. The Log tab has the details.` })
   const training = String(i.status?.training_notice ?? '').trim()
   if (training) out.push({ id: 'training', tone: 'warn', text: training })
   const resume = String(i.status?.resume_notice ?? '').trim()

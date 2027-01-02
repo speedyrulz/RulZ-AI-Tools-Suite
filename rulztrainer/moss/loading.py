@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import torch
 from safetensors.torch import load_file
@@ -46,11 +46,16 @@ def resolve_model_dir(model_path: str, models_dir: str = "models", download: boo
 
 
 def shard_path(directory: Path, filename: str) -> Path:
-    """directory / filename for a shard name read from a repo's *.index.json: refused when it is absolute or leaves the
-    folder (an index from an untrusted repo must not point at files elsewhere)."""
-    root = Path(directory).resolve()
-    path = (root / filename).resolve()
-    if Path(filename).is_absolute() or root != path and root not in path.parents:
+    """directory / filename for a shard name read from a repo's *.index.json: refused when it is absolute, has a drive
+    letter or leaves the folder by "..", in Windows' spelling too (an index from an untrusted repo must not point at
+    files elsewhere). A shard that is a link is followed: the Hugging Face cache keeps every file as one."""
+    name = PureWindowsPath(filename)
+    outside = bool(name.anchor)
+    if not outside and ".." in name.parts:
+        root = Path(directory).resolve()
+        path = (root / name.as_posix()).resolve()
+        outside = root != path and root not in path.parents
+    if outside:
         raise ValueError(f"{directory}: the index names a shard outside this folder ({filename!r}); refusing to read it")
     return Path(directory) / filename
 

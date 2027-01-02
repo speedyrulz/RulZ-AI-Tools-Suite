@@ -52,7 +52,7 @@ log = logging.getLogger("rulztrainer")
 
 REPO = "Lightricks/LTX-2.3"
 DEV_FILE = "ltx-2.3-22b-dev.safetensors"
-FP8_REPO = "Lightricks/LTX-2.3-fp8"
+REPO_FP8 = "Lightricks/LTX-2.3-fp8"
 FP8_FILE = "ltx-2.3-22b-dev-fp8.safetensors"
 DISTILLED_LORA = "ltx-2.3-22b-distilled-lora-384.safetensors"
 GEMMA_REPO = "Comfy-Org/ltx-2"
@@ -299,12 +299,12 @@ def _from_hub(path: str, setting: str) -> Path:
     from ..downloads import ensure_hf_file
 
     name = (path or REPO).strip().rstrip("/")
-    for repo, file in ((REPO, DEV_FILE), (FP8_REPO, FP8_FILE)):
+    for repo, file in ((REPO, DEV_FILE), (REPO_FP8, FP8_FILE)):
         if name.lower() == repo.lower():
             return ensure_hf_file(repo, file, file)
     raise FileNotFoundError(f"LTX-2.3: {setting} {path!r} is no file or folder on this computer and no repository this "
                             f"trainer reads LTX-2.3 from: check the path, or set {REPO} (the bf16 dev model) or "
-                            f"{FP8_REPO} (its fp8 file)")
+                            f"{REPO_FP8} (its fp8 file)")
 
 
 def resolve_for_config(cfg: TrainConfig) -> Path | None:

@@ -55,31 +55,48 @@ function RowNumber({ path, member, label, min, step, value, integer, off }: { pa
   const id = useId()
   /** What is wrong with the text in the box, or null. The box holds it until it loses the focus; Start waits meanwhile. */
   const [bad, setBad] = useState<string | null>(null)
+  /** The text the box gave up when it lost the focus, and why (as a single setting's box does: TrainControls' NumberControl). */
+  const [left, setLeft] = useState<string | null>(null)
+  const typed = useRef<string | null>(null)
+  /** The value when the box took the focus: the start of a refused text ("12" of "12.5") may have been sent already. */
+  const before = useRef(value)
+  const sent = useRef(false)
   useHold('datasets', bad != null)
-  useReset('datasets', () => setBad(null))
+  useReset('datasets', () => {
+    setBad(null)
+    setLeft(null)
+  })
+  const line = bad ?? left
+  const put = (v: unknown) => draftStore.set('datasets', setRowMember(valueOf(ctx, 'datasets'), path, member, v), true)
   return (
-    <label className="tf-ds__f">
+    <label className="tf-ds__f" onFocus={() => { before.current = value; sent.current = false }}>
       <span>{label}</span>
       <BufferedBox
         type="number"
         label={label}
-        describedBy={bad ? `${id}-e` : undefined}
+        describedBy={line ? `${id}-e` : undefined}
         value={numText(value)}
         min={min}
         step={step ?? (integer ? 1 : 'any')}
         invalid={bad != null}
         disabled={off}
-        onRevert={() => setBad(null)}
+        onRevert={() => {
+          setBad(null)
+          setLeft(typed.current)
+          typed.current = null
+        }}
         onText={(t) => {
           const r = readNumber(t, { integer, min })
-          if ('why' in r) return setBad(r.why)
-          const p = r.value
-          if (p == null && member === 'repeats') return setBad('Repeats needs a number: 1 or more.')
-          setBad(null)
-          draftStore.set('datasets', setRowMember(valueOf(ctx, 'datasets'), path, member, p), true)
+          const why = 'why' in r ? r.why : r.value == null && member === 'repeats' ? 'Repeats needs a number: 1 or more.' : null
+          setLeft(null)
+          setBad(why)
+          typed.current = why && `${t.trim() || 'That'} was not used. ${why}`
+          if (!why && 'value' in r) put(r.value)
+          else if (sent.current) put(before.current)
+          sent.current = !why
         }}
       />
-      {bad && <small id={`${id}-e`} className="tf-ds__err">{bad}</small>}
+      {line && <small id={`${id}-e`} className="tf-ds__err" role={left != null ? 'status' : undefined}>{line}</small>}
     </label>
   )
 }
@@ -302,6 +319,7 @@ function PairControl({ spec, pair, row, enabled, error, onChange }: { spec: Pair
           label={label}
           type={spec.kind === 'number' ? 'number' : 'text'}
           step={spec.kind === 'number' ? 'any' : undefined}
+          min={spec.rule?.min}
           mono={spec.kind !== 'number'}
           placeholder={spec.kind === 'numbers' ? '0.9, 0.99' : undefined}
           value={pair.text}
