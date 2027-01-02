@@ -58,7 +58,9 @@ def test_a_shard_name_that_leaves_the_folder_is_refused_on_every_system(tmp_path
         moss_loading.shard_path(tmp_path, name)
 
 
-def test_a_way_back_through_a_linked_folder_is_refused(tmp_path):
+def test_a_way_back_through_a_linked_folder_never_reads_a_file_elsewhere(tmp_path):
+    """Linux follows the link first, so "sub/.." is elsewhere and refused. Windows takes "sub/.." away as text: the name
+    is a file of this folder."""
     folder, other = tmp_path / "model", tmp_path / "other" / "deep"
     folder.mkdir()
     other.mkdir(parents=True)
@@ -66,6 +68,11 @@ def test_a_way_back_through_a_linked_folder_is_refused(tmp_path):
         os.symlink(other, folder / "sub", target_is_directory=True)
     except OSError:
         pytest.skip("no links on this system")
+    (folder / "x.safetensors").write_text("own")
+    (other.parent / "x.safetensors").write_text("elsewhere")
+    if os.name == "nt":
+        assert moss_loading.shard_path(folder, "sub/../x.safetensors").read_text() == "own"
+        return
     with pytest.raises(ValueError, match="outside this folder"):
         moss_loading.shard_path(folder, "sub/../x.safetensors")
 
