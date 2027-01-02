@@ -249,13 +249,14 @@ def test_a_log_that_cannot_be_kept_stops_the_start_before_the_config_is_saved(ui
     st = ui
     job = config(st).job_dir()
     leftovers(job)
+    before = tree(job)["config.yaml"]
     state = a_state(job)
     monkeypatch.setattr(webui, "keep_earlier_logs", lambda d: "train.log could not be kept (locked)")
     cfg = config(st, resume_state=str(state))
     assert webui.start_training(cfg) == "Not started: train.log could not be kept (locked)"
     got = tree(job)
     assert st["started"] == [] and got["status.json"] == b'{"step": 3}' and got["STOP"] == b""
-    assert got["config.yaml"] == b"old: config\n"  # (the settings of the run that was not started are not kept)
+    assert got["config.yaml"] == before  # (the settings of the run that was not started are not kept)
 
 
 def test_a_taken_name_and_a_running_job_touch_nothing(ui):
