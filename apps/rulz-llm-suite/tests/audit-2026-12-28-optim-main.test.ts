@@ -21,8 +21,8 @@ import type { Embedder } from '../src/main/rag/embedder'
 import { RagService } from '../src/main/rag/service'
 import { JobEvents, type JobEventRec } from '../src/main/writing/jobEvents'
 
-// No Recycle Bin in tests: the store falls back to deleting the file.
-vi.mock('electron', () => ({ shell: { trashItem: () => Promise.reject(new Error('no shell')) } }))
+// No Recycle Bin in tests: the file is deleted instead.
+vi.mock('electron', () => ({ shell: { trashItem: async (path: string) => (await import('node:fs')).rmSync(path) } }))
 const { ConversationStore } = await import('../src/main/chat/conversations')
 
 const app = join(__dirname, '..')

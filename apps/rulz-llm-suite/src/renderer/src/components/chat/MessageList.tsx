@@ -53,7 +53,9 @@ export function MessageList({
   return (
     <div className={cn('mx-auto max-w-3xl space-y-6 px-6 py-6', start > 0 && '[&>div]:[contain:layout_style]')}>
       {messages.slice(start).map((m, i) => (
-        <div key={m.id} data-mid={m.id}>
+        // isolate: the browser then keeps what it drew of each message. Without it every part of a streaming reply made it go
+        // through the whole chat again, a quarter of the work in a chat of some hundred messages.
+        <div key={m.id} data-mid={m.id} className="isolate">
           <MessageItem
             message={m}
             isLast={start + i === messages.length - 1}

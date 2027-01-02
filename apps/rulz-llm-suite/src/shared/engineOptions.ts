@@ -1,12 +1,18 @@
 // Which extra arguments decide what the engine options (automatic MoE GPU cache, repeated-text speed-up) would. Shared so that
 // the load form can say "the extra argument wins" with the same rule the load uses.
 
-/** Splits a command-line string into arguments, honouring double quotes. */
+/**
+ * Splits a command-line string into arguments, honouring double quotes around a whole argument or around the value of
+ * --flag="...". Quotes anywhere else are text: JSON typed without quotes around it must keep its own.
+ */
 export function splitArgs(input: string): string[] {
   const out: string[] = []
-  const re = /"((?:[^"\\]|\\.)*)"|(\S+)/g
+  const re = /(-[^\s"=]*=)?"((?:[^"\\]|\\.)*)"(?!\S)|"((?:[^"\\]|\\.)*)"|(\S+)/g
   let m: RegExpExecArray | null
-  while ((m = re.exec(input))) out.push(m[1] !== undefined ? m[1].replace(/\\"/g, '"') : m[2])
+  while ((m = re.exec(input))) {
+    const quoted = m[2] ?? m[3]
+    out.push(quoted !== undefined ? (m[1] ?? '') + quoted.replace(/\\"/g, '"') : m[4])
+  }
   return out
 }
 

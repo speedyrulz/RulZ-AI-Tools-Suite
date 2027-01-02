@@ -818,6 +818,11 @@ export const useNovel = create<NovelState>((set, get) => {
     return f ? scenePath(f.scene) : null
   }
 
+  /** A file that was gone or changed is on disk again as the buffer knows it: the warning about it goes. */
+  const sameAgain = (path: string): void => {
+    if (get().buffers[path]?.changedOnDisk) patchBuffer(path, () => ({ changedOnDisk: false }))
+  }
+
   /** A change on disk: reload a buffer only when nothing of the user's is in it, else mark it. */
   const externalChange = async (path: string): Promise<void> => {
     const folder = get().folder
@@ -833,7 +838,8 @@ export const useNovel = create<NovelState>((set, get) => {
       return
     }
     const cur = get().buffers[path]
-    if (!cur || file.hash === cur.baseHash) return
+    if (!cur) return
+    if (file.hash === cur.baseHash) return sameAgain(path)
     if (path.startsWith('manuscript/')) set((s) => ({ hashes: { ...s.hashes, [path]: file.hash } }))
     const stillWorking = working || cur.dirty || cur.saving || !!cur.conflict || (path === STYLE_PATH && (!!get().gen || !!get().pending)) || get().pending?.path === path || get().gen?.path === path
     if (stillWorking) return patchBuffer(path, () => ({ changedOnDisk: true }))
@@ -894,7 +900,8 @@ export const useNovel = create<NovelState>((set, get) => {
       if (e.path.startsWith('manuscript/')) set((s) => ({ hashes: { ...s.hashes, [e.path]: e.hash } }))
       const b = get().buffers[e.path]
       // Our own write comes back as a change too.
-      if (!b || e.hash === b.baseHash) return
+      if (!b) return
+      if (e.hash === b.baseHash) return sameAgain(e.path)
       void externalChange(e.path)
       return
     }
@@ -958,6 +965,11 @@ export const useNovel = create<NovelState>((set, get) => {
     for (let j = i - 1; j >= 0; j--) {
       const src = await sceneSource(all[j].id, false)
       if (src?.text.trim()) return src.text
+      // An earlier scene is not "the previous scene", so a file that cannot be read now ends the search. One that is gone has no text.
+      if (!src && !get().state?.missing.includes(scenePath(all[j]))) {
+        toast.warning(`The scene before this one ("${all[j].title}") could not be read, so this is written without its text.`)
+        return ''
+      }
     }
     return ''
   }
@@ -1006,6 +1018,12 @@ export const useNovel = create<NovelState>((set, get) => {
     }, 120)
   }
 
+  /** Forgets text that is not shown yet, so the end of one request does not appear as the start of the next. */
+  const resetStreamText = (): void => {
+    if (throttleTimer) clearTimeout(throttleTimer)
+    throttleTimer = null
+  }
+
   // ---- structured proposals --------------------------------------------------------------
 
   const runStructured = async (
@@ -1022,6 +1040,7 @@ export const useNovel = create<NovelState>((set, get) => {
     const proposal: Proposal = { id: uid(), kind, targetId: meta.targetId, title: meta.title, status: 'running', raw: '', error: null, summaryOf: meta.summaryOf, again: meta.again, recId: recordId() }
     // Another kind of card ends a running Summarize all.
     if (kind !== 'summaryScene') set({ summarizeQueue: [] })
+    resetStreamText()
     set({ proposal, gen: { path: null, action, label: ACTION_LABELS[action], phase: 'preparing', alt: 1, of: 1, progress: null, text: '' }, panelOpen: true, panelTab: 'scene' })
     stopRequested = false
     // The project open now: a result that arrives after it was closed is dropped.
@@ -1137,6 +1156,7 @@ export const useNovel = create<NovelState>((set, get) => {
     const epoch0 = epoch
     const folder0 = s0.folder
     const stale = (): boolean => epoch !== epoch0 || get().folder !== folder0
+    resetStreamText()
     set({ gen: { path, action, label, phase: 'preparing', alt: 1, of: 1, progress: null, text: '' } })
     try {
       const b0 = get().buffers[path]
@@ -1308,7 +1328,13 @@ export const useNovel = create<NovelState>((set, get) => {
     init: once(async () => {
       on('novel:changed', onChanged)
       on('novel:flush', () => {
-        void flushAll().finally(() => void invoke('novel:flushDone').catch(() => undefined))
+        // What is in the editors only, by the name the author knows it by.
+        const named = (path: string): string => get().state?.outline.chapters.flatMap((c) => c.scenes).find((s) => scenePath(s) === path)?.title || path
+        void flushAll()
+          .then(({ failed }) => failed.map(named))
+          .catch(() => [])
+          .then((failed) => invoke('novel:flushDone', failed))
+          .catch(() => undefined)
       })
       window.addEventListener('focus', recheckOpen)
       void appVersionText()
@@ -1545,6 +1571,9 @@ export const useNovel = create<NovelState>((set, get) => {
       if (!folder || !b) return
       try {
         const text = await invoke('novel:readSnapshot', folder, snapshot)
+        // The history gets what is on disk, so text typed since the last save has to be there first.
+        if (get().buffers[path]?.dirty && (!(await get().save(path)) || get().buffers[path]?.dirty)) return void toast.error('The text as it is now could not be saved, so nothing was restored.')
+        if (get().folder !== folder || !get().buffers[path]) return
         void endTracker(path, 'reloaded', true)
         patchBuffer(path, (x) => ({ text, version: x.version + 1, dirty: text !== x.savedText }))
         const ok = await get().save(path, { snapshot: true })
@@ -1760,6 +1789,7 @@ export const useNovel = create<NovelState>((set, get) => {
       void endTracker(path, 'action')
       const recId = recordId()
       // gen is set first: it holds the text still (no edits, no reload) from here to the end.
+      resetStreamText()
       set({ gen: { path, action: opts.action, label, phase: 'preparing', alt: 1, of: alternatives, progress: null, text: '' }, pendingRefused: false })
       const finish = (): void => {
         // A run of an earlier project must not clear the state of the current one.
@@ -1826,6 +1856,7 @@ export const useNovel = create<NovelState>((set, get) => {
           again: { action: opts.action, variant: opts.variant, note: opts.note ?? '', selection: at.selection, cursor: at.cursor, count: alternatives }
         })
         for (let i = 0; i < alternatives && !stopRequested && !stale(); i++) {
+          resetStreamText()
           set((x) => (x.gen ? { gen: { ...x.gen, alt: i + 1, phase: 'waiting', progress: null, text: '' } } : x))
           const gen = startGeneration({
             modelId: model.modelId,
@@ -2306,6 +2337,7 @@ export const useNovel = create<NovelState>((set, get) => {
       const stale = (): boolean => epoch !== epoch0 || get().folder !== folder0
       stopRequested = false
       // Its own request: no scene buffer is held or touched, and no pending change is made. The key says whose answer is streaming.
+      resetStreamText()
       set({ gen: { path: null, action: 'interview', label: `Interview: ${entry.name}`, phase: 'preparing', alt: 1, of: 1, progress: null, text: '' }, interviewRun: { key } })
       try {
         const model = await resolveModel()

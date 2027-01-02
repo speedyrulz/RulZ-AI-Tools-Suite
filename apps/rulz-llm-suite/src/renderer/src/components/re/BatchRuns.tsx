@@ -179,7 +179,7 @@ export function BatchStart({ tasks, family, kitDir }: { tasks: RePracticeTask[];
         go into training.
       </div>
       {asking.length > 0 && settings && (
-        <div className="mb-2 flex items-center gap-3 rounded-md border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-warn">
+        <div className="mb-2 flex items-center gap-3 rounded-md border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-warn-text">
           <div className="min-w-0 flex-1">
             {asking.length === 1 ? 'A tool every session starts with asks' : 'Tools every session starts with ask'} for approval, so a batch run would
             refuse {asking.length === 1 ? 'it' : 'them'}: <span className="font-mono">{asking.join(', ')}</span>

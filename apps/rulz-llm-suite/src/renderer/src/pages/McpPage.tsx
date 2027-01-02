@@ -4,6 +4,7 @@ import { useState } from 'react'
 import { toast } from 'sonner'
 import { toolTokens } from '@shared/tools'
 import type { McpServerConfig, McpServerStatus } from '@shared/types'
+import { ConfirmDialog } from '../components/remote/ConfirmDialog'
 import { Badge, Button, DropdownMenu, Field, IconButton, Input, NumberInput, Select, Switch, Tooltip } from '../components/ui'
 import { errorMessage, invoke } from '../lib/api'
 import { cn, formatCompact } from '../lib/format'
@@ -35,6 +36,7 @@ export function McpPage() {
   const setText = useMcp((s) => s.setDraft)
   const [error, setError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
+  const [replaceAsked, setReplaceAsked] = useState(false)
   const [reconnecting, setReconnecting] = useState(false)
 
   if (!settings || !config) return null
@@ -60,11 +62,7 @@ export function McpPage() {
   const totalTokens = enabled.reduce((sum, t) => sum + toolTokens(t), 0)
 
   const save = async (): Promise<void> => {
-    if (
-      config.readFailed &&
-      !window.confirm("mcp.json couldn't be read, so this editor may not show what is in the file. Replace the file with the editor's contents?")
-    )
-      return
+    setReplaceAsked(false)
     setSaving(true)
     try {
       await invoke('mcp:saveConfig', text)
@@ -76,6 +74,9 @@ export function McpPage() {
       setSaving(false)
     }
   }
+
+  // A file the app could not read is replaced only after a question.
+  const askToSave = (): void => (config.readFailed ? setReplaceAsked(true) : void save())
 
   const addExample = (ex: (typeof EXAMPLES)[number]): void => {
     try {
@@ -244,23 +245,32 @@ export function McpPage() {
           onKeyDown={(e) => {
             if (e.ctrlKey && e.key.toLowerCase() === 's') {
               e.preventDefault()
-              void save()
+              askToSave()
             }
           }}
           className="min-h-0 flex-1 resize-none bg-code p-4 font-mono text-[12.5px] leading-relaxed focus:outline-none focus-visible:ring-1 focus-visible:ring-border-strong focus-visible:ring-inset"
         />
-        {error && <div className="border-t border-danger/40 bg-danger/10 px-4 py-2 text-xs whitespace-pre-wrap text-danger">{error}</div>}
+        {error && <div className="border-t border-danger/40 bg-danger/10 px-4 py-2 text-xs whitespace-pre-wrap text-danger-text">{error}</div>}
         <div className="flex items-center gap-2 border-t border-border px-4 py-3">
           <span className="text-[11px] text-faint">Same format as LM Studio and Cursor. Ctrl+S saves.</span>
           <div className="flex-1" />
           <Button size="sm" variant="ghost" disabled={!dirty} onClick={() => setText(null)}>
             Revert
           </Button>
-          <Button size="sm" variant="primary" disabled={saving} onClick={() => void save()}>
+          <Button size="sm" variant="primary" disabled={saving} onClick={askToSave}>
             Save & reconnect
           </Button>
         </div>
       </aside>
+      <ConfirmDialog
+        open={replaceAsked}
+        title="Replace mcp.json?"
+        lines={["The file couldn't be read, so this editor may not show what is in it.", "Replacing it writes the editor's contents over the file."]}
+        confirmLabel="Replace file"
+        variant="danger"
+        onCancel={() => setReplaceAsked(false)}
+        onConfirm={() => void save()}
+      />
     </div>
   )
 }
@@ -295,7 +305,7 @@ function ServerCard({ server }: { server: McpServerStatus }) {
         <span className="font-medium">{server.name}</span>
         <Badge>{server.transport === 'builtin' ? 'built-in' : server.transport}</Badge>
         <Badge tone={STATE_TONE[server.state]}>{server.state}</Badge>
-        <span className="text-xs text-faint">{server.state === 'connected' ? `${server.tools.length} tools` : ''}</span>
+        <span className="text-xs text-faint">{server.state === 'connected' ? `${server.tools.length} ${server.tools.length === 1 ? 'tool' : 'tools'}` : ''}</span>
         <div className="flex-1" />
         {server.log.length > 0 && (
           <Button size="sm" variant="ghost" onClick={() => setShowLog((v) => !v)}>
@@ -315,7 +325,7 @@ function ServerCard({ server }: { server: McpServerStatus }) {
           other tool.
         </div>
       )}
-      {server.error && <div className="mx-4 mb-3 rounded-md border border-danger/40 bg-danger/10 px-3 py-2 text-xs whitespace-pre-wrap text-danger">{server.error}</div>}
+      {server.error && <div className="mx-4 mb-3 rounded-md border border-danger/40 bg-danger/10 px-3 py-2 text-xs whitespace-pre-wrap text-danger-text">{server.error}</div>}
       {showLog && (
         <pre className="mx-4 mb-3 max-h-48 overflow-auto rounded-md bg-code p-2 font-mono text-[11px] whitespace-pre-wrap text-muted">{server.log.join('\n')}</pre>
       )}

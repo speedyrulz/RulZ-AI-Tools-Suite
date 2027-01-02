@@ -200,13 +200,19 @@ export async function practiceSource(kitDir: string, taskId: string): Promise<Re
   return task ? { family: task.family, tier: task.tier, ...sourceOf(task) } : {}
 }
 
+/** The kit itself cannot be read (its drive is gone, its folder was moved): every other task would fail the same way. */
+export class KitUnavailableError extends Error {}
+
 /**
  * Copies a task's binary (and its PDB, on tiers that have one) into a fresh work folder, so the
  * model sees only what the kit gives it, never the generator's source. Returns the target path
  * and the prompt with {exe} filled in.
  */
 export async function preparePractice(kitDir: string, workRoot: string, taskId: string): Promise<{ target: string; prompt: string; task: KitTask }> {
-  const task = (await readKitTasks(kitDir)).find((t) => t.id === taskId)
+  const tasks = await readKitTasks(kitDir).catch((e: Error) => {
+    throw new KitUnavailableError(`The practice kit in ${kitDir} cannot be read: ${e.message}`)
+  })
+  const task = tasks.find((t) => t.id === taskId)
   if (!task) throw new Error(`Practice task ${taskId} is not in ${kitDir}.`)
   // A kit whose build outputs are gone (moved without them, cleaned) still lists its tasks. Without this check the
   // model would be sent to an empty folder and its attempt graded as a failure.

@@ -74,6 +74,11 @@ export class SettingsStore {
     return this.settings
   }
 
+  /** Resolves once the updates asked for so far are saved, so get() has them (or they failed). */
+  async settled(): Promise<void> {
+    await this.updateChain
+  }
+
   async update(patch: Partial<AppSettings>): Promise<AppSettings> {
     // One after another, so each patch starts from what the one before it saved.
     const run = this.updateChain.then(async () => {

@@ -1,5 +1,5 @@
 import * as DialogPrimitive from '@radix-ui/react-dialog'
-import { Cloud, Eye, Filter, FilterX, Globe, RotateCcw, Search, X } from 'lucide-react'
+import { Cloud, Download, Eye, Filter, FilterX, FolderSearch, Globe, RotateCcw, Search, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { isBasalt, seesImages } from '@shared/basalt'
 import { DEFAULT_LOAD_CONFIG } from '@shared/defaults'
@@ -8,6 +8,7 @@ import { APP_MODES, leftoverSampling, MODE_LABELS, modeDefaultsEmpty } from '@sh
 import type { LoadConfig, ModelEntry, SamplingParams } from '@shared/types'
 import { toast } from 'sonner'
 import { errorMessage, invoke } from '../../lib/api'
+import { changeModelsFolder } from '../../lib/modelsFolder'
 import { priceShort, supportsOf } from '../../lib/cloud'
 import { cn, formatBytes, formatTokens } from '../../lib/format'
 import { loadLastModelId, pickOpeningModel } from '../../lib/lastModel'
@@ -112,7 +113,7 @@ function PickerBody({ preselect, onDone }: { preselect: string | null; onDone: (
           <input
             ref={searchRef}
             className="h-8 flex-1 bg-transparent text-sm placeholder:text-faint focus:outline-none"
-            placeholder={`Search ${models.length} models…`}
+            placeholder={`Search ${models.length} ${models.length === 1 ? 'model' : 'models'}…`}
             aria-label="Search models"
             aria-describedby="picker-keys-hint"
             value={query}
@@ -169,8 +170,20 @@ function PickerBody({ preselect, onDone }: { preselect: string | null; onDone: (
               {models.length === 0 ? (
                 <>
                   No models found in <span className="font-mono text-xs">{settings?.modelsDir}</span>.
-                  <br />
-                  Change the models folder in Settings.
+                  <div className="mt-4 flex flex-wrap justify-center gap-2">
+                    <Button
+                      variant="primary"
+                      onClick={() => {
+                        onDone()
+                        useApp.getState().setPage('discover')
+                      }}
+                    >
+                      <Download size={15} /> Find a model to download
+                    </Button>
+                    <Button onClick={() => void changeModelsFolder()}>
+                      <FolderSearch size={15} /> Change folder
+                    </Button>
+                  </div>
                 </>
               ) : filterCount > 0 ? (
                 <>

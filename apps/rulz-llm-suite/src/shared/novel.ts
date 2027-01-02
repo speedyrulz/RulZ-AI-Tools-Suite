@@ -638,8 +638,8 @@ export interface NovelIpcInvoke {
   'novel:emptyTrash': (folder: string) => void
   /** Moves the whole project folder to the Recycle Bin. */
   'novel:deleteProject': (folder: string) => void
-  /** Renderer's answer to the 'novel:flush' event: every dirty buffer is saved or journalled. */
-  'novel:flushDone': () => void
+  /** Renderer's answer to the 'novel:flush' event: every dirty buffer is saved or journalled, except those of the scenes and files named in `failed`. */
+  'novel:flushDone': (failed: string[]) => void
   /** Stage 3: applies the valid ops to state.json, returns the rejected ones with reasons. */
   'novel:statePatch': (folder: string, ops: StateOp[]) => NovelStatePatchResult
   /** Stage 3: (un)dismisses a check finding for a scene in .rulz/checks.json. */

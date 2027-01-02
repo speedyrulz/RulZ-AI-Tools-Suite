@@ -1,0 +1,311 @@
+// Regressions of the vast.ai part: rentals that could stay billed without the app acting or saying so, the saved key
+// when it cannot be used, and a long upload over a line that drops. Nothing is rented, no ssh, no network.
+import { createHash } from 'node:crypto'
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { Readable } from 'node:stream'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import type { AutoStop } from '@shared/remote'
+import type { RentalOps, Secrets } from '../src/main/remote/contract'
+import { quitQuestion } from '../src/main/remote/quitQuestion'
+import { RentalManager } from '../src/main/remote/rentals'
+import { SecretStore } from '../src/main/remote/secrets'
+import { SshError, type RunOptions, type RunResult, type ScriptRunner } from '../src/main/remote/ssh'
+import { memoryHashCache, uploadFile } from '../src/main/remote/transfer'
+import { VastApi, type VastApiClient, type VastInstanceDetail } from '../src/main/remote/vastApi'
+import { rentalActions } from '../src/renderer/src/lib/remote'
+
+const ID = 5
+const LABEL = 'rulz-llm-deadbeef'
+const T0 = 1_700_000_000_000
+const AUTO: AutoStop = { enabled: true, idleMinutes: 30, capHours: 2, apiCountsAsUse: false }
+
+let dir = ''
+beforeEach(() => void (dir = mkdtempSync(join(tmpdir(), 'rulz-audit-remote-'))))
+afterEach(() => rmSync(dir, { recursive: true, force: true }))
+
+/** A manager over a fake account with one instance. `file` = what remote.json holds at the start. */
+function make(file: unknown) {
+  const h = {
+    t: T0,
+    calls: [] as string[],
+    listed: true,
+    keyError: '',
+    inst: { id: ID, label: LABEL, status: 'loading', statusMessage: '', gpuName: 'g', numGpus: 1, gpuRamMiB: 24000, dollarsPerHour: 2, storageDollarsPerHour: null, diskGb: 60, startedAt: null, image: 'i', intended: 'running', routes: [] } as VastInstanceDetail
+  }
+  const statePath = join(dir, 'remote.json')
+  writeFileSync(statePath, typeof file === 'string' ? file : JSON.stringify(file))
+  const api = {
+    listInstances: async () => (h.listed ? [{ ...h.inst }] : []),
+    showInstance: async () => (h.listed ? { ...h.inst } : null),
+    stopInstance: async () => void h.calls.push('stop'),
+    currentUser: async () => ({ credit: 1 })
+  } as unknown as VastApiClient
+  const ops = {
+    probe: async () => ({ gpus: [], diskFreeBytes: 1, foreignProcesses: false, engines: [], watchdog: { armed: true }, models: [] }),
+    armWatchdog: async () => ({ armed: true }),
+    touch: async () => undefined,
+    setInUse: () => undefined,
+    disconnect: () => undefined
+  } as unknown as RentalOps
+  const secrets = {
+    vastKey: async () => {
+      if (h.keyError) throw new Error(h.keyError)
+      return { value: 'k', source: 't' }
+    },
+    hfToken: async () => null,
+    scrub: (s: string) => s
+  } as unknown as Secrets
+  const start = (): RentalManager =>
+    new RentalManager({ api, ops, secrets, models: { list: () => [] }, statePath, localEngineBuild: async () => null, sshKey: async () => ({ available: false, publicKeyPath: null, publicKey: null }), now: () => h.t })
+  const m = start()
+  const step = async (ms: number, on = m): Promise<void> => {
+    h.t += ms
+    await on.tick()
+    await on.idle()
+  }
+  return Object.assign(h, { m, start, step, statePath, rental: () => m.state().rentals[0] })
+}
+const intent = (state = 'checking') => ({ label: LABEL, offerId: 1, dollarsPerHour: 2, createdAt: T0, state, message: '', modelId: '', diskGb: 60, autoStop: AUTO })
+const withIntent = (state?: string) => ({ version: 1, rentals: [], settings: {}, intents: [intent(state)] })
+
+/** A rental of the app that is still loading. */
+async function loading() {
+  const h = make(withIntent())
+  await h.m.load()
+  await h.step(10_000)
+  expect(h.rental()).toMatchObject({ id: ID, rentalStatus: 'starting', origin: 'app' })
+  return h
+}
+
+describe('a rental that never gets past loading', () => {
+  it('says that a stop was ignored, can be stopped again, and is named when the app closes', async () => {
+    const h = await loading()
+    await h.m.stop(ID, false)
+    await h.step(60_000)
+    // Two minutes to act on it.
+    expect(h.rental().rentalStatus).toBe('stopping')
+    for (let i = 0; i < 5; i++) await h.step(60_000)
+    expect(h.rental().error).toMatch(/still starting although a stop was sent/)
+    expect(rentalActions(h.rental())).toMatchObject({ stop: true, destroy: true })
+    expect(quitQuestion(h.m.quitSummary())?.detail).toContain(LABEL)
+    await h.m.stop(ID, true)
+    expect(h.calls).toEqual(['stop', 'stop'])
+  })
+
+  it('keeps the ignored stop on the card when it runs after all, until it has stopped', async () => {
+    const h = await loading()
+    await h.m.stop(ID, false)
+    for (let i = 0; i < 5; i++) await h.step(60_000)
+    h.inst.status = 'running'
+    for (let i = 0; i < 3; i++) await h.step(60_000)
+    expect(h.rental()).toMatchObject({ rentalStatus: 'running', error: expect.stringMatching(/still running although a stop was sent/) })
+    h.inst.status = 'exited'
+    await h.step(60_000)
+    expect(h.rental().rentalStatus).toBe('stopped')
+    expect(h.rental().error).toBeUndefined()
+  })
+
+  it('is stopped at its time limit, after the usual countdown, but not for being idle', async () => {
+    const h = await loading()
+    const cap = h.rental().capAt!
+    while (h.t + 60_000 < cap) await h.step(60_000)
+    expect(h.calls).toEqual([])
+    expect(h.rental().countdown).toBeNull()
+    await h.step(60_000)
+    expect(h.rental().countdown?.reason).toMatch(/time limit/)
+    await h.step(61_000)
+    expect(h.calls).toEqual(['stop'])
+  })
+})
+
+describe('a damaged list of rentals', () => {
+  it('is said, names the rental on the account, and is asked about at quit until it is attached', async () => {
+    const h = make('{"version":1,"rentals":[{"inst":')
+    h.inst.status = 'running'
+    await h.m.load()
+    expect(readdirSync(dir).some((f) => f.includes('.corrupt-'))).toBe(true)
+    expect(h.m.state().error).toMatch(/list of rentals was damaged.*may still run and cost money/)
+    expect(quitQuestion(h.m.quitSummary())).not.toBeNull()
+    await h.step(61_000)
+    expect(h.m.state().error).toContain(LABEL)
+    // Not forgotten by closing the app.
+    const again = h.start()
+    await again.load()
+    expect(quitQuestion(again.quitSummary())?.detail).toMatch(/was damaged/)
+    await h.step(61_000, again)
+    await again.attach(ID)
+    expect(again.quitSummary()).toMatchObject({ running: [{ label: LABEL }], unsure: [] })
+    expect(JSON.parse(readFileSync(h.statePath, 'utf8'))).not.toHaveProperty('lost')
+  })
+
+  it('asks nothing at quit once the account shows no missing rental', async () => {
+    const h = make('{"version":1,')
+    h.listed = false
+    await h.m.load()
+    await h.step(61_000)
+    expect(h.m.state().error).toMatch(/No rental made by the app is missing/)
+    expect(quitQuestion(h.m.quitSummary())).toBeNull()
+  })
+
+  it('also says when only some entries could not be used, and keeps the file', async () => {
+    const good = { inst: { ...make('').inst, id: 9, label: 'rulz-llm-00000009' }, origin: 'app', rentalStatus: 'stopped', autoStop: AUTO }
+    const text = JSON.stringify({ version: 1, settings: {}, intents: [], rentals: [good, { inst: { id: 'x' }, origin: 'app' }] })
+    const h = make(text)
+    await h.m.load()
+    expect(h.m.state().rentals.map((r) => r.id)).toEqual([9])
+    expect(h.m.state().error).toMatch(/Part of the list of rentals was damaged/)
+    expect(quitQuestion(h.m.quitSummary())).not.toBeNull()
+    const copy = readdirSync(dir).filter((f) => f.startsWith('remote.json.corrupt-')).map((f) => readFileSync(join(dir, f), 'utf8'))
+    expect(copy).toContain(text)
+  })
+})
+
+describe('attaching a lost rent by hand', () => {
+  it('makes it the rental of that request at once, and its use goes on', async () => {
+    const h = make(withIntent('unresolved'))
+    h.inst.status = 'running'
+    await h.m.load()
+    await h.m.attach(ID)
+    expect(h.m.state().intents).toEqual([])
+    expect(h.rental()).toMatchObject({ origin: 'app', autoStop: AUTO })
+    h.m.use(ID, 'batch run', 'window')
+    await h.step(10_000)
+    expect(h.rental().inUse).toEqual(['batch run'])
+  })
+
+  it('keeps the use of one that was attached before the request was settled', async () => {
+    const attached = { inst: make('').inst, origin: 'attached', rentalStatus: 'running', autoStop: { enabled: false, idleMinutes: 30, capHours: null, apiCountsAsUse: false }, periodStart: T0, spentAt: T0 }
+    const h = make({ ...withIntent(), rentals: [attached] })
+    h.inst.status = 'running'
+    await h.m.load()
+    h.m.use(ID, 'batch run', 'window')
+    await h.step(10_000)
+    expect(h.m.state().intents).toEqual([])
+    expect(h.rental()).toMatchObject({ origin: 'app', inUse: ['batch run'], autoStop: AUTO, capAt: T0 + 2 * 3_600_000 })
+  })
+})
+
+describe('a rental the account does not list', () => {
+  it('is still asked about at quit, and goes on with its old limit when it is listed again', async () => {
+    const h = await loading()
+    h.inst.status = 'running'
+    await h.step(10_000)
+    const cap = h.rental().capAt
+    h.listed = false
+    for (let i = 0; i < 4; i++) await h.step(61_000)
+    expect(h.rental()).toMatchObject({ rentalStatus: 'gone', error: expect.stringMatching(/account of the key in use/) })
+    expect(quitQuestion(h.m.quitSummary())?.detail).toContain(LABEL)
+    h.listed = true
+    for (let i = 0; i < 12; i++) await h.step(61_000)
+    expect(h.rental()).toMatchObject({ rentalStatus: 'running', capAt: cap })
+    expect(h.rental().error).toBeUndefined()
+  })
+})
+
+describe('the saved vast.ai key', () => {
+  const store = (over: { text?: string | null; locked?: () => boolean; decrypt?: (d: Buffer) => string }): SecretStore =>
+    new SecretStore({
+      available: () => true,
+      encrypt: (t) => Buffer.from(t),
+      decrypt: over.decrypt ?? ((d) => d.toString()),
+      readFile: async (p) => {
+        if (p !== 'keys.json') return null
+        if (over.locked?.()) throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' })
+        return over.text ?? null
+      },
+      writeFile: async (_p, data) => void (over.text = JSON.stringify(data)),
+      env: { VAST_API_KEY: 'another-account-key', HF_TOKEN: 'hf_environment' },
+      homedir: 'home',
+      join: (...p) => p.join('/'),
+      filePath: 'keys.json'
+    })
+  const saved = JSON.stringify({ vast: Buffer.from('saved-key-123').toString('base64') })
+
+  it('is never replaced by another key when it cannot be read, decrypted or parsed', async () => {
+    let locked = true
+    const s = store({ text: saved, locked: () => locked })
+    await expect(s.vastKey()).rejects.toThrow(/could not be read/)
+    locked = false
+    expect((await s.vastKey())?.value).toBe('saved-key-123')
+    const bad = store({ text: saved, decrypt: () => { throw new Error('bad') } })
+    await expect(bad.vastKey()).rejects.toThrow(/could not be decrypted/)
+    // The token only says what may be downloaded: another one does no harm.
+    expect((await bad.hfToken())?.value).toBe('hf_environment')
+    await expect(store({ text: '{"vast":' }).vastKey()).rejects.toThrow(/damaged/)
+  })
+
+  it('gives way to another key once it is forgotten', async () => {
+    const s = store({ text: '{"vast":' })
+    await s.setVastKey('')
+    expect((await s.vastKey())?.source).toMatch(/environment/)
+  })
+
+  it('sends nothing while it cannot be read, and a rent counts as not made', async () => {
+    const api = new VastApi({
+      key: () => Promise.reject(new Error('The saved key could not be read.')),
+      fetch: async () => {
+        throw new Error('must not be sent')
+      }
+    })
+    await expect(api.listInstances()).rejects.toMatchObject({ message: 'The saved key could not be read.', definite: true })
+  })
+
+  it('is said on the page, and the message goes when it can be read again', async () => {
+    const h = make({ version: 1, rentals: [], settings: {}, intents: [] })
+    h.keyError = 'The saved vast.ai API key could not be read.'
+    await h.m.load()
+    expect(h.m.state()).toMatchObject({ vastKeySource: '', error: h.keyError })
+    h.keyError = ''
+    await h.step(10_000)
+    expect(h.m.state()).toMatchObject({ vastKeySource: 't', error: null })
+  })
+})
+
+describe('an upload over a line that drops', () => {
+  const MB = 1 << 20
+  /** An instance that drops the connection after every `per` bytes. */
+  const upload = async (size: number, per: number): Promise<{ result: unknown; drops: number }> => {
+    const data = Buffer.alloc(size, 7)
+    const sha = createHash('sha256').update(data).digest('hex')
+    const path = join(dir, 'm.gguf')
+    writeFileSync(path, data)
+    let part = Buffer.alloc(0)
+    let drops = 0
+    const out = (stdout: string): RunResult => ({ code: 0, stdout, stderr: '' })
+    const ssh: ScriptRunner = {
+      run: async (_id, script, opts: RunOptions = {}) => {
+        if (script.includes('cat >>')) {
+          const input = opts.stdin as Readable
+          input.on('error', () => undefined)
+          let got = 0
+          for await (const c of input) {
+            const chunk = (c as Buffer).subarray(0, per - got)
+            part = Buffer.concat([part, chunk])
+            got += chunk.length
+            if (got >= per && part.length < size) {
+              drops++
+              throw new SshError('transport', 'Connection reset')
+            }
+          }
+          return out('@rz PART=1\n')
+        }
+        if (script.includes('RESULT')) return out(`@rz RESULT=${createHash('sha256').update(part).digest('hex') === sha ? 'ok' : 'short'}\n`)
+        return out(`@rz FINAL=-1\n@rz PART=${part.length || -1}\n`)
+      }
+    }
+    const result = await uploadFile({ ssh, rentalId: 1, slug: 'm', remoteName: 'm.gguf', localPath: path, onProgress: () => undefined, cache: memoryHashCache(), sleep: async () => undefined }).catch((e: Error) => e.message)
+    return { result, drops }
+  }
+
+  it('goes on as long as each connection brings the file further', async () => {
+    const { result, drops } = await upload(10 * MB, MB)
+    expect(result).toMatchObject({ size: 10 * MB })
+    expect(drops).toBe(9)
+  })
+
+  it('still gives up when the connections bring nothing', async () => {
+    expect(await upload(2 * MB, 10)).toEqual({ result: 'Connection reset', drops: 6 })
+  })
+})

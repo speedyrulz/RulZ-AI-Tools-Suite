@@ -5,6 +5,7 @@ import { isLocalModel } from '@shared/cloud'
 import { MAX_MODEL_RULES, MAX_RULE_PATTERN, type ModelNameRule } from '@shared/modelRules'
 import type { ApiRequestLog, ApiServerSettings, ModelEntry } from '@shared/types'
 import { BasaltBadge } from '../components/models/BasaltBadge'
+import { ConfirmDialog } from '../components/remote/ConfirmDialog'
 import { Badge, Button, Field, IconButton, Input, NumberInput, Select, Switch, Tooltip } from '../components/ui'
 import { cn, formatDuration, relativeTime } from '../lib/format'
 import { useApp } from '../stores/app'
@@ -207,6 +208,7 @@ export function DeveloperPage() {
   const status = useServer((s) => s.status)
   const busy = useServer((s) => s.busy)
   const { start, stop } = useServer.getState()
+  const [replaceKey, setReplaceKey] = useState(false)
   const [draftPort, setDraftPort] = useState<number | null>(settings?.apiServer.port ?? 1234)
 
   useEffect(() => {
@@ -306,11 +308,23 @@ export function DeveloperPage() {
             <Field label="API key" hint="Empty = no authentication. Sent as Authorization: Bearer or x-api-key.">
               <div className="flex gap-1.5">
                 <DraftInput value={s.apiKey} placeholder="None" onCommit={(v) => set('apiKey', v)} />
-                <Button onClick={() => set('apiKey', newApiKey())}>
+                <Button onClick={() => (s.apiKey ? setReplaceKey(true) : set('apiKey', newApiKey()))}>
                   <RefreshCw size={13} /> Generate
                 </Button>
               </div>
             </Field>
+            <ConfirmDialog
+              open={replaceKey}
+              title="Replace the API key?"
+              lines={['Programs that use the current key stop working until you give them the new one.', 'The current key cannot be brought back.']}
+              confirmLabel="Replace key"
+              variant="danger"
+              onCancel={() => setReplaceKey(false)}
+              onConfirm={() => {
+                setReplaceKey(false)
+                set('apiKey', newApiKey())
+              }}
+            />
             <Field inline label="Allow browser apps (CORS)" hint="Lets web pages on any origin call the API">
               <Switch checked={s.cors} onCheckedChange={(v) => set('cors', v)} />
             </Field>
@@ -447,6 +461,8 @@ const RequestRow = memo(function RequestRow({ e, clock, open, onPick }: { e: Api
 function RequestLog() {
   const log = useServer((s) => s.log)
   const bottom = useRef<HTMLDivElement>(null)
+  // Follows new requests only while the end is in view, so older ones can be read.
+  const stick = useRef(true)
   const [selected, setSelected] = useState<string | null>(null)
   const pick = useCallback((id: string) => setSelected((cur) => (cur === id ? null : id)), [])
   // toLocaleTimeString makes a new formatter for each call, which was most of the time a row took.
@@ -455,7 +471,7 @@ function RequestLog() {
   // Block body: scrollIntoView returns a Promise in current Chromium, which React would treat as a cleanup.
   const newest = log.at(-1)?.id
   useEffect(() => {
-    bottom.current?.scrollIntoView({ block: 'end' })
+    if (stick.current) bottom.current?.scrollIntoView({ block: 'end' })
   }, [newest])
   const sel = log.find((e) => e.id === selected)
   return (
@@ -468,7 +484,13 @@ function RequestLog() {
           <Eraser size={14} />
         </IconButton>
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto font-mono text-[11px]">
+      <div
+        className="min-h-0 flex-1 overflow-y-auto font-mono text-[11px]"
+        onScroll={(e) => {
+          const el = e.currentTarget
+          stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40
+        }}
+      >
         {log.length === 0 && <div className="p-4 text-faint">No requests yet.</div>}
         {log.map((e) => (
           <RequestRow key={e.id} e={e} clock={clock} open={selected === e.id} onPick={pick} />

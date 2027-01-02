@@ -65,26 +65,34 @@ export class SecretStore implements Secrets {
     }
   }
 
-  private async readSaved(): Promise<Partial<Record<Kind, string>>> {
-    const text = await this.readOwn().catch(() => null)
-    if (!text) return {}
+  /** `vastProblem`: why a vast.ai key that is (or may be) saved cannot be used. */
+  private async readSaved(): Promise<{ keys: Partial<Record<Kind, string>>; vastProblem: string | null }> {
+    const keys: Partial<Record<Kind, string>> = {}
+    let vastProblem: string | null = null
+    let text: string | null
+    try {
+      text = await this.readOwn()
+    } catch {
+      return { keys, vastProblem: `The saved vast.ai API key could not be read, maybe because another program has ${this.deps.filePath} open. No other key is used in its place. Try again in a moment.` }
+    }
+    if (!text) return { keys, vastProblem }
     try {
       const raw = JSON.parse(text) as Record<string, unknown>
-      const out: Partial<Record<Kind, string>> = {}
       for (const k of ['vast', 'hf'] as const) {
         const b64 = raw?.[k]
         if (typeof b64 !== 'string' || !b64) continue
         try {
           const plain = this.deps.decrypt(Buffer.from(b64, 'base64')).trim()
-          if (plain) out[k] = plain
+          if (plain) keys[k] = plain
         } catch {
-          // Encrypted under another login or machine: same as not saved.
+          // Encrypted under another login or machine.
+          if (k === 'vast') vastProblem = 'The saved vast.ai API key could not be decrypted: it was saved under another Windows login or on another PC. Paste it again on the vast.ai page, or choose Forget saved.'
         }
       }
-      return out
     } catch {
-      return {}
+      vastProblem = `The file with the saved vast.ai API key (${this.deps.filePath}) is damaged. Paste the key again on the vast.ai page, or choose Forget saved.`
     }
+    return { keys, vastProblem }
   }
 
   private async readTrimmed(path: string): Promise<string | null> {
@@ -106,7 +114,10 @@ export class SecretStore implements Secrets {
       this.remember(v)
       found.push({ value: v, source })
     }
-    add((await this.readSaved())[kind], 'saved in this app')
+    const saved = await this.readSaved()
+    // A key from elsewhere may belong to another account, where the rentals made with the saved one look destroyed.
+    if (kind === 'vast' && saved.vastProblem) throw new Error(saved.vastProblem)
+    add(saved.keys[kind], 'saved in this app')
     if (kind === 'vast') {
       add(env.VAST_API_KEY, 'VAST_API_KEY environment variable')
       const files: string[] = []

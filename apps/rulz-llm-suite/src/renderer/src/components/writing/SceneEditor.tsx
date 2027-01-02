@@ -1,5 +1,5 @@
 import { Check, ChevronDown, Database, Feather, History as HistoryIcon, LoaderCircle, MessageSquareQuote, Minimize2, Maximize2, PenLine, Play, RefreshCw, ScanSearch, Square, TriangleAlert, X } from 'lucide-react'
-import { useMemo, useRef, useState } from 'react'
+import { forwardRef, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import type { NovelAction, RewriteVariant } from '@shared/novel'
 import { wordCount } from '@shared/novelText'
@@ -55,7 +55,7 @@ export function SceneEditor({ sceneId }: { sceneId: string }) {
   const generating = gen?.path === path
   const readOnly = blocked || buffer.readOnly || missing || generating
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div className="@container flex h-full min-h-0 flex-col">
       <BufferBanners path={path} />
       {mine ? <PendingBar path={path} /> : <Toolbar sceneId={sceneId} empty={!buffer.text.trim()} hasSelection={selection.from !== selection.to} disabled={blocked || buffer.readOnly || missing || !!gen || !!checkRun} onHistory={() => setHistoryOpen(true)} />}
       {generating && <GenStrip />}
@@ -80,6 +80,18 @@ export function SceneEditor({ sceneId }: { sceneId: string }) {
   )
 }
 
+/**
+ * A writing action. In a narrow column it shows only its icon: the words would take seven lines away from the text. The
+ * tooltip then has to say which action it is.
+ */
+const ToolButton = forwardRef<HTMLButtonElement, ComponentProps<typeof Button> & { label: string; icon: ReactNode; tip: string; menu?: boolean }>(function ToolButton({ label, icon, tip, menu, ...props }, ref) {
+  return (
+    <Button ref={ref} size="sm" className="@max-[560px]:px-2" aria-label={label} title={`${label}: ${tip}`} {...props}>
+      {icon} <span className="@max-[560px]:hidden">{label}</span> {menu && <ChevronDown size={12} />}
+    </Button>
+  )
+})
+
 function Toolbar({ sceneId, empty, hasSelection, disabled, onHistory }: { sceneId: string; empty: boolean; hasSelection: boolean; disabled: boolean; onHistory: () => void }) {
   const [note, setNote] = useState('')
   const [alts, setAlts] = useState(1)
@@ -95,53 +107,35 @@ function Toolbar({ sceneId, empty, hasSelection, disabled, onHistory }: { sceneI
   return (
     <div className="flex flex-wrap items-center gap-2 border-b border-border bg-panel px-3 py-2" role="toolbar" aria-label="Writing actions">
       <div role="group" aria-label="Write" className="flex flex-wrap items-center gap-1.5">
-        <Button size="sm" variant={empty ? 'primary' : 'secondary'} disabled={disabled || !empty} title={empty ? 'Write the whole scene from its beats' : 'Draft scene works on an empty scene'} onClick={() => run('draftScene')}>
-          <Feather size={14} /> Draft scene
-        </Button>
-        <Button size="sm" disabled={disabled} title="Write on from the cursor" onClick={() => run('continue')}>
-          <Play size={14} /> Continue
-        </Button>
-        <Button size="sm" disabled={disabled} title="Write dialogue for the current beat" onClick={() => run('dialogue')}>
-          <MessageSquareQuote size={14} /> Dialogue
-        </Button>
+        <ToolButton label="Draft scene" icon={<Feather size={14} />} tip={empty ? 'Write the whole scene from its beats' : 'Works on an empty scene'} variant={empty ? 'primary' : 'secondary'} disabled={disabled || !empty} onClick={() => run('draftScene')} />
+        <ToolButton label="Continue" icon={<Play size={14} />} tip="Write on from the cursor" disabled={disabled} onClick={() => run('continue')} />
+        <ToolButton label="Dialogue" icon={<MessageSquareQuote size={14} />} tip="Write dialogue for the current beat" disabled={disabled} onClick={() => run('dialogue')} />
       </div>
-      <div aria-hidden className="h-5 w-px bg-border" />
+      <div aria-hidden className="h-5 w-px bg-border @max-[560px]:hidden" />
       <div role="group" aria-label="Change the selected text" className="flex flex-wrap items-center gap-1.5">
         <DropdownMenu
           align="start"
-          trigger={
-            <Button size="sm" disabled={disabled || !hasSelection} title={selTip ?? 'Rewrite the selected text'}>
-              <PenLine size={14} /> Rewrite <ChevronDown size={12} />
-            </Button>
-          }
+          trigger={<ToolButton label="Rewrite" icon={<PenLine size={14} />} menu tip={selTip ?? 'Rewrite the selected text'} disabled={disabled || !hasSelection} />}
           items={REWRITE_VARIANTS.map((v) => ({ label: VARIANT_LABELS[v], takesFocus: true, onSelect: () => run('rewrite', v) }))}
         />
-        <Button size="sm" disabled={disabled || !hasSelection} title={selTip ?? 'Make the selected text longer'} onClick={() => run('expand')}>
-          <Maximize2 size={14} /> Expand
-        </Button>
-        <Button size="sm" disabled={disabled || !hasSelection} title={selTip ?? 'Make the selected text shorter'} onClick={() => run('condense')}>
-          <Minimize2 size={14} /> Condense
-        </Button>
+        <ToolButton label="Expand" icon={<Maximize2 size={14} />} tip={selTip ?? 'Make the selected text longer'} disabled={disabled || !hasSelection} onClick={() => run('expand')} />
+        <ToolButton label="Condense" icon={<Minimize2 size={14} />} tip={selTip ?? 'Make the selected text shorter'} disabled={disabled || !hasSelection} onClick={() => run('condense')} />
       </div>
-      <div aria-hidden className="h-5 w-px bg-border" />
+      <div aria-hidden className="h-5 w-px bg-border @max-[560px]:hidden" />
       <div role="group" aria-label="Review" className="flex flex-wrap items-center gap-1.5">
-        <Button size="sm" disabled={disabled || empty} title={empty ? 'The scene has no text to check' : 'Check the scene against the bible and what is known so far'} onClick={() => void useNovel.getState().checkScene(sceneId)}>
-          <ScanSearch size={14} /> Check
-        </Button>
-        <Button size="sm" disabled={disabled || empty} title={empty ? 'The scene has no text to read' : 'Find changes to the tracked state in this scene'} onClick={() => void useNovel.getState().updateState(sceneId)}>
-          <Database size={14} /> Update state
-        </Button>
+        <ToolButton label="Check" icon={<ScanSearch size={14} />} tip={empty ? 'The scene has no text to check' : 'Check the scene against the bible and what is known so far'} disabled={disabled || empty} onClick={() => void useNovel.getState().checkScene(sceneId)} />
+        <ToolButton label="Update state" icon={<Database size={14} />} tip={empty ? 'The scene has no text to read' : 'Find changes to the tracked state in this scene'} disabled={disabled || empty} onClick={() => void useNovel.getState().updateState(sceneId)} />
       </div>
-      <div className="mx-1 hidden h-5 w-px bg-border lg:block" />
+      <div className="mx-1 hidden h-5 w-px bg-border @max-[560px]:hidden lg:block" />
       <Input
         ref={noteRef}
-        className="h-8 min-w-40 flex-1 basis-48"
+        className="h-8 min-w-32 flex-1 basis-32 @min-[560px]:min-w-40 @min-[560px]:basis-48"
         placeholder="Note to the model (optional)"
         aria-label="Note to the model"
         value={note}
         onChange={(e) => setNote(e.target.value)}
       />
-      <Select className="h-8 w-32" aria-label="Versions to write" title="How many versions to write, to pick from" value={alts} onChange={(e) => setAlts(Number(e.target.value))}>
+      <Select className="h-8 w-28 @min-[560px]:w-32" aria-label="Versions to write" title="How many versions to write, to pick from" value={alts} onChange={(e) => setAlts(Number(e.target.value))}>
         {[1, 2, 3, 4].map((n) => (
           <option key={n} value={n}>
             {n === 1 ? '1 version' : `${n} versions`}

@@ -26,6 +26,7 @@ import { canonBlock, SCENE_CHECK_CANON_TASK } from '@shared/guidedPrompts'
 import {
   basisFactsHash,
   basisSummaryHash,
+  beatsToPlan,
   beatText,
   GUIDED_PROSE_REFUSAL_WARNING,
   GUIDED_REPLY_CUT_WARNING,
@@ -100,7 +101,7 @@ import type { WritingChat, WritingModels } from '../writing/runs'
 import { loadSlotModel, pickSlot, type GuidedModelSlot } from './twoModels'
 import { runContinuity, type ContinuityEnd } from './continuity'
 import type { GuidedScenes, RecordTried, SceneBusy, StepCtx, StepOutcome } from './scenes'
-import { appendPart, readVersionFile, SCENE_BATCH, type GuidedStore } from './store'
+import { appendPart, canonUnreadWarning, readVersionFile, SCENE_BATCH, type GuidedStore } from './store'
 import { finishOf, type Allocated, type GuidedTraining, type SentRequest } from './training'
 
 const errText = (e: unknown): string => {
@@ -200,10 +201,22 @@ export interface SceneJobRec {
   fromWindow: boolean
   /** 0.56.0: the prose requests a draft or part change sent, in order, for its request lines. */
   sent: SentRequest[]
+  /** A draft's model and finished beats so far, for the version a Stop or an error leaves. */
+  draft: { modelId: string; beats: { done: number; of: number } | null } | null
 }
 
 /** The job a continuity job starts when it ends saved or partial (11.4 `then`; S4 12.2: the plan with skipQuestions). */
 export type NextScene = { kind: 'questions' | 'plan'; sceneId: string }
+
+const ROUNDS_FULL = 'This scene has 30 rounds of questions. Write it, or remove some in its guided folder.'
+const PLANS_FULL = 'This scene has 60 plans. Write it, or remove some in its guided folder.'
+
+/** The refusal of a job whose result could not be stored, said before the model is asked. `adding`: rounds this call writes itself. */
+function listFull(ix: GuidedSceneIndex | null, kind: 'questions' | 'plan', adding = 0): StepOutcome | null {
+  if (!ix) return null
+  if (kind === 'plan') return ix.plans.length >= GUIDED_SCENE_LIMITS.plans ? { kind: 'error', error: PLANS_FULL } : null
+  return ix.rounds.length + adding >= GUIDED_SCENE_LIMITS.rounds ? { kind: 'error', error: ROUNDS_FULL } : null
+}
 
 /** What a start step hands to the job. */
 type Prep =
@@ -622,7 +635,8 @@ export class GuidedSceneRuns {
       ended: Promise.resolve(),
       markEnded: () => undefined,
       fromWindow,
-      sent: []
+      sent: [],
+      draft: null
     }
     rec.ended = new Promise<void>((res) => (rec.markEnded = res))
     this.trim(root)
@@ -653,6 +667,8 @@ export class GuidedSceneRuns {
         const atPlan = ix?.step === 'plan' && ix.rounds.length === 0
         const refused = c.check(atPlan ? 'askMoreQuestions' : 'startQuestions')
         if (refused) return refused
+        const full = listFull(ix, 'questions')
+        if (full) return full
         if (!ix) await c.tx.writeIndex(newSceneIndex(c.tx.sceneId, 'questions', c.tx.now()))
         ready({ kind: 'questions', mode: 'first', replaceRoundId: null })
         return { kind: 'ok', warnings: [] }
@@ -679,6 +695,8 @@ export class GuidedSceneRuns {
         if (!last.submitted) return { kind: 'stale' }
         // Retry follows what the answers were sent for (S3 contract: GuidedRound.submittedFor).
         const round = c.disk.rounds.find((r) => r.id === last.id)
+        const full = listFull(ix, round?.submittedFor === 'plan' ? 'plan' : 'questions')
+        if (full) return full
         if (round?.submittedFor === 'plan') ready({ kind: 'plan', mode: 'retry', note: '', basePlanId: ix.activePlan })
         else ready({ kind: 'questions', mode: 'retry', replaceRoundId: null })
         return { kind: 'ok', warnings: [] }
@@ -702,6 +720,8 @@ export class GuidedSceneRuns {
         const refused = c.check('changePlan')
         if (refused) return refused
         if ((c.disk.index as GuidedSceneIndex).activePlan !== basePlanId || !c.disk.plan) return { kind: 'stale' }
+        const full = listFull(c.disk.index, 'plan')
+        if (full) return full
         ready({ kind: 'plan', mode: 'change', note, basePlanId })
         return { kind: 'ok', warnings: [] }
       }
@@ -717,6 +737,8 @@ export class GuidedSceneRuns {
           const refused = c.check('redo')
           if (refused) return refused
           if (ix.activePlan !== basePlanId) return { kind: 'stale' }
+          const full = listFull(ix, 'plan')
+          if (full) return full
           ready({ kind: 'plan', mode: 'redo', note: '', basePlanId })
           return { kind: 'ok', warnings: [] }
         }
@@ -727,6 +749,8 @@ export class GuidedSceneRuns {
         if ((last?.id ?? null) !== roundId) return { kind: 'stale' }
         if (mode === 'retry' && last && !last.submitted) return { kind: 'stale' }
         const round = last ? c.disk.rounds.find((r) => r.id === last.id) : undefined
+        const full = listFull(ix, mode === 'retry' && round?.submittedFor === 'questions' ? 'questions' : 'plan')
+        if (full) return full
         if (mode === 'retry' && round?.submittedFor === 'questions') ready({ kind: 'questions', mode: 'retry', replaceRoundId: null })
         else ready({ kind: 'plan', mode, note: '', basePlanId })
         return { kind: 'ok', warnings: [] }
@@ -737,7 +761,7 @@ export class GuidedSceneRuns {
 
   /** Skip questions (11.3): the plan job with no round (also Start this scene with skipQuestions on, and its `then`). */
   private async skipStep(c: StepCtx, ready: (p: Prep) => void): Promise<StepOutcome> {
-    const refused = c.check('skipQuestions')
+    const refused = c.check('skipQuestions') ?? listFull(c.disk.index, 'plan')
     if (refused) return refused
     if (!c.disk.index) await c.tx.writeIndex(newSceneIndex(c.tx.sceneId, 'questions', c.tx.now()))
     ready({ kind: 'plan', mode: 'skip', note: '', basePlanId: null })
@@ -780,17 +804,24 @@ export class GuidedSceneRuns {
     if (!last) return { kind: 'damaged', message: 'The last round could not be read.' }
     // The round was open when Skip questions was pressed: it has no answers to send, so a new round is asked beside it.
     if (fromPlan && !lastMeta.submitted && submit.answers.length === 0) {
+      const full = listFull(ix, 'questions')
+      if (full) return full
       await c.tx.writeIndex({ ...ix, step: 'questions' })
       ready({ kind: 'questions', mode: 'more', replaceRoundId: null })
       return { kind: 'ok', warnings: [] }
     }
     if (submit.answers.length !== last.questions.length) return { kind: 'error', error: 'There must be one answer per question.' }
+    if (fromPlan || submit.asNewRound ? !lastMeta.submitted || !submit.asNewRound : lastMeta.submitted) return { kind: 'stale' }
+    // Before the answers are stored: answers that were sent can no longer be changed.
+    const full = listFull(ix, forKind)
+    if (full) return full
     const now = c.tx.now()
     if (fromPlan || submit.asNewRound) {
-      if (!lastMeta.submitted || !submit.asNewRound) return { kind: 'stale' }
       const same = sameAnswers(last.answers, submit.answers) && last.extra === submit.extra
       if (!(fromPlan && same)) {
-        if (ix.rounds.length >= GUIDED_SCENE_LIMITS.rounds) return { kind: 'error', error: 'This scene has 30 rounds of questions. Write it, or remove some in its guided folder.' }
+        // The copy below is a round of its own, and a questions job adds one more.
+        const noRoom = listFull(ix, 'questions', forKind === 'questions' ? 1 : 0)
+        if (noRoom) return noRoom
         const copy: GuidedRound = { ...last, id: newGuidedId('r'), at: now, answers: submit.answers, extra: submit.extra, submittedAt: now, submittedFor: forKind }
         await c.tx.writeRound(copy)
         await c.tx.writeIndex({ ...ix, step: 'questions', rounds: [...ix.rounds, { id: copy.id, at: now, submitted: true }] })
@@ -800,7 +831,6 @@ export class GuidedSceneRuns {
         await c.tx.writeIndex({ ...ix, step: 'questions' })
       }
     } else {
-      if (lastMeta.submitted) return { kind: 'stale' }
       await c.tx.writeRound({ ...last, answers: submit.answers, extra: submit.extra, submittedAt: now, submittedFor: forKind }, true)
       await c.tx.writeIndex({ ...ix, rounds: ix.rounds.map((r) => (r.id === lastMeta.id ? { ...r, submitted: true } : r)) })
     }
@@ -1239,7 +1269,7 @@ export class GuidedSceneRuns {
       replyTokens: n === 5 ? GUIDED_REPLY_TOKENS.questions : qaReplyTokens(n),
       schema: QA_SCHEMA(n),
       over: { previousText: prev.text },
-      fixed: await this.fixedFor(r.job.folder, l, r.job.sceneId)
+      fixed: await this.fixedFor(r, l, r.job.sceneId)
     })
     if (fit.tooBig) throw new Error('The request does not fit in the context. Shorten the style notes, entries or summaries, or load a model with a longer context.')
     const qa = this.structured(r, res, GUIDED_DECLINED.questions, (raw) => parseQa(raw, n))
@@ -1248,7 +1278,7 @@ export class GuidedSceneRuns {
     await this.store(r, async (tx) => {
       const d = await tx.read()
       const ix = d.index ?? newSceneIndex(tx.sceneId, 'questions', tx.now())
-      if (ix.rounds.length >= GUIDED_SCENE_LIMITS.rounds && !p.replaceRoundId) throw new Error('This scene has 30 rounds of questions. Write it, or remove some in its guided folder.')
+      if (ix.rounds.length >= GUIDED_SCENE_LIMITS.rounds && !p.replaceRoundId) throw new Error(ROUNDS_FULL)
       const now = tx.now()
       const round: GuidedRound = { id, at: now, jobId: r.job.id, modelId: m.modelId, recap: qa.recap, questions: qa.questions, answers: null, extra: '', submittedAt: null, submittedFor: null, basis, warnings: [...r.job.warnings] }
       await tx.writeRound(round)
@@ -1268,7 +1298,7 @@ export class GuidedSceneRuns {
   private async runCheck(r: SceneJobRec, p: Extract<Prep, { kind: 'check' }>): Promise<void> {
     const l = await this.load(r.job.folder)
     const m = await this.model(r, 'planning', l.st.project)
-    const fixed = await this.fixedFor(r.job.folder, l, r.job.sceneId, true)
+    const fixed = await this.fixedFor(r, l, r.job.sceneId, true)
     const { fit, res } = await this.ask(r, l, m, {
       action: 'checkScene',
       replyTokens: Math.max(1024, l.st.project.budget.replyTokens),
@@ -1308,8 +1338,11 @@ export class GuidedSceneRuns {
    * Check; never continuity): the canon rules block and "This chapter is in act {i} of {n}: ..." before the task, and
    * for the Check its canon task after it. Undefined when there are neither (the request is then what it was).
    */
-  private async fixedFor(folder: string, l: Loaded, sceneId: string, check = false): Promise<SceneRequest['fixed']> {
-    const rules = canonRulesOf(await this.setup(folder))
+  private async fixedFor(r: SceneJobRec, l: Loaded, sceneId: string, check = false): Promise<SceneRequest['fixed']> {
+    const folder = r.job.folder
+    const g = await this.d.store.read(folder)
+    if (g.damaged) this.warn(r, canonUnreadWarning(g.damaged))
+    const rules = canonRulesOf(g.story?.setup)
     const pr = await this.d.store.readPlan(folder).catch(() => null)
     const chapter = findScene(l.st.outline, sceneId)?.chapter
     const act = chapter ? actPositionLine(pr?.plan ? actGuideOf(pr.plan) : null, chapter.act) : ''
@@ -1339,7 +1372,7 @@ export class GuidedSceneRuns {
       replyTokens: GUIDED_REPLY_TOKENS.plan,
       schema: PLAN_SCHEMA,
       over: { previousText: prev.text },
-      fixed: await this.fixedFor(r.job.folder, l, r.job.sceneId)
+      fixed: await this.fixedFor(r, l, r.job.sceneId)
     })
     if (fit.tooBig) throw new Error('The request does not fit in the context. Shorten the style notes, entries or summaries, or load a model with a longer context.')
     const reply = this.structured(r, res, GUIDED_DECLINED.plan, parsePlan)
@@ -1368,7 +1401,7 @@ export class GuidedSceneRuns {
     await this.store(r, async (tx) => {
       const d = await tx.read()
       const ix = d.index ?? newSceneIndex(tx.sceneId, 'questions', tx.now())
-      if (ix.plans.length >= GUIDED_SCENE_LIMITS.plans) throw new Error('This scene has 60 plans. Write it, or remove some in its guided folder.')
+      if (ix.plans.length >= GUIDED_SCENE_LIMITS.plans) throw new Error(PLANS_FULL)
       const now = tx.now()
       const from = p.mode === 'change' ? 'change' : 'ai'
       await tx.writePlan({ id, at: now, from, jobId: r.job.id, modelId: m.modelId, roundIds: submitted.map((x) => x.id), note: p.mode === 'change' ? p.note : '', plan, basis, warnings: [...r.job.warnings] })
@@ -1427,11 +1460,13 @@ export class GuidedSceneRuns {
       }
     }
     let cut = false
+    let failed = false
     let refused = false
     // 0.59.0 (14): read once for the whole draft (every beat sends the same fixed text).
-    const fixed = await this.fixedFor(r.job.folder, l, r.job.sceneId)
+    const fixed = await this.fixedFor(r, l, r.job.sceneId)
     const beats = method === 'beats' ? Math.max(1, p.plan.beats.length) : 1
     const per = perBeatWords(target, beats)
+    r.draft = { modelId: m.modelId, beats: method === 'beats' ? { done: 0, of: beats } : null }
     for (let k = 0; k < beats; k++) {
       this.checkStop(r)
       if (method === 'beats') {
@@ -1468,15 +1503,16 @@ export class GuidedSceneRuns {
       if (res.error) {
         // Text came before the error: kept as a stopped version.
         this.warn(r, res.error)
-        cut = true
+        failed = true
         break
       }
       if (cut || refused) break
+      if (r.draft.beats) r.draft.beats = { done: done.length, of: beats }
     }
     if (cut) this.warn(r, GUIDED_REPLY_CUT_WARNING)
     if (refused) this.warn(r, GUIDED_PROSE_REFUSAL_WARNING)
     const text = done.join('\n\n')
-    const finished = await this.endDraft(r, p, { text, cut, beats: method === 'beats' ? { done: done.length, of: beats } : null, modelId: m.modelId, note })
+    const finished = await this.endDraft(r, p, { text, cut: cut || failed, beats: method === 'beats' ? { done: done.length, of: beats } : null, modelId: m.modelId, note })
     this.unmark(r)
     this.finish(r, finished ? 'done' : 'stopped', { result: finished ? { versionId: p.versionId } : null })
   }
@@ -1519,12 +1555,12 @@ export class GuidedSceneRuns {
         parent: null,
         planId: p.planId,
         note: out?.note ?? p.again?.note ?? '',
-        modelId: out?.modelId ?? null,
+        modelId: out?.modelId ?? r.draft?.modelId ?? null,
         at: tx.now(),
         finish: stopped ? 'stopped' : 'done',
         words: wordCount(kept),
         textHash: guidedTextHash(kept),
-        beats: out?.beats ?? null
+        beats: out ? out.beats : (r.draft?.beats ?? null)
       }
       await tx.writeIndex({ ...ix, step: 'review', versions: [...ix.versions.filter((v) => v.id !== p.versionId), meta], activeVersion: p.versionId })
       this.d.crashPoint?.('draftIndexed')
@@ -1567,7 +1603,7 @@ export class GuidedSceneRuns {
         task: changeTask(paragraphs, p.note),
         replyTokens: GUIDED_REPLY_TOKENS.change(sceneTokens),
         schema: CHANGE_SCHEMA,
-        fixed: await this.fixedFor(r.job.folder, l, r.job.sceneId)
+        fixed: await this.fixedFor(r, l, r.job.sceneId)
       })
       if (fit.tooBig) throw new Error(GUIDED_WHOLE_CHANGE_TOO_LONG_MESSAGE)
       const reply = this.structured(r, res, GUIDED_DECLINED.change, (raw) => parseChange(raw, paragraphs.length))
@@ -1583,7 +1619,7 @@ export class GuidedSceneRuns {
         action: 'rewrite',
         replyTokens: GUIDED_REPLY_TOKENS.part(selTokens),
         over: { text: p.text, cursor: range.to, selection: { from: range.from, to: range.to }, note: p.note, variant: 'custom' },
-        fixed: await this.fixedFor(r.job.folder, l, r.job.sceneId)
+        fixed: await this.fixedFor(r, l, r.job.sceneId)
       })
       if (fit.tooBig) throw new Error('The request does not fit in the context. Shorten the style notes, entries or summaries, or load a model with a longer context.')
       if (res.stopped || r.stopRequested) throw new SceneJobStopped()
@@ -1696,11 +1732,8 @@ export class GuidedSceneRuns {
   }
 }
 
-/** A plan with only beats (Write it again when the plan file cannot be read): the outline's beats, one per line. */
+/** The plan for Write it again when the plan file cannot be read: what the outline's beats text holds (planToBeats). */
 function beatsOnlyPlan(beats: string, targetWords: number | null): GuidedScenePlan {
-  const lines = beats
-    .split('\n')
-    .map((b) => b.replace(/^\s*\d+[.)]\s*/, '').trim())
-    .filter(Boolean)
-  return { beats: lines.length ? lines : [beats], pov: null, present: [], missingPov: null, missingPresent: [], where: '', mood: '', mustInclude: [], avoid: [], targetWords: targetWords ?? 1500, ending: '' }
+  const read = beatsToPlan(beats)
+  return { ...read, beats: read.beats.length ? read.beats : [beats], pov: null, present: [], missingPov: null, missingPresent: [], targetWords: targetWords ?? 1500 }
 }

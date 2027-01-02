@@ -85,14 +85,15 @@ export function useEstimate(modelId: string | null, config: LoadConfig, rentalId
   }, [answer, basalt, late, modelId, key])
 }
 
-/** What stays in system RAM, if anything: experts (MoE offload), a per-layer embedding table, tensor overrides, layers left on the CPU. */
+/** What stays in system RAM, if anything: experts (MoE offload), a per-layer embedding table, tensor overrides, layers left on the CPU, a projector or draft set to the CPU. */
 function ramNote(e: MemoryEstimate): string | undefined {
   const table = e.cpuTableBytes ?? 0
   const parts = [
     { name: 'experts', bytes: e.cpuExpertBytes },
     { name: 'embedding table', bytes: table + (e.pleFileBytes ?? 0) },
     { name: 'overrides', bytes: (e.cpuOverrideBytes ?? 0) - table },
-    { name: 'layers', bytes: e.cpuLayerBytes ?? 0 }
+    { name: 'layers', bytes: e.cpuLayerBytes ?? 0 },
+    { name: 'projector/draft', bytes: e.cpuExtraBytes ?? 0 }
   ].filter((p) => p.bytes > 0)
   if (!parts.length) return undefined
   if (parts.length === 1) return `${formatBytes(parts[0].bytes)} ${parts[0].name} in RAM`

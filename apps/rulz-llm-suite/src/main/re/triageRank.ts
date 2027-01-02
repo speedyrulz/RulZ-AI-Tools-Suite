@@ -371,8 +371,8 @@ const STOP = new Set(
   'about after again also analyse analyze analysis and any are does each explain find from function functions have how into its look more most program show that the their them then there these this what when where which with would your code parts part built used uses using does work works make makes'.split(' ')
 )
 
-/** Rough stem, so "parsed" finds "parse" and "keys" finds "key". */
-const stem = (w: string): string => w.replace(/(?:ing|ed|es|s|er|ion|ions)$/, '')
+/** Rough stem, so "parsed" finds "parse" and "keys" finds "key". At least 3 letters stay: "p" of "ping" is in almost every name. */
+const stem = (w: string): string => w.replace(/(?<=.{3})(?:ing|ed|es|s|er|ion|ions)$/, '')
 
 /** The goal's own words worth looking for in names and strings (topic words and common words left out). */
 export function goalWords(goal: string, topics: Topic[] = topicsOf(goal)): string[] {

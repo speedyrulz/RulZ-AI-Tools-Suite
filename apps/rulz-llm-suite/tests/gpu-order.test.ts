@@ -420,7 +420,8 @@ describe('CPU-only runs', () => {
       await embedder.embed(['x']).catch(() => undefined)
       embedder.dispose(true)
     }
-    expect(seen).toEqual(['', ids(A, B)])
+    // -1, not an empty value: Windows drops an empty variable, and the server would see every card.
+    expect(seen).toEqual(['-1', ids(A, B)])
   })
 })
 

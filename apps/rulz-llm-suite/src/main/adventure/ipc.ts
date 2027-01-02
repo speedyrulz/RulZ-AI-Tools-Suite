@@ -128,6 +128,7 @@ export function adventureDesktopHandlers(d: AdventureDesktopDeps): Record<keyof 
   const { store, runs } = d
   const all = adventureHandlers(d)
   return {
+    'adventure:unread': async () => store.unread(),
     'adventure:delete': async (_o, id) => {
       const key = checkAdventureId(id)
       const refuse = (): void => {

@@ -133,7 +133,14 @@ export async function runContinuity(d: ContinuityDeps): Promise<ContinuityEnd> {
   const start = await recordStep(d, async (rec) => {
     if (rec.status === 'saved' || rec.status === 'ended' || rec.status === 'blocked') return { rec: null, out: false }
     if (d.ask === null && !rec.items.some((i) => i.status === 'planned') && rec.status !== 'running') return { rec: null, out: false }
-    return { rec: { ...rec, runId: d.runId, status: 'running' }, out: true }
+    const next: GuidedContinuityRecord = { ...rec, runId: d.runId, status: 'running' }
+    // A run with a model tries the steps whose scene was too long again: the model may have a longer context now.
+    if (d.ask !== null && GUIDED_STEP_ORDER.some((s) => rec.steps[s] === 'notSaved')) {
+      next.steps = { ...rec.steps }
+      for (const s of GUIDED_STEP_ORDER) if (next.steps[s] === 'notSaved') next.steps[s] = 'todo'
+      next.notes = rec.notes.filter((n) => !n.startsWith(GUIDED_CONTINUITY_TOO_LONG))
+    }
+    return { rec: next, out: true }
   })
   if (!start) return 'noop'
   try {

@@ -82,7 +82,10 @@ export const useApp = create<AppState>((set, get) => ({
       toast.error(`Could not save settings: ${errorMessage(e)}`)
       // Put back what was actually saved.
       const saved = await invoke('settings:get').catch(() => prev)
-      if (seq === settingsSeq) set({ settings: saved })
+      if (seq !== settingsSeq) return
+      set({ settings: saved })
+      // setTheme shows a theme before it is saved.
+      if (patch.theme && saved) applyTheme(saved.theme)
     }
   },
 

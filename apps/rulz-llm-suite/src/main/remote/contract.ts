@@ -72,6 +72,7 @@ export interface RentalDirectory {
 }
 
 export interface Secrets {
+  /** Throws a sentence when a key is saved but cannot be read or decrypted. */
   vastKey(): Promise<{ value: string; source: string } | null>
   hfToken(): Promise<{ value: string; source: string } | null>
   setVastKey(value: string): Promise<void>

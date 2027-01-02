@@ -105,7 +105,7 @@ export function EngineUpdateSection() {
       )}
 
       {c?.problem && (
-        <div className="rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-warn">{c.problem}</div>
+        <div className="rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-warn-text">{c.problem}</div>
       )}
       {c && !c.problem && newest && !c.updateAvailable && <div className="text-xs text-ok">The build in use is the newest release.</div>}
 

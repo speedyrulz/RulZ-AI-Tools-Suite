@@ -142,6 +142,7 @@ export function SessionView({ session }: { session: CompareSession }) {
   const send = useCompare((s) => s.send)
   const stop = useCompare((s) => s.stop)
   const continueWith = useCompare((s) => s.continueWith)
+  const continuing = useCompare((s) => s.continuing)
   const [text, setText] = useState('')
   const end = useRef<HTMLDivElement>(null)
   const lastTurn = session.turns.at(-1)
@@ -173,10 +174,10 @@ export function SessionView({ session }: { session: CompareSession }) {
         <div className="flex flex-wrap items-center gap-2">
           {everyRevealed ? (
             <>
-              <Button variant="outline" onClick={() => void continueWith('a')}>
+              <Button variant="outline" disabled={continuing} onClick={() => void continueWith('a')}>
                 Continue with {session.blind ? session.a.label : 'A'} <ArrowRight size={15} aria-hidden />
               </Button>
-              <Button variant="outline" onClick={() => void continueWith('b')}>
+              <Button variant="outline" disabled={continuing} onClick={() => void continueWith('b')}>
                 Continue with {session.blind ? session.b.label : 'B'} <ArrowRight size={15} aria-hidden />
               </Button>
             </>

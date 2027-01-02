@@ -3,7 +3,7 @@
   "productName": "RulZ LLM Suite",
   "version": "0.114.1",
   "description": "Run local LLMs with llama.cpp: model library, model loading and chat.",
-  "main": "./out/main/index.js",
+  "main": "./out/main/boot.js",
   "author": "RulZ",
   "license": "MIT",
   "private": true,

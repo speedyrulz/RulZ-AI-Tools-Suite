@@ -129,7 +129,12 @@ function splitList(inner: string): string[] {
 }
 
 function listOf(b: Block, problems: string[]): string[] {
-  const v = b.value
+  let v = b.value
+  // A [ list may go on over the next lines. They are all read here, because writing the entry again replaces them.
+  if ((v.startsWith('[') && !v.endsWith(']')) || (v === '' && b.items.length === 0)) {
+    v = [v, ...b.lines.slice(1).map((l) => stripComment(l.trim()))].filter((l) => l !== '').join(' ')
+    if (!v.startsWith('[')) v = b.value
+  }
   if (v.startsWith('[')) {
     if (!v.endsWith(']')) {
       problems.push(`"${b.key}" has an opening [ without a closing ].`)

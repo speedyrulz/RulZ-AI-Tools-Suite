@@ -25,6 +25,7 @@ import { cleanBatchTarget, type BatchTarget } from '@shared/remote'
 import type { BatchStartRequest } from '@shared/ipc'
 import type { Conversation, ConversationSummary, McpServerStatus, RePracticeSource, ToolResult } from '@shared/types'
 import { runSession, type InstanceState, type SessionChat, type SessionDeps, type SessionResult, type SessionSettings, type SessionSpec } from './session'
+import { KitUnavailableError } from './practice'
 import type { ModelGateLike } from '../modelGate'
 
 /** An instance a lane can use, as the wiring prepared it (the model is loaded). */
@@ -182,6 +183,9 @@ export class PracticePool {
   private owned = new Set<string>()
   private watchedId: string | null = null
   private lanes: Lane[] = []
+  /** Ends the wait of the lanes that have not started yet: the run is stopping, or has nothing left for them. */
+  private wakeLanes: () => void = () => undefined
+  private wake: Promise<void> = Promise.resolve()
   private hostTimes: HostTime[] = []
   private baseCost = 0
   private finishedPromise: Promise<void> = Promise.resolve()
@@ -482,6 +486,7 @@ export class PracticePool {
     this.runEnded = false
     this.stopMode = null
     this.stopAsked = false
+    this.wake = new Promise((resolve) => (this.wakeLanes = resolve))
     this.baseCost = baseCost
     const t = this.deps.now()
     this.hostTimes = hosts.map((_h, i) => ({ active: lanes.filter((l) => l.hostIndex === i).length, since: t, accrued: 0, release: releases[i] }))
@@ -529,7 +534,7 @@ export class PracticePool {
     try {
       // Lanes start apart: the first analysis in REA is heavy on the CPU.
       const wait = lane.n * (this.deps.staggerMs ?? LANE_STAGGER_MS)
-      if (wait > 0) await this.deps.sleep(wait)
+      if (wait > 0) await Promise.race([this.deps.sleep(wait), this.wake])
       while (!this.stopMode && !this.disposed) {
         const state = await this.waitForHost(lane)
         if (state !== 'ready') {
@@ -588,6 +593,8 @@ export class PracticePool {
       return next
     }
     this.run = { ...run, items: run.items.map((it, i) => (i === index ? apply(it) : it)) }
+    // A running task still counts: one whose instance is lost goes back to pending for another lane.
+    if (!this.run.items.some((i) => i.status === 'pending' || i.status === 'running')) this.wakeLanes()
     this.emit()
     this.saveSoon(false)
   }
@@ -601,6 +608,12 @@ export class PracticePool {
     try {
       prepared = await this.deps.prepare(run.kitDir, item.taskId)
     } catch (e) {
+      if (e instanceof KitUnavailableError) {
+        // Every other task would fail the same way: none of them is used up, and the run can go on once the kit is back.
+        this.patchItem(index, { status: 'pending', startedAt: undefined })
+        this.stopForFatal(errorText(e))
+        return false
+      }
       this.patchItem(index, { status: 'error', error: errorText(e), ms: this.deps.now() - startedAt })
       return true
     }
@@ -627,6 +640,8 @@ export class PracticePool {
         remote: lane.host.rentalId !== undefined || lane.host.cloud === true,
         practice: { taskId: item.taskId, family: prepared.family, tier: prepared.tier, ...prepared.source, kitDir: run.kitDir },
         minutesPerTask: run.options.minutesPerTask,
+        // The limit the run recorded, not today's setting: every task of a run gets the same.
+        maxToolRounds: run.maxToolRounds,
         skills: run.options.skills === true,
         triage: run.options.triage === true,
         collect: this.deps.settings().re.collect ?? true,
@@ -789,6 +804,7 @@ export class PracticePool {
   private requestStop(mode: BatchStop): void {
     // 'now' outranks 'after'; asking for 'after' later does not take 'now' back.
     this.stopMode = this.stopMode === 'now' ? 'now' : mode
+    this.wakeLanes()
     if (this.stopMode === 'now') for (const r of this.running.values()) r.ctrl.abort('stopNow')
     this.emit()
   }
@@ -863,6 +879,7 @@ export class PracticePool {
   /** The app is closing: every session is stopped, running tasks go back to pending, and the run is saved. */
   async dispose(): Promise<void> {
     this.disposed = true
+    this.wakeLanes()
     if (this.runEnded || !this.run) return
     for (const r of this.running.values()) r.ctrl.abort('stopNow')
     if (this.saveTimer) clearTimeout(this.saveTimer)

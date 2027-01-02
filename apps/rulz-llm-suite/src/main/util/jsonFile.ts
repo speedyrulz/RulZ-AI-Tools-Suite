@@ -16,8 +16,9 @@ export function corruptName(path: string, now = new Date()): string {
  * (see corruptName) so the next write can't destroy it, and also gives `fallback`. A file that
  * exists but can't be read (still locked after a few retries, or no permission) throws: returning
  * the fallback there would let the caller overwrite the real data with defaults.
+ * A damaged file is reported to `onDamaged` and to the listeners of onDamagedFile, so the user can be told.
  */
-export async function readJson<T>(path: string, fallback: T): Promise<T> {
+export async function readJson<T>(path: string, fallback: T, onDamaged?: (file: DamagedFile) => void): Promise<T> {
   let text: string
   for (let attempt = 0; ; attempt++) {
     try {
@@ -33,20 +34,47 @@ export async function readJson<T>(path: string, fallback: T): Promise<T> {
   try {
     return JSON.parse(text.replace(/^﻿/, '')) as T
   } catch {
-    await setAside(path)
+    const file = await setAside(path)
+    onDamaged?.(file)
+    damaged.push(file)
+    for (const fn of damagedListeners) fn(file)
     return fallback
   }
 }
 
-async function setAside(path: string): Promise<void> {
+/** A JSON file that no longer parsed. `keptAs` is the copy, null when none could be made. */
+export interface DamagedFile {
+  path: string
+  keptAs: string | null
+}
+
+const damaged: DamagedFile[] = []
+const damagedListeners = new Set<(file: DamagedFile) => void>()
+
+/** The damaged files found since the app started: most are found before a window can show a message. */
+export function damagedFiles(): readonly DamagedFile[] {
+  return damaged
+}
+
+export function onDamagedFile(fn: (file: DamagedFile) => void): () => void {
+  damagedListeners.add(fn)
+  return () => damagedListeners.delete(fn)
+}
+
+async function setAside(path: string): Promise<DamagedFile> {
   const target = corruptName(path)
+  let kept = true
   try {
     await fs.rename(path, target)
   } catch {
     // Renaming fails while another process holds the file open; a copy still keeps the data.
-    await fs.copyFile(path, target).catch((err) => console.error(`Could not keep a copy of unreadable ${path}:`, err))
+    await fs.copyFile(path, target).catch((err) => {
+      kept = false
+      console.error(`Could not keep a copy of unreadable ${path}:`, err)
+    })
   }
-  console.warn(`${path} was not valid JSON; kept it as ${target} and used defaults.`)
+  console.warn(`${path} was not valid JSON; ${kept ? `kept it as ${target}` : 'no copy could be kept'} and used defaults.`)
+  return { path, keptAs: kept ? target : null }
 }
 
 const writeQueues = new Map<string, Promise<void>>()

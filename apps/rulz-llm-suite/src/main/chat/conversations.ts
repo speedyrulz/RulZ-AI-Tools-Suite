@@ -78,6 +78,8 @@ export class ConversationStore {
   private loading: Promise<void> | null = null
   private index: Record<string, IndexEntry> = {}
   private indexTimer: ReturnType<typeof setTimeout> | null = null
+  /** Chat files that could not be read for the list (still locked): every later listing tries them again. */
+  private unread = new Set<string>()
   /** Chats deleted this session; a reply that finishes afterwards must not write them back. */
   private deleted = new Set<string>()
   /** Chats a practice session is writing now; the window may not save or delete them. */
@@ -118,8 +120,40 @@ export class ConversationStore {
         this.loading = null
       })
       await this.loading
+    } else if (this.unread.size) {
+      this.loading ??= this.readUnread().finally(() => {
+        this.loading = null
+      })
+      await this.loading
     }
     return [...this.summaries!.values()].sort((a, b) => b.updatedAt - a.updatedAt)
+  }
+
+  /** The chats the last listing left out because their files could not be read. */
+  unreadIds(): string[] {
+    return [...this.unread].map((name) => name.slice(0, -'.json'.length))
+  }
+
+  private async readUnread(): Promise<void> {
+    await mapLimit([...this.unread], 8, async (name) => {
+      const path = join(this.dir, name)
+      const st = await fs.stat(path).catch(() => null)
+      // One quick look first: readJson waits for a lock, and this runs on every listing.
+      const fh = st && (await fs.open(path, 'r').catch(() => null))
+      await fh?.close().catch(() => undefined)
+      if (st && !fh) return
+      try {
+        const c = st ? await readJson<Conversation | null>(path, null) : null
+        // Saved or deleted meanwhile: what that left in the list is newer.
+        if (!this.unread.delete(name) || !st || !c?.id || !Array.isArray(c.messages) || this.deleted.has(c.id) || this.index[name]) return
+        const summary = summarize(c)
+        this.summaries!.set(c.id, summary)
+        this.index[name] = { summary, size: st.size, mtimeMs: st.mtimeMs }
+        this.saveIndexSoon()
+      } catch {
+        // Still locked; the next listing tries again.
+      }
+    })
   }
 
   private async loadSummaries(): Promise<void> {
@@ -130,6 +164,7 @@ export class ConversationStore {
       const saved = await readJson<IndexFile | null>(this.indexPath, null).catch(() => null)
       const known = saved?.v === INDEX_VERSION && saved.entries ? saved.entries : {}
       const next: Record<string, IndexEntry> = {}
+      const unread = new Set<string>()
       let changed = false
       for (const name of await fs.readdir(this.dir)) {
         if (!name.endsWith('.json')) continue
@@ -143,9 +178,10 @@ export class ConversationStore {
           continue
         }
         changed = true
-        // A locked chat is left out of this listing rather than failing the whole list.
+        // A locked chat is left out of this listing rather than failing the whole list; the next one tries it again.
         const c = await readJson<Conversation | null>(path, null).catch((err) => {
           console.error(`Could not read ${path}:`, err)
+          unread.add(name)
           return null
         })
         if (!c?.id || !Array.isArray(c.messages)) continue
@@ -155,6 +191,7 @@ export class ConversationStore {
       }
       if (Object.keys(known).some((name) => !next[name])) changed = true
       this.index = next
+      this.unread = unread
       this.summaries = summaries
       if (changed) this.saveIndexSoon()
     }
@@ -322,6 +359,7 @@ export class ConversationStore {
     this.reSessions.delete(c.id)
     const s = summarize(c)
     ;(await this.ensureLoaded()).set(c.id, s)
+    this.unread.delete(`${c.id}.json`)
     const st = await fs.stat(path).catch(() => null)
     if (st) {
       this.index[`${c.id}.json`] = { summary: s, size: st.size, mtimeMs: st.mtimeMs }
@@ -335,14 +373,22 @@ export class ConversationStore {
     const path = this.file(id)
     this.deleted.add(id)
     try {
-      // Move to the Recycle Bin so a mistaken delete can be undone from Windows.
-      await shell.trashItem(path).catch(() => fs.rm(path, { force: true }))
+      // Move to the Recycle Bin so a mistaken delete can be undone from Windows. When that fails the chat stays: the
+      // window promised the Recycle Bin, so the file is never deleted for good instead.
+      await shell.trashItem(path).catch(async (err: unknown) => {
+        const gone = await fs.stat(path).then(
+          () => false,
+          (e: NodeJS.ErrnoException) => e.code === 'ENOENT'
+        )
+        if (!gone) throw new Error(`The chat could not be moved to the Recycle Bin, so it was kept: ${err instanceof Error ? err.message : String(err)}`)
+      })
     } catch (err) {
       // The chat is still there and the renderer keeps it, so its saves must work again.
       this.deleted.delete(id)
       throw err
     }
     ;(await this.ensureLoaded()).delete(id)
+    this.unread.delete(`${id}.json`)
     this.searchTexts.delete(id)
     this.reSessions.delete(id)
     delete this.index[`${id}.json`]

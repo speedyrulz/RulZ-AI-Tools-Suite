@@ -51,7 +51,7 @@ export function AutoStopDialog({ rental, onClose }: { rental: Rental; onClose: (
           <Switch checked={draft.apiCountsAsUse} onCheckedChange={(v) => set('apiCountsAsUse', v)} />
         </Field>
         {(off || noCap) && (
-          <div className="flex items-start gap-2 rounded-md border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-warn">
+          <div className="flex items-start gap-2 rounded-md border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-warn-text">
             <CircleAlert size={14} className="mt-px shrink-0" />
             <div>
               {off && noCap
@@ -63,7 +63,7 @@ export function AutoStopDialog({ rental, onClose }: { rental: Rental; onClose: (
           </div>
         )}
         {rental.watchdog.state === 'not-armed' && (
-          <div className="flex items-start gap-2 rounded-md border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-warn">
+          <div className="flex items-start gap-2 rounded-md border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-warn-text">
             <CircleAlert size={14} className="mt-px shrink-0" />
             <div>Cannot stop itself{rental.watchdog.error ? `: ${rental.watchdog.error}` : ''}. Only this app's timer protects it, so a closed app or a crashed PC will not stop it.</div>
           </div>

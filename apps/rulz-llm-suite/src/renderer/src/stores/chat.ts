@@ -320,6 +320,24 @@ export async function saveWaiting(): Promise<boolean> {
   return !(await Promise.all([...unsaved.values()].map((c) => persistNow(c)))).includes(false)
 }
 
+/** How long the window may take to save its chats when it closes: under the 3 s the main process waits for chat:flushDone. */
+const FLUSH_BUDGET_MS = 2600
+
+/** The window is closing: saves every waiting chat and the reply being written as far as it is. Resolves to the titles of those that could not be saved. */
+export async function flushChats(): Promise<string[]> {
+  flushPending()
+  const { generation, genConversation } = useChat.getState()
+  if (generation && genConversation) unsaved.set(genConversation.id, savableCopy(genConversation))
+  const todo = [...unsaved.values()]
+  const settled = new Set<string>()
+  await Promise.race([
+    // A refused stale copy is no longer waiting: nothing of it is lost by closing.
+    Promise.all(todo.map(async (c) => ((await persistNow(c)) || !unsaved.has(c.id)) && settled.add(c.id))),
+    new Promise((resolve) => setTimeout(resolve, FLUSH_BUDGET_MS))
+  ])
+  return todo.filter((c) => !settled.has(c.id)).map((c) => c.title)
+}
+
 /** Saves every chat whose save is still waiting, so an export reads what the window shows. */
 async function flushUnsaved(): Promise<void> {
   if (!(await saveWaiting())) throw new Error('A chat could not be saved, so the export was stopped. Try again once the chat saves.')
@@ -330,10 +348,13 @@ const saveTimers = new Map<string, ReturnType<typeof setTimeout>>()
 /** Chats deleted this session. A reply or tool call still finishing in one must not save it back. */
 const deletedIds = new Set<string>()
 /**
- * The newest copy of each chat whose save is waiting (debounced) or still being written. Reading the
- * chat from disk meanwhile would show an older copy, and the next edit would save that over the newer one.
+ * The newest copy of each chat whose save is waiting (debounced), still being written, or failed and tried again. Reading
+ * the chat from disk meanwhile would show an older copy, and the next edit would save that over the newer one.
  */
 const unsaved = new Map<string, Conversation>()
+const SAVE_RETRY_MS = 5000
+/** Chats whose last save failed: one message per streak of failures, not one per try. */
+const failing = new Set<string>()
 
 function upsertSummary(list: ConversationSummary[], s: ConversationSummary): ConversationSummary[] {
   return [s, ...list.filter((x) => x.id !== s.id)].sort((a, b) => b.updatedAt - a.updatedAt)
@@ -372,11 +393,14 @@ async function persistNow(conv: Conversation): Promise<boolean> {
   cancelSave(conv.id)
   if (deletedIds.has(conv.id)) return true
   unsaved.set(conv.id, conv)
+  // A newer copy may have been handed over meanwhile; that one is still on its way.
+  const settled = (): void => {
+    failing.delete(conv.id)
+    if (unsaved.get(conv.id) === conv) unsaved.delete(conv.id)
+  }
   try {
-    const summary = await invoke('conversations:save', conv).finally(() => {
-      // A newer copy may have been handed over meanwhile; that one is still on its way.
-      if (unsaved.get(conv.id) === conv) unsaved.delete(conv.id)
-    })
+    const summary = await invoke('conversations:save', conv)
+    settled()
     // Deleted while the save was in flight: keep it out of the list.
     if (deletedIds.has(conv.id)) return true
     useChat.setState((s) => ({ summaries: upsertSummary(s.summaries, summary) }))
@@ -386,10 +410,17 @@ async function persistNow(conv: Conversation): Promise<boolean> {
     if (deletedIds.has(conv.id)) return true
     // A batch run owns the chat or wrote it after this copy was made: the run's copy wins, quietly.
     if (isStaleChatError(errorMessage(e))) {
+      settled()
       void reloadStale(conv.id)
       return false
     }
-    toast.error(`Could not save chat: ${errorMessage(e)}`)
+    // The change stays in memory and is tried again, also after another chat was opened.
+    if (unsaved.get(conv.id) === conv) {
+      cancelSave(conv.id)
+      saveTimers.set(conv.id, setTimeout(() => void persistNow(conv), SAVE_RETRY_MS))
+    }
+    if (!failing.has(conv.id)) toast.error(`Could not save chat (it is tried again): ${errorMessage(e)}`)
+    failing.add(conv.id)
     return false
   }
 }
@@ -399,6 +430,60 @@ function persistSoon(conv: Conversation): void {
   cancelSave(conv.id)
   unsaved.set(conv.id, conv)
   saveTimers.set(conv.id, setTimeout(() => void persistNow(conv), 500))
+}
+
+// ---- Saves while a reply is written, so a crash or a power cut loses seconds of it and not all ----
+const GEN_SAVE_MS = 2000
+/** A save may take about a twentieth of the time: a chat with many pictures, or on a slow disk, is saved less often. */
+const GEN_SAVE_SHARE = 20
+const GEN_SAVE_MAX_MS = 60_000
+let genSaveTimer: ReturnType<typeof setTimeout> | null = null
+let genSaveCost = 0
+/** How the turn under way began: its reply, what that was before (a continued one), and the replaced replies saved as pending until it has text. */
+let genStart: { reply: ChatMessage; before: ChatMessage | null; waiting: Conversation['pendingReplaced'] } | null = null
+
+/**
+ * A chat as it can be saved while a reply is written in it; any other chat as it is. A reply without anything yet is left
+ * out (or stays as it was before Continue), like in the save at the start of the turn. One with something is a stopped
+ * reply for whoever reads the file after a crash, and its tools do not run any more.
+ */
+function savableCopy(conv: Conversation): Conversation {
+  const { generation } = useChat.getState()
+  if (!generation || !genStart || generation.conversationId !== conv.id || generation.messageId !== genStart.reply.id) return conv
+  const { reply, before, waiting } = genStart
+  const m = conv.messages.find((x) => x.id === reply.id)
+  if (!m) return conv
+  const withReply = (next: ChatMessage): Conversation => ({ ...conv, messages: conv.messages.map((x) => (x === m ? next : x)) })
+  if (before) {
+    if (m === reply) return withReply(before)
+  } else if (!m.content && !m.reasoning && !m.toolCalls?.length) {
+    return { ...conv, messages: conv.messages.filter((x) => x !== m), ...(waiting ? { pendingReplaced: waiting } : {}) }
+  }
+  if (generation.phase !== 'tools') return withReply({ ...m, stats: { ...m.stats, stopReason: 'stopped' } })
+  return withReply({
+    ...m,
+    toolCalls: m.toolCalls?.map((c) => (c.status === 'pending' || c.status === 'running' ? { ...c, status: 'error', result: 'Not finished: the app was closed.' } : c))
+  })
+}
+
+/**
+ * Saves the chat being replied to after a while, always as it is at that moment. Text arrives all the time, so waiting
+ * for a pause would never save; only one of these saves is on its way at a time.
+ */
+function saveGenSoon(): void {
+  if (genSaveTimer) return
+  const wait = Math.min(GEN_SAVE_MAX_MS, Math.max(GEN_SAVE_MS, genSaveCost * GEN_SAVE_SHARE))
+  genSaveTimer = setTimeout(async () => {
+    const { generation, genConversation: conv } = useChat.getState()
+    if (generation && conv) {
+      const start = performance.now()
+      await persistNow(savableCopy(conv))
+      genSaveCost = performance.now() - start
+    }
+    genSaveTimer = null
+    const now = useChat.getState().genConversation
+    if (now && now !== conv) saveGenSoon()
+  }, wait)
 }
 
 /** The pool chat the main process streams to this window (re:watch); null = none. */
@@ -480,6 +565,7 @@ function flushPending(): void {
 }
 
 let tokenTimer: ReturnType<typeof setTimeout> | null = null
+let tokenSeq = 0
 
 /** A "Send now" note waiting for its interrupted reply to finish stopping. */
 let interject: { requestId: string; text: string; attachments: Attachment[] } | null = null
@@ -675,7 +761,8 @@ export const useChat = create<ChatState>((set, get) => {
           error: e.type === 'error' ? e.error : undefined,
           tokenProbs: mergeTokenProbs(m.content, m.tokenProbs, e.type === 'done' ? e.tokenProbs : undefined),
           // A reply that goes on after tools keeps the sources of its first round.
-          ragSources: (e.type === 'done' ? e.ragSources : undefined) ?? m.ragSources
+          ragSources: (e.type === 'done' ? e.ragSources : undefined) ?? m.ragSources,
+          ragNote: (e.type === 'done' ? e.ragNote : undefined) ?? m.ragNote
         }))
         const conv = get().genConversation
         set({ generation: null, genConversation: null })
@@ -948,6 +1035,7 @@ export const useChat = create<ChatState>((set, get) => {
     let messageId: string
     let history: ChatMessage[]
     let waiting: Conversation['pendingReplaced']
+    const before = mode === 'continue' ? conv.messages.at(-1)! : null
     if (mode === 'continue') {
       const last = conv.messages.at(-1)!
       messageId = last.id
@@ -986,6 +1074,7 @@ export const useChat = create<ChatState>((set, get) => {
     const requestId = uid()
     pending = { content: '', reasoning: '' }
     drawMs = 0
+    genStart = { reply: conv.messages.at(-1)!, before, waiting }
     set({ ...showIfCurrent(conv), genConversation: conv, generation: { requestId, conversationId: conv.id, messageId, promptProgress: null } })
     try {
       await invoke('chat:start', {
@@ -1227,7 +1316,7 @@ export const useChat = create<ChatState>((set, get) => {
     if (next === base) return true
     if (get().current?.id === id) set({ current: next })
     if (get().genConversation?.id === id) set({ genConversation: next })
-    return persistNow(next)
+    return persistNow(savableCopy(next))
   }
 
   const withConversation = async (id: string, fn: (c: Conversation) => Conversation): Promise<void> => {
@@ -1319,6 +1408,7 @@ export const useChat = create<ChatState>((set, get) => {
 
     init: once(async () => {
       on('chat:event', handleEvent)
+      on('chat:flush', () => void flushChats().then((failed) => invoke('chat:flushDone', failed)).catch(() => undefined))
       on('mcp:reaTaken', () => {
         reaOpener = null
       })
@@ -1439,6 +1529,7 @@ export const useChat = create<ChatState>((set, get) => {
       if (!cur || poolBlocked(cur.id)) return
       const next = { ...fn(cur), updatedAt: Date.now() }
       set({ current: next })
+      // A chat being replied to is saved by saveGenSoon.
       if (get().genConversation?.id === next.id) set({ genConversation: next })
       else persistSoon(next)
     },
@@ -1568,7 +1659,7 @@ export const useChat = create<ChatState>((set, get) => {
     branchFrom: async (messageId) => {
       const cur = get().current
       if (!cur) return
-      chatOpenSeq++
+      const seq = ++chatOpenSeq
       const idx = cur.messages.findIndex((m) => m.id === messageId)
       if (idx < 0) return
       const now = Date.now()
@@ -1582,10 +1673,14 @@ export const useChat = create<ChatState>((set, get) => {
         updatedAt: now,
         messages: cur.messages.slice(0, idx + 1).map((m) => ({ ...m, id: uid() }))
       }
-      await persistNow(branch)
-      set({ current: branch, tokenCount: null })
-      get().refreshTokenCount()
-      toast.success('Branched into a new chat')
+      // One that could not be saved (reported there) is opened too: it is in memory, and the save is tried again.
+      const saved = await persistNow(branch)
+      // Another chat opened meanwhile stays on screen.
+      if (seq === chatOpenSeq) {
+        set({ current: branch, tokenCount: null })
+        get().refreshTokenCount()
+      }
+      if (saved) toast.success('Branched into a new chat')
     },
 
     continueFromPick: async (messageId, index, alt) => {
@@ -1596,7 +1691,7 @@ export const useChat = create<ChatState>((set, get) => {
       const idx = cur.messages.findIndex((m) => m.id === messageId)
       const picked = idx >= 0 ? messageWithPick(cur.messages[idx], index, alt) : null
       if (!picked) return void toast('This reply was changed after it was written, so it cannot go on from that token.')
-      chatOpenSeq++
+      const seq = ++chatOpenSeq
       const now = Date.now()
       const { pendingReplaced: _p, ...rest } = cur
       const branch: Conversation = {
@@ -1609,9 +1704,10 @@ export const useChat = create<ChatState>((set, get) => {
         updatedAt: now,
         messages: [...cur.messages.slice(0, idx).map((m) => ({ ...m, id: uid() })), { ...picked, id: uid(), createdAt: now }]
       }
-      await persistNow(branch)
+      if (await persistNow(branch)) toast.success('Branched into a new chat with the other token')
+      // Another chat was opened or a message was sent meanwhile: the branch stays in the list, and no second reply starts.
+      if (seq !== chatOpenSeq || isChatBusy(get())) return
       set({ current: branch, tokenCount: null })
-      toast.success('Branched into a new chat with the other token')
       await startGeneration(branch, 'continue')
     },
 
@@ -2065,6 +2161,7 @@ export const useChat = create<ChatState>((set, get) => {
 
     refreshTokenCount: () => {
       if (tokenTimer) clearTimeout(tokenTimer)
+      const seq = ++tokenSeq
       tokenTimer = setTimeout(async () => {
         const conv = get().current
         const modelId = useModels.getState().activeModelId ?? conv?.modelId ?? null
@@ -2075,7 +2172,8 @@ export const useChat = create<ChatState>((set, get) => {
         const n = await invoke('chat:countTokens', inst.modelId, wire, tools).catch(
           () => null
         )
-        if (get().current?.id === conv.id) set({ tokenCount: n })
+        // A slow count of an older state must not replace a newer one.
+        if (seq === tokenSeq && get().current?.id === conv.id) set({ tokenCount: n })
       }, 600)
     }
   }
@@ -2093,3 +2191,8 @@ function checkTurnIdle(): void {
   }, 0)
 }
 useChat.subscribe(checkTurnIdle)
+
+// Any change of the chat being replied to (text, tool calls, the user's own edits). Its first copy was saved at the start of the turn.
+useChat.subscribe((s, prev) => {
+  if (s.generation && s.genConversation && prev.genConversation && s.genConversation !== prev.genConversation) saveGenSoon()
+})

@@ -349,7 +349,8 @@ export class DatasetService {
 
   async retry(id: string, itemIds: string[]): Promise<DatasetRun> {
     const run = await this.get(id)
-    for (const item of run.items.filter((i) => itemIds.includes(i.id) && i.state !== 'running')) {
+    const ids = new Set(itemIds)
+    for (const item of run.items.filter((i) => ids.has(i.id) && i.state !== 'running')) {
       Object.assign(item, { state: 'pending', output: '', edited: null, verdict: null, error: null, stopReason: null, tokens: null, tokensPerSecond: null, seed: Math.floor(Math.random() * 2_000_000_000) })
       delete item.judged
     }

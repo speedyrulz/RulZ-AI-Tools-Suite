@@ -82,9 +82,9 @@ export function setFolder(kitDir: string, id: string): string {
   return dir
 }
 
-/** The generator's command line (after the Python command). */
+/** The generator's command line (after the Python command). The label is one argument: after `--label`, Python reads "-v2" as an option. */
 export function generatorArgs(id: string, out: string, c: CheckedGenerate): string[] {
-  return ['-u', '-m', 'kit.generate', '--out', out, '--seed', String(c.seed), '--per-family', String(c.perFamily), '--families', c.families.join(','), '--label', c.label, '--id-prefix', id]
+  return ['-u', '-m', 'kit.generate', '--out', out, '--seed', String(c.seed), '--per-family', String(c.perFamily), '--families', c.families.join(','), `--label=${c.label}`, '--id-prefix', id]
 }
 
 /** Reads `TOTAL n` and `<task id> [tier] <exe>` lines; returns the new progress, or null for any other line. */
@@ -119,6 +119,8 @@ export interface GeneratorDeps {
   findPython: () => Promise<PythonCommand | null>
   /** Tests run a stand-in script instead of Python. */
   buildCommand?: (py: PythonCommand, args: string[]) => { command: string; args: string[] }
+  /** How far the running generation is, whoever started it; null when it has ended. */
+  onState?: (p: ReGenerateProgress | null) => void
 }
 
 /** Runs the kit's generator, one job at a time. */
@@ -128,6 +130,7 @@ export class SetGenerator {
   private busy = false
   /** The set folder this job reserved and so owns; null when none. */
   private ownedDir: string | null = null
+  private last: ReGenerateProgress | null = null
 
   constructor(private readonly deps: GeneratorDeps) {}
 
@@ -148,6 +151,16 @@ export class SetGenerator {
 
   get running(): boolean {
     return this.busy
+  }
+
+  /** How far the running generation is; null when none is running. */
+  get progress(): ReGenerateProgress | null {
+    return this.last
+  }
+
+  private setState(p: ReGenerateProgress | null): void {
+    this.last = p
+    this.deps.onState?.(p)
   }
 
   private async command(args: string[]): Promise<{ command: string; args: string[] }> {
@@ -188,10 +201,15 @@ export class SetGenerator {
   }
 
   /** Generates a set. Resolves with its id; rejects with a sentence on failure or cancel (the partial folder is gone by then). */
-  async generate(kitDir: string, req: ReGenerateRequest, onProgress: (p: ReGenerateProgress) => void): Promise<{ setId: string }> {
+  async generate(kitDir: string, req: ReGenerateRequest, progress: (p: ReGenerateProgress) => void): Promise<{ setId: string }> {
     if (this.busy) throw new Error('A set is already being generated.')
     this.busy = true
     this.cancelled = false
+    this.setState({ done: 0, total: 0, line: '' })
+    const onProgress = (p: ReGenerateProgress): void => {
+      progress(p)
+      this.setState(p)
+    }
     let id = ''
     try {
       await this.requireKit(kitDir)
@@ -269,6 +287,7 @@ export class SetGenerator {
       this.child = null
       this.ownedDir = null
       this.busy = false
+      this.setState(null)
     }
   }
 

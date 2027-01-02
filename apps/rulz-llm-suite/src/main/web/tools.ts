@@ -90,8 +90,8 @@ export interface FetchedPage {
   status: number
   contentType: string
   body: string
-  /** The page was still sending when its time was up: `body` is what had come. */
-  cut?: boolean
+  /** Why `body` is only the start of the page: it was still sending when its time was up, or it is larger than MAX_BYTES. */
+  cut?: 'time' | 'size'
 }
 
 class WebError extends Error {}
@@ -164,18 +164,21 @@ export function fetchPage(url: string, deps: WebToolDeps, signal?: AbortSignal, 
         }
         const chunks: Buffer[] = []
         let size = 0
-        let cut = false
+        let cut: FetchedPage['cut']
         timeUp = () => {
-          cut = true
+          cut ??= 'time'
           // Keep what came, as for a huge page.
           if (!size) reject(noAnswer)
           res.destroy()
         }
         res.on('data', (c: Buffer) => {
+          if (cut) return
           size += c.length
           if (size > MAX_BYTES) {
-            res.destroy()
             // Keep what came: a huge page is read from its start.
+            cut = 'size'
+            chunks.push(c.subarray(0, c.length - (size - MAX_BYTES)))
+            res.destroy()
             return
           }
           chunks.push(c)
@@ -186,7 +189,8 @@ export function fetchPage(url: string, deps: WebToolDeps, signal?: AbortSignal, 
           const charset = pageCharset(contentType, buf)
           let body: string
           try {
-            body = new TextDecoder(charset && charset !== 'utf8' ? charset : 'utf-8').decode(buf)
+            // `stream` leaves out the half letter a cut can end on.
+            body = new TextDecoder(charset && charset !== 'utf8' ? charset : 'utf-8').decode(buf, { stream: !!cut })
           } catch {
             body = buf.toString('utf8')
           }
@@ -209,7 +213,7 @@ interface PageText {
   title: string
   text: string
   at: number
-  cut?: boolean
+  cut?: FetchedPage['cut']
 }
 
 /** The last long pages of each user of the tool, so their next parts need no new download. */
@@ -262,7 +266,7 @@ export async function fetchUrlTool(args: Record<string, unknown>, deps: WebToolD
   const end = offset + part.length
   if (page !== kept && page.status < 400 && part.length < text.length) keepPage(pages, key, page)
   const head = [`${title ? `${title}\n` : ''}${page.url}${page.status >= 400 ? ` (HTTP ${page.status})` : ''}`, `Characters ${offset.toLocaleString('en-US')}–${end.toLocaleString('en-US')} of ${text.length.toLocaleString('en-US')}.`]
-  const tail = end < text.length ? `\n\n[More: call fetch_url with offset ${end}.]` : page.cut ? `\n\n[The page was still sending after ${seconds(deps.pageMs ?? PAGE_MS)}, so it was cut off here.]` : ''
+  const tail = end < text.length ? `\n\n[More: call fetch_url with offset ${end}.]` : page.cut ? `\n\n[${page.cut === 'size' ? `The page is larger than ${MAX_BYTES / (1024 * 1024)} MB` : `The page was still sending after ${seconds(deps.pageMs ?? PAGE_MS)}`}, so it was cut off here.]` : ''
   return { text: `${head.join('\n')}\n\n${part || '(no text)'}${tail}`, isError: page.status >= 400 }
 }
 

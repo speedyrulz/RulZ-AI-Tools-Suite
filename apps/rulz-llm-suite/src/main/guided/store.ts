@@ -79,6 +79,9 @@ export interface GuidedRead {
   damaged: string | null
 }
 
+/** The warning of a job that goes on although guided.json, and with it the canon rules, could not be read. */
+export const canonUnreadWarning = (damaged: string): string => `${damaged} The canon rules were not used.`
+
 export interface PlanRead {
   /** The plan as on disk (not pruned); an empty plan when the file is missing; null when damaged. */
   plan: GuidedPlanFile | null

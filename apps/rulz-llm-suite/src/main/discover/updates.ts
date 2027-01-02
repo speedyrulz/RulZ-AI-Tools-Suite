@@ -97,7 +97,8 @@ export function compareFile(t: Tracked, localBytes: number, listing: RepoFile[])
   const remote = listing.find((f) => f.path === t.path) ?? null
   const base = { localPath: t.localPath, path: t.path, role: t.role, localBytes }
   if (!remote) return { ...base, state: 'removed', by: t.record?.sha256 ? 'sha256' : 'size', remoteBytes: null }
-  if (t.record?.sha256 && remote.sha256) {
+  // The recorded hash says nothing about a file that was replaced by hand since.
+  if (t.record?.sha256 && remote.sha256 && t.record.size === localBytes) {
     return { ...base, state: remote.sha256 === t.record.sha256 ? 'same' : 'changed', by: 'sha256', remoteBytes: remote.size }
   }
   return { ...base, state: remote.size === localBytes ? 'same' : 'changed', by: 'size', remoteBytes: remote.size }
@@ -117,6 +118,10 @@ export class ModelUpdates {
   private sources: Record<string, ModelSourceRecord> = {}
   private report: ReportFile = { version: 1, models: [], skipped: 0, checkedAt: null }
   private running: Promise<ModelUpdateReport> | null = null
+  /** The model the running check is about; null = all of them. */
+  private runningFor: string | null = null
+  /** The list of sources could not be read at the start (locked): it is read again before anything is written over it. */
+  private unread = false
   private saving: Promise<void> = Promise.resolve()
   private readonly now: () => number
 
@@ -132,11 +137,11 @@ export class ModelUpdates {
   }
 
   async init(): Promise<void> {
-    const src = await readJson<Partial<SourcesFile>>(this.sourcesPath, {}).catch(() => ({}) as Partial<SourcesFile>)
-    const files = src.files && typeof src.files === 'object' ? src.files : {}
-    for (const [k, v] of Object.entries(files)) {
-      const rec = cleanRecord(v)
-      if (rec && typeof k === 'string' && k.length <= 1000) this.sources[k] = rec
+    try {
+      this.sources = await this.readSources()
+    } catch (err) {
+      this.unread = true
+      console.warn(`The list of where the models came from could not be read; it is tried again before it is saved: ${(err as Error).message}`)
     }
     const rep = await readJson<Partial<ReportFile>>(this.reportPath, {}).catch(() => ({}) as Partial<ReportFile>)
     if (Array.isArray(rep.models)) {
@@ -147,6 +152,16 @@ export class ModelUpdates {
         checkedAt: typeof rep.checkedAt === 'number' ? rep.checkedAt : null
       }
     }
+  }
+
+  private async readSources(): Promise<Record<string, ModelSourceRecord>> {
+    const src = await readJson<Partial<SourcesFile> | null>(this.sourcesPath, {})
+    const out: Record<string, ModelSourceRecord> = {}
+    for (const [k, v] of Object.entries(src?.files && typeof src.files === 'object' ? src.files : {})) {
+      const rec = cleanRecord(v)
+      if (rec && k.length <= 1000) out[k] = rec
+    }
+    return out
   }
 
   get(): ModelUpdateReport {
@@ -186,6 +201,13 @@ export class ModelUpdates {
     const r = report ? structuredClone(this.report) : null
     this.saving = this.saving
       .then(async () => {
+        if (s && this.unread) {
+          const late = await this.readSources()
+          this.unread = false
+          // What was recorded since is newer.
+          this.sources = { ...late, ...this.sources }
+          for (const k of Object.keys(late)) s[k] ??= late[k]
+        }
         if (s) await writeJsonAtomic(this.sourcesPath, { version: 1, files: s } satisfies SourcesFile)
         if (r) await writeJsonAtomic(this.reportPath, r)
       })
@@ -214,9 +236,17 @@ export class ModelUpdates {
     return out
   }
 
-  /** Compares every model (or one) with its repository. One check at a time; a second call joins the first. */
+  /**
+   * Compares every model (or one) with its repository. One check at a time; a second call joins the first when that one
+   * covers what it asks for, and otherwise runs after it.
+   */
   check(modelId?: string): Promise<ModelUpdateReport> {
-    if (this.running) return this.running
+    if (this.running) {
+      if (this.runningFor === null || this.runningFor === modelId) return this.running
+      const next = (): Promise<ModelUpdateReport> => this.check(modelId)
+      return this.running.then(next, next)
+    }
+    this.runningFor = modelId ?? null
     const run = this.runCheck(modelId).finally(() => {
       this.running = null
       this.deps.onChange(this.get())
@@ -276,7 +306,9 @@ export class ModelUpdates {
         if (!st?.isFile()) continue
         files.push(compareFile(t, st.size, l.files))
       }
-      const state: ModelUpdateState = error && !files.length ? 'unknown' : overallState(files)
+      const compared = overallState(files)
+      // "Current" would claim that the file of the unread repository was checked too.
+      const state: ModelUpdateState = error && compared === 'current' ? 'unknown' : compared
       results.push({
         modelId: m.id,
         repo: primary,

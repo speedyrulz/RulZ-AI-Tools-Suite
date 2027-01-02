@@ -24,6 +24,8 @@ import { parseDevices, parseVersion } from './engine'
 import { runCapture, type CaptureResult } from './process'
 
 const EXE_NAME = process.platform === 'win32' ? 'llama-server.exe' : 'llama-server'
+/** The tools Quantize looks for next to llama-server. An update builds the ones the build in use has. */
+const OPTIONAL_TOOLS = ['llama-quantize', 'llama-imatrix', 'llama-perplexity']
 const RELEASES_URL = 'https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=100'
 /** Pages of releases looked at (the b<N> releases are among the newest, but other series can push them back). */
 const RELEASE_PAGES = 3
@@ -997,7 +999,8 @@ export class EngineUpdater {
       cacheText,
       remote,
       cmake,
-      oldDevices
+      oldDevices,
+      tools: OPTIONAL_TOOLS.filter((t) => this.fs.exists(join(dirname(check.installed.exePath!), EXE_NAME.replace('llama-server', t))))
     }
   }
 
@@ -1096,6 +1099,18 @@ export class EngineUpdater {
       const built = await this.runCmake(plan.cmake, buildArgs, plan.checkout, env, 4 * 60 * MIN)
       if (built === 'cancelled') return await this.endCancelled(record, warnings)
       if (built.code !== 0) throw new Error(`The build failed (${built.code === null ? 'stopped' : `exit code ${built.code}`}). See the log.`)
+      // One at a time, so that one that fails costs neither the update nor the others.
+      for (const tool of plan.tools) {
+        this.setStep(`Building ${tool} (cmake --build)`)
+        const toolArgs = ['--build', dir, '--config', plan.config, '--target', tool, '-j']
+        this.addLog(`> ${plan.cmake} ${toolArgs.map(quoteForLog).join(' ')}`)
+        const made = await this.runCmake(plan.cmake, toolArgs, plan.checkout, env, 60 * MIN)
+        if (made === 'cancelled') return await this.endCancelled(record, warnings)
+        if (made.code !== 0) {
+          warnings.push(`${tool} could not be built (${made.code === null ? 'stopped' : `exit code ${made.code}`}), so the parts of Quantize that need it do not work with the new build.`)
+          this.addLog(`! ${warnings[warnings.length - 1]}`)
+        }
+      }
       this.cancelable = false
 
       // ---- smoke test ----
@@ -1474,6 +1489,8 @@ interface Plan {
   remote: string | null
   cmake: string
   oldDevices: number
+  /** Which of OPTIONAL_TOOLS the build in use has. */
+  tools: string[]
 }
 
 function killTreeSyncDefault(pid: number | undefined): void {
