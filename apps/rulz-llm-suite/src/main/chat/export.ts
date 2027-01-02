@@ -54,12 +54,20 @@ export function safeFileName(title: string, fallback = 'chat'): string {
   return name
 }
 
-/** Writes `text` to `dir/<name><ext>`, or `<name> (2)<ext>` and so on when that exists; never overwrites. Returns the path. */
-export async function writeUniqueFile(dir: string, name: string, ext: string, text: string): Promise<string> {
-  for (let n = 1; n < 10_000; n++) {
+/**
+ * Writes `text` to `dir/<name><ext>`, or `<name> (2)<ext>` and so on when that exists; never overwrites. Returns the path.
+ * `next` keeps the number to go on with per name, for a caller that writes many files: without it every file of one name
+ * tries all the numbers before it again.
+ */
+export async function writeUniqueFile(dir: string, name: string, ext: string, text: string, next?: Map<string, number>): Promise<string> {
+  // Windows file names do not differ by case.
+  const key = name.toLowerCase()
+  const from = next?.get(key) ?? 1
+  for (let n = from; n < from + 10_000; n++) {
     const path = join(dir, n === 1 ? `${name}${ext}` : `${name} (${n})${ext}`)
     try {
       await fs.writeFile(path, text, { encoding: 'utf8', flag: 'wx' })
+      next?.set(key, n + 1)
       return path
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err
@@ -230,9 +238,10 @@ export async function exportChatDocuments(chats: Conversation[], outDir: string,
   const dir = resolve(outDir)
   await fs.mkdir(dir, { recursive: true })
   const files: string[] = []
+  const next = new Map<string, number>()
   for (const c of chats) {
     const text = format === 'markdown' ? chatToMarkdown(c) : JSON.stringify(chatToJsonObject(c), null, 2) + '\n'
-    files.push(await writeUniqueFile(dir, safeFileName(c.title), format === 'markdown' ? '.md' : '.json', text))
+    files.push(await writeUniqueFile(dir, safeFileName(c.title), format === 'markdown' ? '.md' : '.json', text, next))
   }
   return { outDir: dir, files }
 }

@@ -122,9 +122,19 @@ export interface AppInfo {
   decensorDir?: string
 }
 
+/** A JSON file of the app that could not be parsed. `keptAs` is where the old file is, null when no copy could be made. */
+export interface DamagedFile {
+  path: string
+  keptAs: string | null
+}
+
 /** Request/response channels (ipcRenderer.invoke ↔ ipcMain.handle). */
 export interface IpcInvoke extends NovelIpcInvoke, NotifyIpcInvoke, WritingBenchIpcInvoke, CompareIpcInvoke, PhoneIpcInvoke, WritingIpcInvoke, AdventureIpcInvoke, AdventureDesktopInvoke, RemoteIpcInvoke, CloudIpcInvoke, GuidedIpcInvoke, EngineUpdateIpcInvoke, BasaltIpcInvoke, DiscoverIpcInvoke, PromptsIpcInvoke, DatasetIpcInvoke, JudgeIpcInvoke, WebIpcInvoke, QuantizeIpcInvoke, RagIpcInvoke, VoiceIpcInvoke, PreviewIpcInvoke {
   'app:info': () => AppInfo
+  /** The damaged files found since the app started, most of them before there was a window to tell. */
+  'app:damagedFiles': () => DamagedFile[]
+  /** The window's answer to 'chat:flush': the titles of the chats that could not be saved. */
+  'chat:flushDone': (failed: string[]) => void
   'settings:get': () => AppSettings
   'settings:update': (patch: Partial<AppSettings>) => AppSettings
   /** Fast resume: what the saved chats take on disk, and whether the llama.cpp build can save any. */
@@ -284,6 +294,8 @@ export interface IpcInvoke extends NovelIpcInvoke, NotifyIpcInvoke, WritingBench
    * the reason on failure or cancel; the partial folder is removed. Replies with the refreshed list and the new id.
    */
   're:generateSet': (req: ReGenerateRequest) => { info: RePracticeInfo; setId: string }
+  /** How far the running set generation is, whoever started it; null = none is running. */
+  're:generateStatus': () => ReGenerateProgress | null
   /** Stops the running generation. */
   're:generateCancel': () => void
   /** Moves a generated set (never the original) to the Recycle Bin and replies with the refreshed list. */
@@ -327,6 +339,9 @@ export interface IpcEvents extends NovelIpcEvents, NotifyIpcEvents, PhoneIpcEven
   'gate:changed': GateStatus
   'hardware:update': HardwareSnapshot
   'chat:event': StreamEvent
+  /** The window is closing: save every chat that is not on disk yet, then invoke 'chat:flushDone'. */
+  'chat:flush': undefined
+  'app:damagedFile': DamagedFile
   'mcp:changed': McpServerStatus[]
   'mcp:config': McpConfigState
   /** A practice lane opened a program in the REA the chats use. */
@@ -337,8 +352,10 @@ export interface IpcEvents extends NovelIpcEvents, NotifyIpcEvents, PhoneIpcEven
   're:changed': undefined
   /** A batch run changed; `active` = it is running. */
   're:batchChanged': { run: BatchRun; active: boolean; stopping: 'after' | 'now' | null }
-  /** A task of the running set generation finished (done of total). */
-  're:generateProgress': ReGenerateProgress
+  /** A set generation (the window's or another app's) started or finished a task (done of total); null = it ended. */
+  're:generateProgress': ReGenerateProgress | null
+  /** The kit's task sets changed: one was generated or removed. */
+  're:setsChanged': undefined
   /** The chats the pool owns changed. */
   're:poolChats': string[]
   /** The chat being watched (re:watch), as it is now. */

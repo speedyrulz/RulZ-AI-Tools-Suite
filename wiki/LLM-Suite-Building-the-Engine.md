@@ -113,6 +113,7 @@ New llama.cpp versions add model architectures and speed-ups, and RulZ passes re
 
 - It uses the same CMake options as the build you run. The confirm dialog shows them.
 - A live log shows progress. **Cancel** works while CMake runs, and the half-built folder goes to the Recycle Bin.
+- After `llama-server` it builds `llama-quantize`, `llama-imatrix` and `llama-perplexity`, each only when it is next to the `llama-server` in use (0.115.0). If one of them fails, you get a warning and can still switch to the new build.
 
 **4. The test** runs the new `llama-server.exe` with `--version` and `--list-devices`.
 

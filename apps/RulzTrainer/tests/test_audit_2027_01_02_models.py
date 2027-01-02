@@ -193,6 +193,34 @@ def test_an_ltx_repo_id_loads_that_repos_file(ltx, path, repo, file):
     assert asked == [(repo, file)] * 2 and loaded == [file] * 2
 
 
+def ltx_model_file(**kw):
+    from rulztrainer.comfy_files import planned_downloads
+
+    cfg = TrainConfig(model_arch="ltx2", model_source="files", turbo_lora="", **kw)
+    return [(repo, file) for field, repo, file in planned_downloads(cfg) if field == "transformer_file"]
+
+
+@pytest.mark.parametrize("path", ["D:/models/ltx-2.3-typo.safetensors", "someone/LTX-2.3-finetune", "krea/Krea-2-Raw"])
+def test_single_files_refuse_an_unknown_ltx_path_too(path):
+    """Seen on a rented GPU: with the default source the dev model was fetched before the path was looked at."""
+    with pytest.raises(ValueError, match="diffusion model file") as e:
+        ltx_model_file(model_path=path)
+    assert path in str(e.value)
+    assert ltx_model_file(model_path=path, transformer_file="D:/mine.safetensors") == []  # (the path is not read then)
+
+
+def test_single_files_take_the_repo_the_ltx_path_names():
+    dev, fp8 = ("Lightricks/LTX-2.3", "ltx-2.3-22b-dev.safetensors"), (
+        "Lightricks/LTX-2.3-fp8", "ltx-2.3-22b-dev-fp8.safetensors")
+    for path in ("", "Lightricks/LTX-2.3", "lightricks/ltx-2.3/", TrainConfig.model_path):
+        assert ltx_model_file(model_path=path) == [dev]
+        assert ltx_model_file(model_path=path, model_file_quant="fp8") == [fp8]
+    for quant in ("int8_convrot", "fp8", "fp8_scaled"):
+        assert ltx_model_file(model_path="Lightricks/LTX-2.3-fp8", model_file_quant=quant) == [fp8]
+    with pytest.raises(ValueError, match="bf16.*Lightricks/LTX-2.3-fp8"):
+        ltx_model_file(model_path="Lightricks/LTX-2.3-fp8", model_file_quant="bf16")
+
+
 def test_the_default_model_path_still_means_the_ltx_dev_file(ltx):
     """TrainConfig's default names another family's repo: a config that only sets model_arch has always trained the dev
     file."""

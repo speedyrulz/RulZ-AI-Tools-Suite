@@ -50,6 +50,11 @@ const ENTRY_LEVELS = [
   { lines: 3, chars: 300 }
 ]
 
+/** The first `max` characters, without half an emoji at the end (the model server refuses a request that holds one). */
+export function cutText(text: string, max: number): string {
+  return text.slice(0, max).replace(/[\uD800-\uDBFF]$/, '').trimEnd()
+}
+
 function firstLines(body: string, lines: number, chars: number): string {
   const kept = body
     .replace(/\r\n/g, '\n')
@@ -58,7 +63,7 @@ function firstLines(body: string, lines: number, chars: number): string {
     .filter((l) => l.trim() !== '')
     .slice(0, lines)
     .join('\n')
-  return kept.length > chars ? kept.slice(0, chars).trimEnd() + '…' : kept
+  return kept.length > chars ? cutText(kept, chars) + '…' : kept
 }
 
 /**

@@ -65,6 +65,8 @@ A daily limit ($1.00 to start with): a request that could pass it is refused. Th
 - The size of the text is an estimate, so one request can end slightly above the limit.
 - A request that may already have been billed is never sent again by itself.
 - If the spending record cannot be read or written, requests are refused instead of going out uncounted.
+  - A record or saved key that another program held locked is read again the next time it is needed (0.115.0).
+  - A damaged record is left as it is, and requests stay refused until you fix or remove `cloud-spend.json` and restart the app. For a damaged key, paste the key again.
 - A few very dear models cannot answer within $1 at all. Lower the model's reply limit, or raise the daily limit.
 
 </details>

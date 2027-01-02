@@ -861,6 +861,11 @@ def _is_up(row: dict) -> bool:
     return (row.get("status") or "").lower() in ("running", "loading", "created", "scheduling", "connecting")
 
 
+def _can_stop(row: dict) -> bool:
+    """Also one that was outbid: it is listed as exited, but starts again by itself unless it is stopped."""
+    return _is_up(row) or bool(row.get("actual_status") and row.get("intended_status") == "running")
+
+
 # ---------------------------------------------------------------- send step view (logic)
 
 STEP_LOOK = {"waiting": ("schedule", "Waiting", "muted"), "going": ("autorenew", "Going", "warn"),
@@ -2402,7 +2407,7 @@ class VastUI:
                             self.local_only(ui.button("Start", icon="play_arrow", color=None,
                                                       on_click=lambda _, r=row: self.start_instance(r))
                                             .props("outline dense no-caps"))
-                        if _is_up(row):
+                        if _can_stop(row):
                             ui.button("Stop", icon="stop", color=None,
                                       on_click=lambda _, r=row: self.stop_instance(r)).props("outline dense no-caps")
                         self.local_only(ui.button("Destroy", icon="delete_forever", color=None,

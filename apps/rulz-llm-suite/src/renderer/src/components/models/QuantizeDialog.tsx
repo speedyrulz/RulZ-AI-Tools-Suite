@@ -171,7 +171,7 @@ export function QuantizeDialog({ open, modelId, onClose }: { open: boolean; mode
     >
       <div className="max-h-[70vh] space-y-4 overflow-y-auto px-5 py-4">
         {status?.error && (
-          <div className="flex items-start gap-2 rounded-md border border-danger/40 bg-danger/10 p-2 text-xs text-danger">
+          <div className="flex items-start gap-2 rounded-md border border-danger/40 bg-danger/10 p-2 text-xs text-danger-text">
             <AlertTriangle size={14} className="mt-px shrink-0" />
             <span>{status.error}</span>
           </div>

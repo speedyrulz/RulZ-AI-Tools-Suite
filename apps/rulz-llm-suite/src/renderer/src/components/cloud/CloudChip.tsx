@@ -25,7 +25,7 @@ export function OpenRouterChip() {
         className={cn(
           'flex h-9 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-xs tabular-nums transition-colors',
           v.tone === 'ok' && 'border-border bg-panel-2 text-muted hover:text-text',
-          v.tone === 'warn' && 'border-warn/40 bg-warn/10 text-warn',
+          v.tone === 'warn' && 'border-warn/40 bg-warn/10 text-warn-text',
           v.tone === 'danger' && 'border-danger/40 bg-danger/10 text-danger-text'
         )}
       >

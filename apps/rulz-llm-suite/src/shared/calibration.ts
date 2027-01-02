@@ -3,9 +3,9 @@ import { comboConfig, median, type BenchmarkRun } from './benchmark'
 import { PLE_TENSOR } from './ple'
 import type { LoadConfig, MemoryEstimate, ModelEntry } from './types'
 
-/** What a load keeps in system RAM: experts, override tensors, the per-layer embedding table and the layers left on the CPU. */
-export const ramHeldBytes = (e: Pick<MemoryEstimate, 'cpuExpertBytes' | 'cpuOverrideBytes' | 'cpuLayerBytes' | 'pleFileBytes'>): number =>
-  e.cpuExpertBytes + (e.cpuOverrideBytes ?? 0) + (e.cpuLayerBytes ?? 0) + (e.pleFileBytes ?? 0)
+/** What a load keeps in system RAM: experts, override tensors, the per-layer embedding table, the layers left on the CPU, and a projector or draft set to the CPU. */
+export const ramHeldBytes = (e: Pick<MemoryEstimate, 'cpuExpertBytes' | 'cpuOverrideBytes' | 'cpuLayerBytes' | 'pleFileBytes' | 'cpuExtraBytes'>): number =>
+  e.cpuExpertBytes + (e.cpuOverrideBytes ?? 0) + (e.cpuLayerBytes ?? 0) + (e.pleFileBytes ?? 0) + (e.cpuExtraBytes ?? 0)
 
 export interface GpuFree { index: number; name: string; freeBytes: number }
 export interface VramSample {
@@ -105,7 +105,10 @@ export function calibrate(raw: MemoryEstimate, cfg: LoadConfig, model: ModelEntr
     // today's estimate far too low.
     const sizes = model.info?.tensorSizes
     const since = sizes && PLE_TENSOR in sizes ? 3 : model.info?.recurrentLayers || cfg.overrideTensors?.trim() ? 2 : 1
-    pool = pool.filter((s) => (s.raw.version ?? 1) >= since && samePlacement(s.config, cfg) && s.config.contextLength !== null &&
+    // Before version 4 the estimate counted the window of a sliding-window model once for all parallel requests, so the difference
+    // holds cache that today's estimate counts itself.
+    const sinceFor = (s: VramSample): number => (model.info?.slidingWindow && s.config.parallel > 1 ? 4 : since)
+    pool = pool.filter((s) => (s.raw.version ?? 1) >= sinceFor(s) && samePlacement(s.config, cfg) && s.config.contextLength !== null &&
       (s.config.gpuLayers !== 'auto' || (s.offloadedLayers && s.offloadedLayers.offloaded === s.offloadedLayers.total)))
     const batch = pool.filter((s) => s.config.batchSize === cfg.batchSize && s.config.ubatchSize === cfg.ubatchSize)
     if (batch.length) pool = batch

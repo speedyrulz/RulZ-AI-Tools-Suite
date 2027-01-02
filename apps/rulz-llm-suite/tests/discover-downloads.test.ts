@@ -12,7 +12,10 @@ import { bytesOf, CDN_HOST, fakeHub, sha256, type FakeHubOptions } from './helpe
 const REPO = 'acme/model-GGUF'
 const REV = 'a'.repeat(40)
 const dirs: string[] = []
-afterEach(() => {
+const managers: DownloadManager[] = []
+afterEach(async () => {
+  // A list that is still being saved would put its file back into a folder that is being removed.
+  await Promise.all(managers.splice(0).map((m) => m.flush()))
   // Windows can still hold a file the manager just closed (ENOTEMPTY): retry the cleanup.
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
 })
@@ -43,8 +46,8 @@ function env(): Env {
     trashed: [],
     done: [],
     events: [],
-    make: (hub, over = {}) =>
-      new DownloadManager({
+    make: (hub, over = {}) => {
+      const m = new DownloadManager({
         fetch: hub.fetch,
         token: async () => null,
         modelsDir: () => models,
@@ -62,6 +65,9 @@ function env(): Env {
         sleep: async () => undefined,
         ...over
       })
+      managers.push(m)
+      return m
+    }
   }
   return e
 }

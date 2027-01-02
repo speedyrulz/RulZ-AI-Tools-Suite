@@ -913,6 +913,8 @@ export interface MemoryEstimate {
   cpuLayerBytes?: number
   /** A per-layer embedding table in a file of its own, which stays in system RAM. */
   pleFileBytes?: number
+  /** The vision projector and the draft model when they are set to the CPU: files that stay in system RAM. */
+  cpuExtraBytes?: number
   /** LoRA adapter weights included in the totals (0 when none). */
   adapterBytes: number
   /** Inkling models: the prompt scratch buffer (relative-position bias) that is part of the GPU numbers. */
@@ -1204,6 +1206,8 @@ export interface ChatMessage {
   tokenProbs?: TokenProb[]
   /** The document chunks added to the message this reply answers (0.80.0), best first. */
   ragSources?: RagSource[]
+  /** Why document folders of the chat were not searched for this reply, for people. */
+  ragNote?: string
   createdAt: number
 }
 
@@ -1246,6 +1250,7 @@ export interface ReplacedReply {
   /** ChatMessage.originalIncomplete. */
   originalIncomplete?: boolean
   ragSources?: RagSource[]
+  ragNote?: string
   createdAt: number
 }
 
@@ -1277,6 +1282,7 @@ export function versionOf(m: ChatMessage): ReplacedReply {
     ...(m.originalContent !== undefined ? { originalContent: m.originalContent } : {}),
     ...(m.originalIncomplete !== undefined ? { originalIncomplete: m.originalIncomplete } : {}),
     ...(m.ragSources ? { ragSources: m.ragSources } : {}),
+    ...(m.ragNote ? { ragNote: m.ragNote } : {}),
     createdAt: m.createdAt
   }
 }
@@ -1505,7 +1511,7 @@ export interface ChatRequest {
 export type StreamEvent =
   | { type: 'progress'; requestId: string; processed: number; total: number }
   | { type: 'delta'; requestId: string; content?: string; reasoning?: string }
-  | { type: 'done'; requestId: string; stats: GenerationStats; reasoningMs?: number; toolCalls?: WireToolCall[]; tokenProbs?: TokenProb[]; ragSources?: RagSource[] }
+  | { type: 'done'; requestId: string; stats: GenerationStats; reasoningMs?: number; toolCalls?: WireToolCall[]; tokenProbs?: TokenProb[]; ragSources?: RagSource[]; ragNote?: string }
   /** `transport`: the server could not be reached or the connection broke; says nothing about the model. */
   /** `fatal`: the same request would fail again (spending limit, key, credits), so a batch run stops. */
   | { type: 'error'; requestId: string; error: string; stats?: GenerationStats; transport?: boolean; fatal?: boolean }

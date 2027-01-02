@@ -7,7 +7,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { TRIAGE_TOOL } from '@shared/re'
 import type { FileToolScope, ToolResult, WireToolCall } from '@shared/types'
-import { parseToolArgs, toolResultText } from './config'
+import { parseToolArgs, toolResultText, truncateResult } from './config'
 
 /** Servers that get a private process per scope. REA is the one that keeps an open target. */
 export const SCOPED_SERVERS: readonly string[] = ['rea']
@@ -127,7 +127,9 @@ export class McpScope {
     if (call.name === TRIAGE_TOOL && this.deps.triage) {
       const parsed = parseToolArgs(call.arguments)
       if ('error' in parsed) return parsed.error
-      return this.deps.triage(parsed.args, (tool, args, s) => this.callRaw(`rea__${tool}`, args, s ?? signal), signal)
+      const res = await this.deps.triage(parsed.args, (tool, args, s) => this.callRaw(`rea__${tool}`, args, s ?? signal), signal)
+      if (signal?.aborted) return stopped
+      return { ...res, text: truncateResult(res.text) }
     }
     const where = this.deps.locate(call.name)
     if (!where || !this.deps.scoped.has(where.server)) return this.deps.shared(call, signal, files)

@@ -368,11 +368,11 @@ export class QuantizeService {
       const conv = quantFileName(base, job.source.convertType.toUpperCase())
       if (existsSync(join(outDir, conv))) return { error: `${conv} already exists in ${outDir}; choose another name.` }
     }
-    // Space: the largest output at a time (each is moved out of the work folder), plus the converted model, plus the
-    // temporary file of the quality measurement (written to the work folder too).
-    const largest = Math.max(0, ...job.types.map((t) => estimateQuantBytes(sourceBytes, bits, t) ?? 0))
+    // Space: every output (the work folder is on the same drive, so moving a finished file out of it frees nothing), plus
+    // the converted model, plus the temporary file of the quality measurement (written to the work folder too).
+    const outputs = job.types.reduce((sum, t) => sum + (estimateQuantBytes(sourceBytes, bits, t) ?? 0), 0)
     const measureBytes = job.measure ? measureBaseBytes(vocab, job.measure.chunks) : 0
-    const need = largest + (job.source.kind === 'hf' ? sourceBytes : 0) + measureBytes + 512 * 1024 * 1024
+    const need = outputs + (job.source.kind === 'hf' ? sourceBytes : 0) + measureBytes + 512 * 1024 * 1024
     await removeStaleWork(outDir, this.deps.onLog)
     const free = await (this.deps.freeBytes ?? statfsFree)(outDir)
     if (free !== null && free < need) return { error: `Not enough free space in ${outDir}: about ${gb(need)} needed, ${gb(free)} free.` }
@@ -403,6 +403,13 @@ export class QuantizeService {
       let input = plan.input
       let imatrix = job.imatrix.kind === 'file' ? job.imatrix.path : null
       let index = 0
+      /** Moves the converted full-precision GGUF, kept on request, next to the outputs. */
+      const keepConverted = async (): Promise<void> => {
+        const moved = await this.moveOut(this.work!, plan.outDir, basename(input))
+        this.progress!.outputs.push(...moved)
+        if (moved.length) input = moved[0]
+        this.deps.onWritten()
+      }
       for (const s of plan.steps) {
         // The measurement comes after everything Quantize itself promised is in place.
         if (s.step === 'measureBase' || s.step === 'measure') break
@@ -419,6 +426,8 @@ export class QuantizeService {
           unlock = null
           if (!existsSync(out)) throw new Error('The converter ended without writing the GGUF.')
           input = out
+          // Kept from here on, whatever happens to the types. Should it not move now, it is tried again at the end.
+          if (job.source.keepConverted) await keepConverted().catch((e) => this.deps.onLog(`Note: ${basename(out)} could not be moved yet: ${(e as Error).message || 'stopped'}`))
         } else if (s.step === 'imatrix' && job.imatrix.kind === 'make') {
           const out = join(this.work, `${plan.base}.imatrix.gguf`)
           let total: number | null = null
@@ -431,6 +440,17 @@ export class QuantizeService {
           const written = existsSync(out) ? out : existsSync(out.replace(/\.gguf$/, '')) ? out.replace(/\.gguf$/, '') : null
           if (!written) throw new Error('llama-imatrix ended without writing the importance matrix.')
           imatrix = written
+          // Kept next to the outputs at once: it can take hours to make, and a later type may fail or be stopped.
+          const kept = join(plan.outDir, basename(written))
+          if (!existsSync(kept)) {
+            try {
+              await this.rename(written, kept)
+              imatrix = kept
+              this.progress!.outputs.push(kept)
+            } catch (e) {
+              this.deps.onLog(`Note: the importance matrix ${basename(written)} could not be kept: ${(e as Error).message || 'stopped'}`)
+            }
+          }
         } else if (s.step === 'quantize' && s.type) {
           const name = quantFileName(plan.base, s.type)
           const out = join(this.work, name)
@@ -455,24 +475,7 @@ export class QuantizeService {
         index++
         this.emit({ index, fraction: 1 })
       }
-      // Kept on request: the converted full-precision GGUF, and a made importance matrix next to it.
-      if (job.source.kind === 'hf' && job.source.keepConverted && input !== plan.input) {
-        const moved = await this.moveOut(this.work, plan.outDir, basename(input))
-        this.progress!.outputs.push(...moved)
-        if (moved.length) input = moved[0]
-        this.deps.onWritten()
-      }
-      if (job.imatrix.kind === 'make' && imatrix) {
-        const name = basename(imatrix)
-        if (!existsSync(join(plan.outDir, name))) {
-          try {
-            await this.rename(imatrix, join(plan.outDir, name))
-            this.progress!.outputs.push(join(plan.outDir, name))
-          } catch (e) {
-            this.deps.onLog(`Note: the importance matrix ${name} could not be kept: ${(e as Error).message || 'stopped'}`)
-          }
-        }
-      }
+      if (job.source.kind === 'hf' && job.source.keepConverted && dirname(input) === this.work) await keepConverted()
       if (job.measure) await this.measure(job, plan, tools, input, made, index)
       this.emit({ state: 'done', index: plan.steps.length, fraction: null })
     } catch (e) {
@@ -502,7 +505,7 @@ export class QuantizeService {
     }
     try {
       if (this.stopped) throw new Stopped()
-      // Asked again now: the estimate before the run counted one output at a time, and the files are all here.
+      // Asked again now: the sizes before the run were estimates, and something else may have filled the drive since.
       const free = await (this.deps.freeBytes ?? statfsFree)(plan.outDir)
       if (free !== null && free < plan.measureBytes) throw new Error(`Not enough free space in ${plan.outDir} for the temporary file: about ${gb(plan.measureBytes)} needed, ${gb(free)} free.`)
       report({ state: 'running' })

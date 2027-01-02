@@ -329,6 +329,8 @@ export interface AdventureIpcInvoke {
 
 /** Desktop only (not answered for phones). */
 export interface AdventureDesktopInvoke {
+  /** How many adventures the last adventure:list left out because their files could not be read. */
+  'adventure:unread': () => number
   /** Sends the adventure file to the Recycle Bin. */
   'adventure:delete': (id: string) => void
   /** Removes a node and everything under it, for good (asked first in the UI). Refused for the root, when `rev` is

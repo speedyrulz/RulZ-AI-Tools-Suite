@@ -53,8 +53,12 @@ import { listHistory, takeSnapshot } from './history'
 import { deleteJournal, discardJournal, readJournal, writeJournal } from './journal'
 import { finalizeTrashOp, findTrashOp, listTrash, moveToTrash, readManifest, removeTrashFolder, restorableFrom, restoreFiles, returnToTrash, trashRoot, undoTrash, type TrashManifest, type TrashOutline } from './trash'
 import { ProjectWatcher } from './watch'
+import { mapLimit } from '../util/mapLimit'
 import { GuidedPairs, LineSink, MAX_RECORD_BYTES, appendRecordText, bump, exportRequest, isCardAction, localDate, localStamp, parseRecordBytes, readRawLines, RecordJoin, retryLock, validateRecordLine } from './records'
 import { applyStateOps, emptyChecks, emptyDoc, parseChecksBytes, parseStateBytes, serializeChecks, serializeDoc, stateFileOf, type ChecksDoc, type StateDoc } from './state'
+
+/** How many files are looked at together: one after another, a book of some hundred scenes takes a few times as long. */
+const FILES_AT_ONCE = 16
 
 export interface StoreOptions {
   /** The writingRoot setting ('' = default). */
@@ -1053,21 +1057,25 @@ export class NovelStore {
     const words: Record<string, number> = {}
     const missing: string[] = []
     const referenced = new Set<string>()
+    /** The name in the outline and the file on the disk. */
+    const counted: [string, string][] = []
     for (const c of p.outline.chapters) {
       for (const s of c.scenes) {
         const rel = `manuscript/${s.file}`
         referenced.add(lc(s.file))
         const actual = fileSet.get(lc(s.file))
         if (!actual) missing.push(rel)
-        else words[rel] = await this.wordsOf(p, `manuscript/${actual}`)
+        else counted.push([rel, `manuscript/${actual}`])
       }
     }
     const orphans: string[] = []
     for (const [key, name] of fileSet) {
       if (referenced.has(key)) continue
       orphans.push(`manuscript/${name}`)
-      words[`manuscript/${name}`] = await this.wordsOf(p, `manuscript/${name}`)
+      counted.push([`manuscript/${name}`, `manuscript/${name}`])
     }
+    const counts = await mapLimit(counted, FILES_AT_ONCE, ([, file]) => this.wordsOf(p, file))
+    counted.forEach(([rel], i) => (words[rel] = counts[i]))
     return {
       folder: p.folder,
       project: p.project,
@@ -1214,10 +1222,11 @@ export class NovelStore {
     const entries = (await fs.readdir(dir, { withFileTypes: true }).catch(() => [])).filter((e) => e.isFile() && /\.md$/i.test(e.name))
     const out: BibleEntry[] = []
     const seen = new Set<string>()
-    for (const e of entries) {
+    const stats = await mapLimit(entries, FILES_AT_ONCE, (e) => fs.stat(join(dir, e.name)).catch(() => null))
+    for (const [i, e] of entries.entries()) {
       const rel = `bible/${e.name}`
       const path = join(dir, e.name)
-      const st = await fs.stat(path).catch(() => null)
+      const st = stats[i]
       if (!st) continue
       seen.add(lc(rel))
       const key = `${st.mtimeMs}:${st.size}`

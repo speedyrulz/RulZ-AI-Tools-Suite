@@ -25,6 +25,16 @@ export const KV_BYTES: Record<KvCacheType, number> = {
 /** The fixed state a linear-attention layer keeps per parallel slot: 16 heads x 128 x 128 f32 in the Qwen hybrids (llama_hparams::n_embd_s). */
 const RECURRENT_STATE_BYTES = MiB
 
+/**
+ * Tokens a sliding-window layer keeps. llama-server gives every parallel request a cache of its own: the window plus a
+ * micro-batch, rounded up to 256 cells, and never more than that request's part of the context (llama-kv-cache-iswa.cpp).
+ */
+function windowContext(i: GgufInfo, cfg: LoadConfig, ctx: number): number {
+  if (!i.slidingWindow) return ctx
+  const cells = Math.ceil((i.slidingWindow + (cfg.ubatchSize ?? 512)) / 256) * 256
+  return Math.min(ctx, Math.max(1, cfg.parallel) * cells)
+}
+
 export function kvCacheBytes(model: ModelEntry, cfg: LoadConfig, ctx: number): number | null {
   const i = model.info
   if (!i?.blockCount || !i.headCountKv || !i.keyLength || !i.valueLength) return null
@@ -43,7 +53,7 @@ export function kvCacheBytes(model: ModelEntry, cfg: LoadConfig, ctx: number): n
     return perToken * tokens + i.recurrentLayers.filter(Boolean).length * RECURRENT_STATE_BYTES * Math.max(1, cfg.parallel)
   }
   const swa = i.slidingWindow && i.slidingWindowFraction ? i.slidingWindowFraction : 0
-  const swaCtx = Math.min(ctx, (i.slidingWindow ?? ctx) + (cfg.ubatchSize ?? 512))
+  const swaCtx = windowContext(i, cfg, ctx)
   const tokenLayers = i.blockCount * ((1 - swa) * ctx + swa * swaCtx)
   return perToken * tokenLayers
 }
@@ -51,8 +61,8 @@ export function kvCacheBytes(model: ModelEntry, cfg: LoadConfig, ctx: number): n
 /** Tokens the KV cache of physical layer `phys` holds: none for linear attention, the window for sliding-window layers, else the context. */
 export function layerContext(i: GgufInfo, cfg: LoadConfig, ctx: number, phys: number): number {
   if (i.recurrentLayers?.[phys]) return 0
-  const swaCtx = Math.min(ctx, (i.slidingWindow ?? ctx) + (cfg.ubatchSize ?? 512))
   if (!i.slidingWindow) return ctx
+  const swaCtx = windowContext(i, cfg, ctx)
   if (i.slidingWindowPattern) return i.slidingWindowPattern[phys] ? swaCtx : ctx
   const f = i.slidingWindowFraction ?? 0
   return (1 - f) * ctx + f * swaCtx
@@ -192,6 +202,7 @@ export function estimateMemory(model: ModelEntry, cfg: LoadConfig, free: FreeMem
   // A projector kept on the CPU (--no-mmproj-offload) costs RAM, not VRAM.
   const mmprojGpuBytes = cfg.mmprojOnCpu ? 0 : mmprojBytes
   const draftBytes = cfg.useDraft && model.draft?.kind ? model.draft.sizeBytes : 0
+  const cpuExtraBytes = mmprojBytes - mmprojGpuBytes + (cfg.draftGpu === 'cpu' ? draftBytes : 0)
   // A per-layer embedding table is an input layer: llama.cpp keeps it in RAM whatever the split, so it costs no VRAM.
   const pleBytes = model.ple?.sizeBytes ?? 0
   const weightsBytes = model.sizeBytes + mmprojBytes + draftBytes + pleBytes
@@ -309,8 +320,8 @@ export function estimateMemory(model: ModelEntry, cfg: LoadConfig, free: FreeMem
   let verdict: MemoryEstimate['verdict'] = 'unknown'
   if (freeVramBytes !== null) {
     const fits = perGpu.length ? perGpu.every((g) => g.bytes <= g.freeBytes * 0.95) : gpuBytes <= freeVramBytes * 0.95
-    // CPU-held experts, override tensors, a PLE table and the layers left on the CPU must fit in RAM too (mmap can page them from disk, but slowly).
-    const ramOk = ramHeldBytes + pleBytes + cpuLayerBytes <= free.ramBytes * 0.8
+    // CPU-held experts, override tensors, a PLE table, the layers left on the CPU, and a projector or draft kept there must fit in RAM too (mmap can page them from disk, but slowly).
+    const ramOk = ramHeldBytes + pleBytes + cpuLayerBytes + cpuExtraBytes <= free.ramBytes * 0.8
     if (!ramOk) verdict = 'tight'
     else if (fits) verdict = 'fits'
     else if (cfg.gpuLayers === 'auto' && totalBytes <= freeVramBytes + free.ramBytes * 0.8) verdict = 'partial'
@@ -349,6 +360,7 @@ export function estimateMemory(model: ModelEntry, cfg: LoadConfig, free: FreeMem
     ...(override.table ? { cpuTableBytes: Math.min(override.table, overrideCpu) } : {}),
     ...(cpuLayerBytes > 0 ? { cpuLayerBytes } : {}),
     ...(pleBytes ? { pleFileBytes: pleBytes } : {}),
+    ...(cpuExtraBytes ? { cpuExtraBytes } : {}),
     adapterBytes,
     ...(scratch ? { scratch } : {}),
     ...(plan ? { loopSplit: { passed: plan.split, percents: plan.percents } } : {})
@@ -641,8 +653,8 @@ function estimateFill(model: ModelEntry, cfg: LoadConfig, free: FreeMemory, adap
   let verdict: MemoryEstimate['verdict'] = 'unknown'
   if (est.freeVramBytes !== null) {
     const fits = perGpu.every((g) => g.bytes <= g.freeBytes * FIT_MARGIN)
-    // What stays in RAM: the experts and override tensors, a PLE table, and the layers the CPU runs.
-    const ramOk = est.cpuExpertBytes + (est.cpuOverrideBytes ?? 0) + (est.pleFileBytes ?? 0) + cpuLayerBytes <= est.freeRamBytes * 0.8
+    // What stays in RAM: the experts and override tensors, a PLE table, a projector or draft kept there, and the layers the CPU runs.
+    const ramOk = est.cpuExpertBytes + (est.cpuOverrideBytes ?? 0) + (est.pleFileBytes ?? 0) + (est.cpuExtraBytes ?? 0) + cpuLayerBytes <= est.freeRamBytes * 0.8
     if (!ramOk || !fits) verdict = 'tight'
     else verdict = plan.spill === 'none' ? 'fits' : 'partial'
   }

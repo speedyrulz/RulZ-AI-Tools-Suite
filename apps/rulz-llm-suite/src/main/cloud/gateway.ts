@@ -28,6 +28,8 @@ export interface GatewayDeps {
   sleep: (ms: number, signal?: AbortSignal) => Promise<void>
   /** The saved key, or null. */
   key: () => string | null
+  /** Why a saved key cannot be used; null = there is none, or it can. */
+  keyProblem?: () => string | null
   /** The model of a cloud model id (`openrouter/<slug>`); undefined when it is not in the list. */
   model: (modelId: string) => CloudModelDef | undefined
   /** Read at the start of every request, so a change applies to the next one. */
@@ -307,7 +309,7 @@ export class CloudGatewayCore {
   private async chat(modelId: string, def: CloudModelDef, init: CloudFetchInit, by: CloudCaller): Promise<Response> {
     const t = translateRequest(init.body, def, this.deps.options(), this.deps.reasoning)
     if (!t.ok) return errorResponse(t.code, t.message, t.status)
-    if (!this.deps.key()) return errorResponse('cloud_key', NO_KEY)
+    if (!this.deps.key()) return errorResponse('cloud_key', this.deps.keyProblem?.() ?? NO_KEY)
     if (this.disposed) return errorResponse('cloud_error', 'The app is closing.')
     const amount = worstCaseMicro(def.info.prices, t.inputTokens, t.images, t.maxTokens)
     const stop = init.signal ? AbortSignal.any([init.signal, this.disposeCtl.signal]) : this.disposeCtl.signal
@@ -325,7 +327,7 @@ export class CloudGatewayCore {
     if (this.disposed || still instanceof Response || !key) {
       await this.deps.ledger.settle(r.id, 0)
       if (this.disposed) return errorResponse('cloud_error', 'The app is closing.')
-      return still instanceof Response ? still : errorResponse('cloud_key', NO_KEY)
+      return still instanceof Response ? still : errorResponse('cloud_key', this.deps.keyProblem?.() ?? NO_KEY)
     }
     if (!this.deps.options().allowTraining) (t.body.provider as Record<string, unknown>).data_collection = 'deny'
     const run: Run = { resId: r.id, ctl: new AbortController(), caller: init.signal, done: false, cancelled: false, cleanup: () => undefined }

@@ -478,10 +478,10 @@ Saves can't leave half a file, unsaved text is restored after a crash, and chang
 - Saves are atomic: a crash or a full disk never leaves half a file.
 - Unsaved text is journalled a few hundred milliseconds after each edit. After a crash, the page offers **Restore** or **Discard**.
 - If another program changed a file you are editing, a banner offers **Reload from disk** or **Keep mine**; keeping yours first stores the other version in history.
-- **History** lists snapshots of each file, with a preview and **Restore**.
+- **History** lists snapshots of each file, with a preview and **Restore**. Restoring first saves the text as it is now, so you can go back to it (0.115.0).
 - Deleted scenes, chapters and entries go to **Trash** in the project, where **Restore** puts them back. **Empty trash** moves them to the Windows Recycle Bin.
 - If `project.json` or `outline.json` cannot be read, the project opens read-only with a message and **Show in folder**, and nothing is written until the file is fixed.
-- Closing the window or quitting first saves or journals the open text.
+- Closing the window or quitting first saves or journals the open text. If something could not be saved, the app names the scenes and asks before it closes (0.115.0).
 
 </details>
 

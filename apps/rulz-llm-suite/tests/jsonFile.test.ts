@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, promises as fsp, readdirSync, readF
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { corruptName, readJson, writeJsonAtomic } from '../src/main/util/jsonFile'
+import { corruptName, damagedFiles, onDamagedFile, readJson, writeJsonAtomic, type DamagedFile } from '../src/main/util/jsonFile'
 import { SettingsStore } from '../src/main/settings/store'
 
 const tmp = (): string => mkdtempSync(join(tmpdir(), 'rulz-json-'))
@@ -33,6 +33,20 @@ describe('readJson', () => {
     const kept = readdirSync(dir).filter((n) => n.startsWith('settings.json.corrupt-'))
     expect(kept).toHaveLength(1)
     expect(readFileSync(join(dir, kept[0]), 'utf8')).toBe('{"a": 1,,')
+  })
+
+  it('reports a damaged file, and where its copy is, so the user can be told', async () => {
+    const path = join(tmp(), 'remote.json')
+    writeFileSync(path, '[{"id": 1')
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const heard: DamagedFile[] = []
+    let own: DamagedFile | null = null
+    const stop = onDamagedFile((f) => heard.push(f))
+    await readJson(path, [], (f) => (own = f))
+    stop()
+    expect(heard).toEqual([{ path, keptAs: expect.stringContaining('remote.json.corrupt-') }])
+    expect(own).toEqual(heard[0])
+    expect(damagedFiles()).toContainEqual(heard[0])
   })
 
   it('names the kept copy after the time', () => {

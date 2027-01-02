@@ -27,7 +27,7 @@ export function CostChip() {
   if (chip.countdown) {
     const cd = chip.countdown
     return (
-      <div className="flex shrink-0 items-center gap-1.5 rounded-lg border border-warn/40 bg-warn/10 py-0.5 pr-0.5 pl-2.5 text-xs text-warn">
+      <div className="flex shrink-0 items-center gap-1.5 rounded-lg border border-warn/40 bg-warn/10 py-0.5 pr-0.5 pl-2.5 text-xs text-warn-text">
         <button className="flex items-center gap-1.5 hover:underline focus-visible:underline" onClick={() => setPage('vast')}>
           <TimerReset size={14} />
           <span className="tabular-nums">Stopping in {cd.seconds} s{cd.more > 0 ? ` (and ${cd.more} more)` : ''}</span>
@@ -58,7 +58,7 @@ export function CostChip() {
           'flex h-9 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-xs tabular-nums transition-colors',
           tone === 'run' && 'border-accent/50 bg-accent-soft/60 text-text hover:border-accent',
           tone === 'quiet' && 'border-border bg-panel-2 text-muted hover:text-text',
-          tone === 'warn' && 'border-warn/40 bg-warn/10 text-warn'
+          tone === 'warn' && 'border-warn/40 bg-warn/10 text-warn-text'
         )}
       >
         {tone === 'warn' ? <CircleAlert size={14} /> : tone === 'run' ? <Cloud size={14} className="text-accent" /> : <CloudOff size={14} />}

@@ -52,6 +52,8 @@ export interface LedgerDeps {
   sleep: (ms: number, signal?: AbortSignal) => Promise<void>
   /** Micro-dollars; null = no limit. Read at every reservation, so a change applies to the next request. */
   limitMicro: () => number | null
+  /** The file was read after all, when a request was made after a failed load(). Called before anything is booked. */
+  onLateRead?: () => void
   write?: (path: string, data: unknown) => Promise<void>
   waitMs?: number
   newId?: () => string
@@ -64,6 +66,8 @@ export class CloudLedger {
   private open = new Map<string, Reservation>()
   /** A load failure, or not read yet: never cleared by a write, and nothing is written over the file meanwhile. */
   private loadError: string | null = 'The spending record has not been read yet. Try again in a moment.'
+  /** The file could not be opened (locked by another program), so it may work later; a damaged one is not read again. */
+  private retryRead = false
   /** A write failure: cleared by the next write that works. */
   private writeError: string | null = null
   private queue: Promise<unknown> = Promise.resolve()
@@ -95,43 +99,48 @@ export class CloudLedger {
     return run
   }
 
-  /** Reads the file. A missing file is a fresh start; one that cannot be read or understood is an error and stays one. */
+  /** Reads the file. A missing file is a fresh start; one that cannot be understood is an error and stays one. */
   load(): Promise<void> {
-    return this.enqueue(async () => {
-      this.days.clear()
-      this.open.clear()
-      let text: string
-      try {
-        text = await fs.readFile(this.deps.path, 'utf8')
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-          this.loadError = null
-          return
-        }
-        this.loadError = `The spending record (${this.deps.path}) cannot be read: ${(err as Error).message}. Cloud requests are refused until it can.`
+    return this.enqueue(() => this.read()).finally(() => this.emit())
+  }
+
+  /** Runs in the queue. */
+  private async read(): Promise<void> {
+    this.retryRead = false
+    this.days.clear()
+    this.open.clear()
+    let text: string
+    try {
+      text = await fs.readFile(this.deps.path, 'utf8')
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+        this.loadError = null
         return
       }
-      try {
-        const j = JSON.parse(text.replace(/^﻿/, '')) as Partial<LedgerFile>
-        if (!j || typeof j !== 'object' || !j.days || typeof j.days !== 'object' || Array.isArray(j.days) || !Array.isArray(j.reservations)) throw new Error('unexpected layout')
-        const days = new Map<string, DayTotals>()
-        for (const [day, t] of Object.entries(j.days)) {
-          if (!t || !isNum(t.spent) || !t.models || typeof t.models !== 'object') throw new Error(`bad day ${day}`)
-          for (const v of Object.values(t.models)) if (!isNum(v)) throw new Error(`bad model total in ${day}`)
-          days.set(day, { spent: t.spent, models: { ...t.models } })
-        }
-        const open = new Map<string, Reservation>()
-        for (const r of j.reservations) {
-          if (!r || typeof r.id !== 'string' || typeof r.slug !== 'string' || typeof r.day !== 'string' || !isNum(r.amount) || !isNum(r.at)) throw new Error('bad reservation')
-          open.set(r.id, { id: r.id, slug: r.slug, day: r.day, amount: r.amount, at: r.at, ...(typeof r.generationId === 'string' ? { generationId: r.generationId } : {}) })
-        }
-        this.days = days
-        this.open = open
-        this.loadError = null
-      } catch (err) {
-        this.loadError = `The spending record (${this.deps.path}) is damaged (${(err as Error).message}). It was left as it is; cloud requests are refused until it is fixed or removed and the app is started again.`
+      this.retryRead = true
+      this.loadError = `The spending record (${this.deps.path}) cannot be read: ${(err as Error).message}. Cloud requests are refused until it can.`
+      return
+    }
+    try {
+      const j = JSON.parse(text.replace(/^﻿/, '')) as Partial<LedgerFile>
+      if (!j || typeof j !== 'object' || !j.days || typeof j.days !== 'object' || Array.isArray(j.days) || !Array.isArray(j.reservations)) throw new Error('unexpected layout')
+      const days = new Map<string, DayTotals>()
+      for (const [day, t] of Object.entries(j.days)) {
+        if (!t || !isNum(t.spent) || !t.models || typeof t.models !== 'object') throw new Error(`bad day ${day}`)
+        for (const v of Object.values(t.models)) if (!isNum(v)) throw new Error(`bad model total in ${day}`)
+        days.set(day, { spent: t.spent, models: { ...t.models } })
       }
-    }).finally(() => this.emit())
+      const open = new Map<string, Reservation>()
+      for (const r of j.reservations) {
+        if (!r || typeof r.id !== 'string' || typeof r.slug !== 'string' || typeof r.day !== 'string' || !isNum(r.amount) || !isNum(r.at)) throw new Error('bad reservation')
+        open.set(r.id, { id: r.id, slug: r.slug, day: r.day, amount: r.amount, at: r.at, ...(typeof r.generationId === 'string' ? { generationId: r.generationId } : {}) })
+      }
+      this.days = days
+      this.open = open
+      this.loadError = null
+    } catch (err) {
+      this.loadError = `The spending record (${this.deps.path}) is damaged (${(err as Error).message}). It was left as it is; cloud requests are refused until it is fixed or removed and the app is started again.`
+    }
   }
 
   private fileData(): LedgerFile {
@@ -196,6 +205,11 @@ export class CloudLedger {
         if (signal?.aborted) return { ok: false, kind: 'aborted', message: 'Cancelled.' }
         const seen = this.version
         const r = await this.enqueue(async () => {
+          if (this.retryRead) {
+            await this.read()
+            if (!this.loadError) this.deps.onLateRead?.()
+            this.emit()
+          }
           const t = this.tryReserve(slug, amount)
           if (t.status !== 'ok') return t
           try {

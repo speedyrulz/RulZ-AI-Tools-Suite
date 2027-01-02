@@ -4,7 +4,7 @@ import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import type { ChatExportScope, ConversationSummary } from '@shared/types'
 import { SEARCH_MAX_CHARS } from '@shared/chatSearch'
 import { cn, relativeTime } from '../../lib/format'
-import { useGrowing } from '../../hooks/useGrowing'
+import { useGrowOnScroll } from '../../hooks/useGrowOnScroll'
 import { useChat } from '../../stores/chat'
 import { Button, Dialog, DropdownMenu, IconButton, Input, Select, useFocusAfter, type MenuItem } from '../ui'
 import { ProjectDialog, RenameFolderDialog } from './ProjectDialog'
@@ -23,6 +23,12 @@ export function ConversationList() {
   const [asked, setAsked] = useState<{ what: 'settings' | 'rename' | 'delete'; folder: string } | null>(null)
   const closeAsked = (): void => setAsked(null)
   const { loadFolderProjects } = useChat.getState()
+  const createFolder = (): void => {
+    if (!folderName.trim()) return
+    void addFolder(folderName)
+    setFolderName('')
+    setFolderDialog(false)
+  }
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
@@ -82,11 +88,7 @@ export function ConversationList() {
             <Button
               variant="primary"
               disabled={!folderName.trim()}
-              onClick={() => {
-                void addFolder(folderName)
-                setFolderName('')
-                setFolderDialog(false)
-              }}
+              onClick={createFolder}
             >
               Create
             </Button>
@@ -94,7 +96,7 @@ export function ConversationList() {
         }
       >
         <div className="p-5">
-          <Input autoFocus placeholder="Folder name" value={folderName} onChange={(e) => setFolderName(e.target.value)} />
+          <Input autoFocus placeholder="Folder name" value={folderName} onChange={(e) => setFolderName(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && !e.nativeEvent.isComposing && createFolder()} />
         </div>
       </Dialog>
       {asked?.what === 'settings' && <ProjectDialog folder={asked.folder} onClose={closeAsked} />}
@@ -217,19 +219,24 @@ function ChatRows({ items, folders }: { items: ConversationSummary[]; folders: s
   const currentId = useChat((s) => s.current?.id)
   const generatingId = useChat((s) => s.generation?.conversationId)
   const projects = useChat((s) => s.folderProjects)
-  // Hundreds of saved chats took a few tenths of a second at every start and every visit of the page.
-  const shown = useGrowing(items.length, 40, 80)
-  return items.slice(0, shown).map((s) => (
-    <ChatRow
-      key={s.id}
-      summary={s}
-      folders={folders}
-      active={currentId === s.id}
-      generating={generatingId === s.id}
-      hasProject={!!s.folder && !s.reOutcome && folders.includes(s.folder) && projects.has(s.folder)}
-      age={relativeTime(s.updatedAt)}
-    />
-  ))
+  // Only the rows near the visible part: thousands of saved chats took a second of work at every start, and much memory.
+  const { shown, rest } = useGrowOnScroll(items.length, 40, 80, 48.5)
+  return (
+    <>
+      {items.slice(0, shown).map((s) => (
+        <ChatRow
+          key={s.id}
+          summary={s}
+          folders={folders}
+          active={currentId === s.id}
+          generating={generatingId === s.id}
+          hasProject={!!s.folder && !s.reOutcome && folders.includes(s.folder) && projects.has(s.folder)}
+          age={relativeTime(s.updatedAt)}
+        />
+      ))}
+      {shown < items.length && <div {...rest} />}
+    </>
+  )
 }
 
 const ChatRow = memo(function ChatRow({

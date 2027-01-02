@@ -27,6 +27,8 @@ export type SaveResult = 'ok' | 'conflict' | 'error'
 interface AdventureStore {
   list: AdventureMeta[]
   listLoaded: boolean
+  /** Adventures missing from the list because their files could not be read. */
+  unread: number
   /** The adventure open in this window (null = the list). */
   adv: Adventure | null
   opening: boolean
@@ -174,6 +176,7 @@ export const useAdventure = create<AdventureStore>((set, get) => {
   return {
     list: [],
     listLoaded: false,
+    unread: 0,
     adv: null,
     opening: false,
     position: null,
@@ -196,7 +199,8 @@ export const useAdventure = create<AdventureStore>((set, get) => {
     loadList: async () => {
       try {
         const list = await invoke('adventure:list')
-        set({ list: [...list].sort((a, b) => b.updatedAt - a.updatedAt), listLoaded: true })
+        const unread = (await invoke('adventure:unread').catch(() => 0)) || 0
+        set({ list: [...list].sort((a, b) => b.updatedAt - a.updatedAt), listLoaded: true, unread })
       } catch (e) {
         set({ listLoaded: true })
         toast.error(`Could not load the adventures: ${errorMessage(e)}`)

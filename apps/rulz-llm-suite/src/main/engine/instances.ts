@@ -6,6 +6,7 @@ import { adapterPathUsable } from '@shared/adapters'
 import { isBasalt, isLlamaInstance } from '@shared/basalt'
 import { isLocalInstance } from '@shared/cloud'
 import { DEFAULT_LOAD_CONFIG, SAVING_CHATS_STAGE } from '@shared/defaults'
+import { loopShape } from '@shared/loopSplit'
 import type { AppMode } from '@shared/modes'
 import type { NinferStats, RemoteHost } from '@shared/remote'
 import type { AdapterEntry, InstanceAdapter, InstanceErrorEvent, LoadAdapter, LoadConfig, LoadedInstance, LoadNeedsUnload, MemoryEstimate, ModelEntry, MoeCacheInfo, MoeCacheResult, SidecarFile, UnloadPlanItem } from '@shared/types'
@@ -867,8 +868,10 @@ export class InstanceManager {
     this.checkDisposed()
     // Models the caller keeps (never the one being loaded) are left alone by "unload the previous model".
     const kept = (opts?.keep ?? []).filter((id) => id !== modelId)
-    // "Fill one GPU first" and Basalt plan from a reading taken after the unloads: what is on the GPUs now, and which models hold it.
-    const leaving = (cfg.splitMode === 'fill' || basalt) && !found.remote ? [...this.running.values()].filter((r) => !r.cloud && !r.host) : []
+    // "Fill one GPU first", Basalt and a loop model's automatic split plan from a reading taken after the unloads: what is on
+    // the GPUs now, and which models hold it.
+    const loopAuto = !!loopShape(found.info) && (cfg.splitMode === 'auto' || (cfg.splitMode === 'custom' && !cfg.tensorSplit.trim()))
+    const leaving = (cfg.splitMode === 'fill' || basalt || loopAuto) && !found.remote ? [...this.running.values()].filter((r) => !r.cloud && !r.host) : []
     const before = leaving.length ? (this.deps.gpuReading?.() ?? []) : []
     const goes = (r: Running): boolean => runKey(r) === key && !kept.includes(r.info.modelId)
     // VRAM-aware auto-unload: planned here, in this host's load turn, before anything is unloaded. A load it does not apply
@@ -971,9 +974,11 @@ export class InstanceManager {
       this.checkDisposed()
       port = await freePort()
       this.checkDisposed()
+      const gone = leaving.filter((r) => !this.running.has(r.info.instanceId))
+      // The split of a loop model is passed as fixed numbers, so unlike llama.cpp's own it must not come from an old reading.
+      if (loopAuto) await this.memoryBack(gone, before)
       // Worked out once, here, and handed to the arguments and to the stored estimate alike.
       if (cfg.splitMode === 'fill') {
-        const gone = leaving.filter((r) => !this.running.has(r.info.instanceId))
         const made = await this.planFillLaunch(model, cfg, kept, engineOptions.moeCache ? 'yes' : 'no', gone, before)
         fillPlan = made.plan
         if (made.note) fillNotes.push(made.note)

@@ -277,6 +277,12 @@ select {
   overflow-x: auto;
   line-height: 1.5;
 }
+/* A code block with a bar is a card of its own. */
+.md .group\/code pre {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+}
 .md pre code {
   background: none;
   border: 0;

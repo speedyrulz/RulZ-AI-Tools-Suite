@@ -261,7 +261,10 @@ export class VastApi implements VastApiClient {
     body: unknown,
     opts: { retry429: boolean; timeoutMs?: number }
   ): Promise<{ status: number; json: unknown; parsed: boolean }> {
-    const key = await this.deps.key()
+    // Nothing was sent, so a rent was surely not made.
+    const key = await this.deps.key().catch((e: Error) => {
+      throw new VastApiError(e.message, 'no-key', true)
+    })
     if (!key) throw new VastApiError('Add your vast.ai API key first.', 'no-key', true)
     // It would fail before anything is sent and look like a lost connection.
     if (!isSendable(key)) throw new VastApiError('The vast.ai API key has characters that are not allowed, such as a line break or a space. Enter it again.', 'auth', true)

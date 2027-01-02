@@ -131,6 +131,14 @@ beforeEach(() => {
   useAdventure.setState({ list: [], listLoaded: false, adv: null, opening: false, position: null, job: null, remoteNodeId: null, panelOpen: true, panelTab: 'state' })
 })
 
+describe('the list of adventures', () => {
+  it('knows how many could not be read', async () => {
+    invokeMock.mockImplementation(async (channel: string) => (channel === 'adventure:list' ? [] : channel === 'adventure:unread' ? 2 : undefined))
+    await useAdventure.getState().loadList()
+    expect(useAdventure.getState()).toMatchObject({ listLoaded: true, unread: 2 })
+  })
+})
+
 describe('adventure helpers', () => {
   it('lists the tree as an indented outline with the path marked', () => {
     const rows = mapRows(fixture(), 'n3')

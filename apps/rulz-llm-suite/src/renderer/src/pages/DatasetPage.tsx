@@ -12,7 +12,6 @@ import {
   MAX_DATASET_MODELS,
   parsePasted,
   type DatasetConfig,
-  type DatasetInput,
   type DatasetItem,
   type DatasetModel,
   type DatasetRun
@@ -26,7 +25,7 @@ import { usePageTarget } from '../hooks/usePageTarget'
 import { errorMessage, invoke } from '../lib/api'
 import { openFolder } from '../lib/openFolder'
 import { cn, relativeTime } from '../lib/format'
-import { useDataset } from '../stores/dataset'
+import { useDataset, type NewRunDraft } from '../stores/dataset'
 import { useModels } from '../stores/models'
 
 const newModel = (modelId = ''): DatasetModel => ({ modelId, temperature: 0.8, topP: null, maxTokens: 1024 })
@@ -74,17 +73,19 @@ function NewRun() {
   const models = useModels((s) => s.models)
   const activeModelId = useModels((s) => s.activeModelId)
   const create = useDataset((s) => s.create)
-  const [title, setTitle] = useState('')
-  const [inputs, setInputs] = useState<DatasetInput[]>([])
-  const [pasted, setPasted] = useState('')
-  const [source, setSource] = useState<string | null>(null)
-  const [config, setConfig] = useState<DatasetConfig>({
-    template: '{{input}}',
-    systemPrompt: '',
-    models: [newModel(activeModelId ?? '')],
-    samples: 1,
-    thinkingOff: true
+  // In the store: a visit to another page must not empty the form.
+  const draft = useDataset((s) => s.draft)
+  const fresh = (): NewRunDraft => ({
+    title: '',
+    inputs: [],
+    pasted: '',
+    source: null,
+    config: { template: '{{input}}', systemPrompt: '', models: [newModel(activeModelId ?? '')], samples: 1, thinkingOff: true }
   })
+  const { title, inputs, pasted, source, config } = draft ?? fresh()
+  // From the store as it is now: a file import answers later than the form was drawn.
+  const change = (patch: Partial<NewRunDraft>): void => useDataset.setState((s) => ({ draft: { ...(s.draft ?? fresh()), ...patch } }))
+  const setConfig = (to: (c: DatasetConfig) => DatasetConfig): void => change({ config: to((useDataset.getState().draft ?? fresh()).config) })
   const [busy, setBusy] = useState(false)
   // Pasted text: one input per line (until a file is imported).
   const lines = useMemo(() => parsePasted(pasted), [pasted])
@@ -105,18 +106,18 @@ function NewRun() {
         </p>
       </div>
       <Field label="Name">
-        <Input value={title} maxLength={120} placeholder="Customer replies, polite" onChange={(e) => setTitle(e.target.value)} />
+        <Input value={title} maxLength={120} placeholder="Customer replies, polite" onChange={(e) => change({ title: e.target.value })} />
       </Field>
       <Field label="Inputs" hint={source ? `${rows.length.toLocaleString()} rows from ${source.split(/[\\/]/).pop()} · columns: ${cols.join(', ')}` : `One input per line (${rows.length.toLocaleString()} so far), or import a .jsonl, .csv or .txt file. Use them in the prompt as {{input}}.`}>
         {source ? (
           <div className="flex items-center gap-2 rounded-md border border-border px-3 py-2 text-xs">
             <span className="min-w-0 flex-1 truncate">{source}</span>
-            <Button size="sm" variant="ghost" onClick={() => (setSource(null), setInputs([]))}>
+            <Button size="sm" variant="ghost" onClick={() => change({ source: null, inputs: [] })}>
               <X size={13} /> Use pasted lines
             </Button>
           </div>
         ) : (
-          <Textarea rows={6} value={pasted} placeholder={'Write a haiku about the sea\nExplain recursion to a child'} onChange={(e) => setPasted(e.target.value)} />
+          <Textarea rows={6} value={pasted} placeholder={'Write a haiku about the sea\nExplain recursion to a child'} onChange={(e) => change({ pasted: e.target.value })} />
         )}
         <div className="mt-1.5">
           <Button
@@ -126,10 +127,9 @@ function NewRun() {
               try {
                 const r = await invoke('dataset:importInputs')
                 if (!r) return
-                setInputs(r.inputs)
-                setSource(r.file)
+                change({ inputs: r.inputs, source: r.file })
                 const c = inputColumns(r.inputs)
-                if (config.template === '{{input}}' && c.length && !c.includes('input')) setConfig((x) => ({ ...x, template: `{{${c[0]}}}` }))
+                if (c.length && !c.includes('input')) setConfig((x) => (x.template === '{{input}}' ? { ...x, template: `{{${c[0]}}}` } : x))
               } catch (e) {
                 toast.error(`Could not read the file: ${errorMessage(e)}`)
               }
@@ -465,7 +465,7 @@ function ExportDialog({ run, suggestedRejects, open, onClose }: { run: DatasetRu
         </>
       }
     >
-      <div className="space-y-3 text-sm">
+      <div className="space-y-3 p-5 text-sm">
         <p>
           {kept} kept · {und} undecided
         </p>

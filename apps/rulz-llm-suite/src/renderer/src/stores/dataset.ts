@@ -2,11 +2,20 @@
 // dataset:changed and dataset:item events, and the streaming text from dataset:delta.
 import { create } from 'zustand'
 import { toast } from 'sonner'
-import type { DatasetCreate, DatasetJudgeRequest, DatasetRun, DatasetSummary, DatasetVerdict } from '@shared/dataset'
+import type { DatasetConfig, DatasetCreate, DatasetInput, DatasetJudgeRequest, DatasetRun, DatasetSummary, DatasetVerdict } from '@shared/dataset'
 import { summarize } from '@shared/dataset'
 import { DEFAULT_GRADE_CRITERIA } from '@shared/judge'
 import { errorMessage, invoke, on } from '../lib/api'
 import { once } from '../lib/once'
+
+/** What was filled in on the New run form. `source` is the imported file, null = the pasted lines. */
+export interface NewRunDraft {
+  title: string
+  inputs: DatasetInput[]
+  pasted: string
+  source: string | null
+  config: DatasetConfig
+}
 
 interface DatasetStore {
   list: DatasetSummary[]
@@ -14,6 +23,8 @@ interface DatasetStore {
   run: DatasetRun | null
   /** Streaming text by item id (the open run only). */
   live: Record<string, string>
+  /** The New run form; null = not touched. Kept until its run is made. */
+  draft: NewRunDraft | null
   init: () => Promise<void>
   open: (id: string | null) => Promise<void>
   create: (req: DatasetCreate) => Promise<boolean>
@@ -67,6 +78,7 @@ export const useDataset = create<DatasetStore>((set, get) => ({
   list: [],
   run: null,
   live: {},
+  draft: null,
 
   init: once(async () => {
     on('dataset:changed', (run) => {
@@ -112,9 +124,10 @@ export const useDataset = create<DatasetStore>((set, get) => ({
 
   create: async (req) => {
     const seq = ++openSeq
+    const sent = get().draft
     try {
       const run = await invoke('dataset:create', req)
-      set((s) => ({ ...(seq === openSeq ? { run, live: {} } : {}), list: [summarize(run), ...s.list.filter((x) => x.id !== run.id)] }))
+      set((s) => ({ ...(s.draft === sent ? { draft: null } : {}), ...(seq === openSeq ? { run, live: {} } : {}), list: [summarize(run), ...s.list.filter((x) => x.id !== run.id)] }))
       await invoke('dataset:start', run.id)
       return true
     } catch (e) {

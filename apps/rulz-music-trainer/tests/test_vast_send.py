@@ -337,7 +337,7 @@ class FakeMarket:
         self.calls.append(("start", iid))
         if self.start_error is not None:
             raise self.start_error
-        self.rows[iid].update(status="loading", actual_status="loading", billing=True)
+        self.rows[iid].update(status="loading", actual_status="loading", intended_status="running", billing=True)
         return {"id": iid, "started": True}
 
     def stop(self, *args, **kwargs):
@@ -348,7 +348,8 @@ class FakeMarket:
         if iid not in self.rows:
             raise MarketError("gone", "gone", True)
         if self.stop_works:
-            self.rows[iid].update(status="exited", actual_status="exited", billing=False, per_hour=0.1)
+            self.rows[iid].update(status="exited", actual_status="exited", intended_status="stopped", billing=False,
+                                   per_hour=0.1)
         return {"id": iid, "ok": True}
 
     def set_label(self, *args, **kwargs):  # MT (review F2c)
@@ -1250,7 +1251,8 @@ def test_a_stop_that_keeps_failing_to_work_is_followed_without_blocking_and_ends
     assert "still billing" in events(world, "send_alert")[0]["error"]
     assert world.sleeps == []
     world.market.stop_works = True
-    world.market.rows[1].update(status="exited", actual_status="exited", billing=False)
+    world.market.rows[1].update(status="exited", actual_status="exited", intended_status="stopped",
+                                billing=False)
     world.tick(130)
     assert events(world, "instance_stopped_after_run")
 
@@ -1645,7 +1647,8 @@ def test_a_stop_somebody_else_sent_can_be_followed(world):
     assert not events(world, "send_alert")
     world.tick(130)
     assert world.mgr._read_stops() == [x for x in world.mgr._read_stops() if x["instance"] == 1]
-    world.market.rows[1].update(status="exited", actual_status="exited", billing=False)
+    world.market.rows[1].update(status="exited", actual_status="exited", intended_status="stopped",
+                                billing=False)
     world.tick(130)
     assert world.mgr._read_stops() == []
 
@@ -1889,7 +1892,8 @@ def test_an_instance_stopped_before_the_last_download_ends_the_send(world):
     world.until(lambda: world.view(send["id"])["run"])
     world.finish_runs()
     world.tick()  # the run is seen to end
-    world.market.rows[1].update(status="exited", actual_status="exited", billing=False)  # outbid, or the watchdog
+    world.market.rows[1].update(status="exited", actual_status="exited", intended_status="stopped",
+                                billing=False)  # the watchdog, or by hand
     done = world.run_to_end(send["id"])
     assert done["state"] == "done" and "stopped before the last download" in done["result"]
     assert not world.market.of("stop")
@@ -1909,7 +1913,8 @@ def test_an_instance_gone_in_the_download_or_after_step_ends_the_send(world):
 def test_an_instance_that_stopped_during_the_after_step_is_already_stopped(world):
     send = world.create(after="stop")
     finish_run_and_reach_after(world, send["id"])
-    world.market.rows[1].update(status="exited", actual_status="exited", billing=False)
+    world.market.rows[1].update(status="exited", actual_status="exited", intended_status="stopped",
+                                billing=False)
     world.tick()
     done = world.view(send["id"])
     assert done["state"] == "done" and "already stopped" in done["steps"][-1]["text"] and not world.market.of("stop")
@@ -2389,7 +2394,8 @@ def test_a_followed_stop_of_a_machine_the_list_leaves_out_is_sent_again_and_aler
 def test_a_followed_stop_ends_when_the_machines_own_page_shows_it_stopped(world):
     world.mgr.follow_stop(1)
     world.market.unlisted = {1}
-    world.market.rows[1].update(status="exited", actual_status="exited", billing=False)
+    world.market.rows[1].update(status="exited", actual_status="exited", intended_status="stopped",
+                                billing=False)
     for _ in range(4):
         world.tick(130)
     assert world.mgr._read_stops() == [] and not world.market.of("stop")

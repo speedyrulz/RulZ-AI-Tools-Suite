@@ -242,8 +242,11 @@ function clean(text: string): string {
 /** A Word document: a line per paragraph, a table row as its cells joined by " | ". */
 function docxText(xml: string, out: Lines): void {
   let inBody = false
-  /** Inside mc:Fallback, which repeats a text box for programs that cannot draw it. */
-  let fallback = 0
+  /**
+   * Inside text that is there a second time or was deleted: mc:Fallback repeats a text box for programs that cannot draw
+   * it, w:moveFrom holds what Track Changes moved to another place (its new place has it too), and w:del what it deleted.
+   */
+  let repeated = 0
   let inText = 0
   /** Inside w:tabs, where w:tab defines a tab stop instead of typing a tab. */
   let tabStops = 0
@@ -254,24 +257,26 @@ function docxText(xml: string, out: Lines): void {
     open(name) {
       if (name === 'body') inBody = true
       if (!inBody) return
-      if (name === 'Fallback') fallback++
-      if (fallback) return
+      if (name === 'Fallback' || name === 'moveFrom' || name === 'del') repeated++
+      if (repeated) return
       if (name === 'p') paras.push('')
       else if (name === 't') inText++
       else if (name === 'tabs') tabStops++
       else if (name === 'tab' && !tabStops && paras.length) paras[paras.length - 1] += '\t'
       else if ((name === 'br' || name === 'cr') && paras.length) paras[paras.length - 1] += '\n'
+      // Word keeps a non-breaking hyphen as an element, so "555-1234" would be read as "5551234".
+      else if (name === 'noBreakHyphen' && paras.length) paras[paras.length - 1] += '-'
       else if (name === 'tr') rows.push([])
       else if (name === 'tc') cells.push([])
     },
     close(name) {
       if (name === 'body') inBody = false
       if (!inBody) return
-      if (name === 'Fallback') {
-        fallback = Math.max(0, fallback - 1)
+      if (name === 'Fallback' || name === 'moveFrom' || name === 'del') {
+        repeated = Math.max(0, repeated - 1)
         return
       }
-      if (fallback) return
+      if (repeated) return
       if (name === 't') inText = Math.max(0, inText - 1)
       else if (name === 'tabs') tabStops = Math.max(0, tabStops - 1)
       else if (name === 'p') {
@@ -291,7 +296,7 @@ function docxText(xml: string, out: Lines): void {
       }
     },
     text(text) {
-      if (inBody && !fallback && inText && paras.length) paras[paras.length - 1] += text
+      if (inBody && !repeated && inText && paras.length) paras[paras.length - 1] += text
     }
   })
 }

@@ -1,5 +1,6 @@
-import { ArrowUpCircle, Cloud, Ellipsis, Eye, FilterX, FolderOpen, FolderSearch, Gauge, Globe, Minimize2, Play, RefreshCw, Repeat, Search, Tag, Trash2, X } from 'lucide-react'
+import { ArrowUpCircle, Cloud, Download, Ellipsis, Eye, FilterX, FolderOpen, FolderSearch, Gauge, Globe, Minimize2, Play, RefreshCw, Repeat, Search, Tag, Trash2, X } from 'lucide-react'
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { toast } from 'sonner'
 import { adapterChoices } from '@shared/adapters'
 import { isBasalt, isLlamaModel, seesImages } from '@shared/basalt'
@@ -15,9 +16,11 @@ import { EstimateView, useEstimate } from '../components/models/EstimateView'
 import { LoadSettingsForm } from '../components/models/LoadSettingsForm'
 import { ColorDot, FilterSelect, LabelEditor, TagBadges } from '../components/models/ModelLabels'
 import { ModeDefaultsEditor, type ModeScope } from '../components/models/ModeDefaultsEditor'
-import { Badge, Button, Dialog, DropdownMenu, IconButton, Input, type MenuItem } from '../components/ui'
+import { Badge, Button, Dialog, DropdownMenu, IconButton, Input, useFocusAfter, type MenuItem } from '../components/ui'
+import { useGrowOnScroll } from '../hooks/useGrowOnScroll'
 import { usePageTarget } from '../hooks/usePageTarget'
 import { errorMessage, invoke, on } from '../lib/api'
+import { changeModelsFolder } from '../lib/modelsFolder'
 import { openFolder } from '../lib/openFolder'
 import { packRows } from '../lib/basaltModels'
 import { badgesFor, priceLine, priceShort } from '../lib/cloud'
@@ -41,12 +44,13 @@ export function ModelsPage() {
   const clearFilters = useModelFilters((s) => s.clear)
   const filterCount = activeFilterCount(filters)
   const settings = useApp((s) => s.settings)
-  const updateSettings = useApp((s) => s.updateSettings)
   const openPicker = useApp((s) => s.openPicker)
   const [query, setQuery] = useState('')
   const [sort, setSort] = useState<SortKey>('name')
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [scanning, setScanning] = useState(false)
+  // Load settings changed in the side panel but not saved, by model: another row must not drop them.
+  const drafts = useRef(new Map<string, LoadConfig>())
   const [trashTarget, setTrashTarget] = useState<ModelEntry | null>(null)
   const [adapterTrash, setAdapterTrash] = useState<AdapterEntry | null>(null)
   const [convertOpen, setConvertOpen] = useState(false)
@@ -82,6 +86,8 @@ export function ModelsPage() {
   const cloudCount = models.filter((m) => m.cloud).length
   // OpenRouter models are listed last, under their own heading.
   const ordered = useMemo(() => [...list.filter((m) => !m.cloud), ...list.filter((m) => m.cloud)], [list])
+  // Only the rows near the visible part: with hundreds of models every letter in the search drew them all again.
+  const { shown, rest, showAtLeast } = useGrowOnScroll(ordered.length, 30, 60, 53)
   const totalSize = localModels.reduce((sum, m) => sum + m.sizeBytes + (m.mmproj?.sizeBytes ?? 0), 0)
 
   const doRescan = async (): Promise<void> => {
@@ -91,7 +97,14 @@ export function ModelsPage() {
   }
 
   const benchModel = benchId ? models.find((m) => m.id === benchId) : undefined
-  if (benchModel) return <BenchmarkView key={benchModel.id} model={benchModel} onBack={() => ((returnTo.current = benchModel.id), setBenchId(null))} />
+  if (benchModel) {
+    const back = (): void => {
+      returnTo.current = benchModel.id
+      showAtLeast(ordered.findIndex((m) => m.id === benchModel.id) + 1)
+      setBenchId(null)
+    }
+    return <BenchmarkView key={benchModel.id} model={benchModel} onBack={back} />
+  }
 
   return (
     <div className="flex h-full">
@@ -102,7 +115,7 @@ export function ModelsPage() {
             <h1 className="font-[family-name:var(--font-display)] text-base font-semibold">My Models</h1>
             <div className="truncate text-xs text-muted">
               {updateCount > 0 && <span className="text-accent-text">{updateCount} update{updateCount === 1 ? '' : 's'} on Hugging Face · </span>}
-              {localModels.length} models · {formatBytes(totalSize)}{models.length - cloudCount > localModels.length ? ` · ${models.length - cloudCount - localModels.length} on vast.ai` : ''}{cloudCount > 0 ? ` · ${cloudCount} at OpenRouter` : ''} · <span className="font-mono">{settings?.modelsDir}</span>
+              {localModels.length} {localModels.length === 1 ? 'model' : 'models'} · {formatBytes(totalSize)}{models.length - cloudCount > localModels.length ? ` · ${models.length - cloudCount - localModels.length} on vast.ai` : ''}{cloudCount > 0 ? ` · ${cloudCount} at OpenRouter` : ''} · <span className="font-mono">{settings?.modelsDir}</span>
             </div>
           </div>
           <div className="flex flex-wrap items-center justify-end gap-2">
@@ -111,10 +124,7 @@ export function ModelsPage() {
           </Button>
           <Button
             size="sm"
-            onClick={async () => {
-              const dir = await invoke('dialog:pickFolder', { title: 'Choose your models folder', defaultPath: settings?.modelsDir })
-              if (dir) await updateSettings({ modelsDir: dir })
-            }}
+            onClick={() => void changeModelsFolder()}
           >
             <FolderSearch size={14} /> Change folder
           </Button>
@@ -173,7 +183,17 @@ export function ModelsPage() {
           {!scanned ? (
             <div className="py-16 text-center text-sm text-muted">Scanning models…</div>
           ) : models.length === 0 ? (
-            <div className="py-16 text-center text-sm text-muted">No .gguf or .basalt models found in this folder.</div>
+            <div className="py-16 text-center text-sm text-muted">
+              No .gguf or .basalt models found in this folder.
+              <div className="mt-4 flex flex-wrap justify-center gap-2">
+                <Button variant="primary" onClick={() => useApp.getState().setPage('discover')}>
+                  <Download size={15} /> Find a model to download
+                </Button>
+                <Button onClick={() => void changeModelsFolder()}>
+                  <FolderSearch size={15} /> Change folder
+                </Button>
+              </div>
+            </div>
           ) : (
             /* The fixed columns take 560px: narrower than this the model names had no room at all, so the table scrolls. */
             <table className="w-full min-w-[740px] table-fixed border-separate border-spacing-0 text-[13px]">
@@ -235,7 +255,7 @@ export function ModelsPage() {
                     </td>
                   </tr>
                 )}
-                {ordered.map((m, idx) => {
+                {ordered.slice(0, shown).map((m, idx) => {
                   const inst = instances.find((i) => i.modelId === m.id)
                   const fits = m.cloud ? [] : adapterChoices(m, adapters)
                   const firstCloud = !!m.cloud && ordered.findIndex((x) => x.cloud) === idx
@@ -267,6 +287,8 @@ export function ModelsPage() {
                           setSelectedId(m.id)
                         } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
                           e.preventDefault()
+                          // A held key can be faster than the rows that follow.
+                          if (e.key === 'ArrowDown' && idx === shown - 1) flushSync(() => showAtLeast(shown + 60))
                           const row = e.key === 'ArrowDown' ? e.currentTarget.nextElementSibling : e.currentTarget.previousElementSibling
                           ;(row instanceof HTMLTableRowElement && row.tabIndex === 0 ? row : null)?.focus()
                         }
@@ -360,6 +382,7 @@ export function ModelsPage() {
                     </Fragment>
                   )
                 })}
+                {shown < ordered.length && <tr {...rest} />}
               </tbody>
             </table>
           )}
@@ -368,7 +391,7 @@ export function ModelsPage() {
       </div>
 
       {selected && (
-        <ModelDetails key={selected.id} model={selected} focusLabel={labelFocus} onLabelFocused={() => setLabelFocus(0)} onClose={() => setSelectedId(null)} onBenchmark={() => setBenchId(selected.id)} />
+        <ModelDetails key={selected.id} model={selected} drafts={drafts.current} focusLabel={labelFocus} onLabelFocused={() => setLabelFocus(0)} onClose={() => setSelectedId(null)} onBenchmark={() => setBenchId(selected.id)} />
       )}
 
       <Dialog
@@ -442,6 +465,8 @@ export function ModelsPage() {
   )
 }
 
+const sameSettings = (a: LoadConfig, b: LoadConfig): boolean => JSON.stringify(a) === JSON.stringify(b)
+
 /** Every LoRA adapter file in the models folder, with what it was trained on. */
 function AdaptersSection({ adapters, models, onTrash }: { adapters: AdapterEntry[]; models: ModelEntry[]; onTrash: (a: AdapterEntry) => void }) {
   return (
@@ -497,7 +522,7 @@ function AdaptersSection({ adapters, models, onTrash }: { adapters: AdapterEntry
   )
 }
 
-function ModelDetails({ model, focusLabel, onLabelFocused, onClose, onBenchmark }: { model: ModelEntry; focusLabel: number; onLabelFocused: () => void; onClose: () => void; onBenchmark: () => void }) {
+function ModelDetails({ model, drafts, focusLabel, onLabelFocused, onClose, onBenchmark }: { model: ModelEntry; drafts: Map<string, LoadConfig>; focusLabel: number; onLabelFocused: () => void; onClose: () => void; onBenchmark: () => void }) {
   const settings = useApp((s) => s.settings)
   const label = useModels((s) => labelOf(s.labels, model.id))
   const labelRef = useRef<HTMLInputElement>(null)
@@ -508,7 +533,23 @@ function ModelDetails({ model, focusLabel, onLabelFocused, onClose, onBenchmark 
     // Asked for once: choosing another model later leaves the focus where it is.
     onLabelFocused()
   }, [focusLabel])
-  const [config, setConfig] = useState<LoadConfig | null>(null)
+  const [config, setShown] = useState<LoadConfig | null>(null)
+  /** As they are saved, to tell whether the form holds something new. */
+  const [saved, setSaved] = useState<LoadConfig | null>(null)
+  const dirty = !!config && !!saved && !sameSettings(config, saved)
+  const saveButton = useRef<HTMLButtonElement>(null)
+  // Discard changes goes away with the changes.
+  useFocusAfter(dirty, () => saveButton.current)
+  const edit = (next: LoadConfig): void => {
+    setShown(next)
+    if (saved && sameSettings(next, saved)) drafts.delete(model.id)
+    else drafts.set(model.id, next)
+  }
+  const showSaved = (c: LoadConfig): void => {
+    drafts.delete(model.id)
+    setSaved(c)
+    setShown(c)
+  }
   const [custom, setCustom] = useState(false)
   const [scope, setScope] = useState<ModeScope>('all')
   // Settings can be missing when they failed to load at start-up: the built-in defaults stand in.
@@ -519,12 +560,13 @@ function ModelDetails({ model, focusLabel, onLabelFocused, onClose, onBenchmark 
     if (model.cloud) return
     void invoke('models:getDefaults', model.id).then(
       (d) => {
-        setConfig(d.config)
+        setSaved(d.config)
+        setShown(drafts.get(model.id) ?? d.config)
         setCustom(d.custom)
       },
       (e) => {
         toast.error(`Could not read this model's load settings: ${errorMessage(e)}`)
-        if (settings) setConfig(appLoadConfig(model.id))
+        if (settings) setShown(drafts.get(model.id) ?? appLoadConfig(model.id))
       }
     )
   }, [model.id])
@@ -642,7 +684,7 @@ function ModelDetails({ model, focusLabel, onLabelFocused, onClose, onBenchmark 
                   <h3 className="text-xs font-semibold text-faint">Default load settings</h3>
                   {custom ? <Badge tone="accent">Custom</Badge> : <Badge>App defaults</Badge>}
                 </div>
-                {config && <LoadSettingsForm model={model} config={config} onChange={setConfig} estimate={estimate} remote={model.remote} />}
+                {config && <LoadSettingsForm model={model} config={config} onChange={edit} estimate={estimate} remote={model.remote} />}
               </div>
               <EstimateView estimate={estimate} />
             </>
@@ -650,7 +692,17 @@ function ModelDetails({ model, focusLabel, onLabelFocused, onClose, onBenchmark 
           }
         />
       </div>
-      <div className="flex justify-end gap-2 border-t border-border px-5 py-3">
+      <div className="flex flex-wrap justify-end gap-2 border-t border-border px-5 py-3">
+        {scope === 'all' && dirty && (
+          <div className="flex w-full items-center justify-between text-xs">
+            <span role="status" className="text-warn-text">
+              Changes not saved
+            </span>
+            <button className="text-muted hover:text-text" onClick={() => saved && showSaved(saved)}>
+              Discard changes
+            </button>
+          </div>
+        )}
         {cloud && (
           <Button variant="ghost" onClick={() => useApp.getState().setPage('openrouter')}>
             <Globe size={14} /> OpenRouter page
@@ -674,7 +726,7 @@ function ModelDetails({ model, focusLabel, onLabelFocused, onClose, onBenchmark 
                 return void toast.error(`Could not reset the load settings: ${errorMessage(e)}`)
               }
               setCustom(false)
-              setConfig(fresh)
+              showSaved(fresh)
               toast.success('Using app default settings')
             }}
           >
@@ -683,6 +735,7 @@ function ModelDetails({ model, focusLabel, onLabelFocused, onClose, onBenchmark 
         )}
         {scope === 'all' && !cloud && (
           <Button
+            ref={saveButton}
             variant="primary"
             disabled={!config}
             onClick={async () => {
@@ -693,6 +746,9 @@ function ModelDetails({ model, focusLabel, onLabelFocused, onClose, onBenchmark 
                 return void toast.error(`Could not save the load settings: ${errorMessage(e)}`)
               }
               setCustom(true)
+              // What was sent; an edit made since stays.
+              setSaved(config)
+              if (drafts.get(model.id) === config) drafts.delete(model.id)
               toast.success('Saved default load settings')
             }}
           >

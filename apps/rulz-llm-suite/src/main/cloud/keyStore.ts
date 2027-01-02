@@ -10,23 +10,72 @@ export interface KeyStoreDeps {
 }
 
 const MIN_SCRUB_LENGTH = 6
+const READ_TRIES = 6
 /** OpenRouter keys look like this: removed from any text even when the store never saw them. */
 const KEY_SHAPE = /sk-or-[A-Za-z0-9_-]{6,}/g
 
 export class CloudKeyStore {
   private key: string | null = null
+  /** Why a key that is saved cannot be used. */
+  private trouble: string | null = null
+  /** The file was locked: worth another read later. */
+  private locked = false
+  private reading: Promise<void> | null = null
+  /** Goes up with every save and forget: a read that began before one is out of date. */
+  private changes = 0
   /** Every key value seen (saved, or only tried), so scrub() can remove it. */
   private readonly known = new Set<string>()
 
   constructor(private readonly deps: KeyStoreDeps) {}
 
-  /** Reads the saved key. A missing, unreadable or undecryptable file means no key. */
-  async load(): Promise<void> {
+  /** Reads the saved key. When there is one that cannot be used, `problem` says why. */
+  load(): Promise<void> {
+    this.reading ??= this.read().finally(() => (this.reading = null))
+    return this.reading
+  }
+
+  /** Reads the key again when the file was locked before. */
+  async retry(): Promise<void> {
+    if (this.locked) await this.load()
+  }
+
+  get problem(): string | null {
+    return this.trouble
+  }
+
+  /** The file's text, tried again while another program (antivirus, backup) has it open for a moment; null = no file. */
+  private async readText(): Promise<string | null> {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return (await fs.readFile(this.deps.path, 'utf8')).replace(/^\uFEFF/, '')
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code
+        if (code === 'ENOENT' || code === 'ENOTDIR') return null
+        if (attempt >= READ_TRIES) throw err
+        await new Promise((r) => setTimeout(r, 50 * attempt))
+      }
+    }
+  }
+
+  private async read(): Promise<void> {
+    const before = this.changes
+    let text: string | null = null
+    let locked = false
+    try {
+      text = await this.readText()
+    } catch {
+      locked = true
+    }
+    if (this.changes !== before) return
     this.key = null
+    this.locked = locked
+    this.trouble = locked ? 'The saved OpenRouter key could not be read, maybe because another program has the file open. Try again in a moment.' : null
+    if (!text) return
     let raw: Record<string, unknown>
     try {
-      raw = JSON.parse((await fs.readFile(this.deps.path, 'utf8')).replace(/^﻿/, '')) as Record<string, unknown>
+      raw = JSON.parse(text) as Record<string, unknown>
     } catch {
+      this.trouble = 'The file with the saved OpenRouter key is damaged. Paste the key again on the OpenRouter page.'
       return
     }
     const b64 = raw?.key
@@ -38,7 +87,7 @@ export class CloudKeyStore {
         this.remember(plain)
       }
     } catch {
-      // Encrypted under another login or machine: same as not saved.
+      this.trouble = 'The saved OpenRouter key could not be decrypted: it was saved under another Windows login or on another PC. Paste it again on the OpenRouter page.'
     }
   }
 
@@ -61,12 +110,19 @@ export class CloudKeyStore {
       throw new Error('This PC cannot encrypt the key for saving, so the app will not keep it.')
     }
     await (this.deps.write ?? writeJsonAtomic)(this.deps.path, { key: this.deps.safeStorage.encryptString(k).toString('base64') })
-    this.key = k
+    this.changed(k)
   }
 
   async clear(): Promise<void> {
     await (this.deps.write ?? writeJsonAtomic)(this.deps.path, {})
-    this.key = null
+    this.changed(null)
+  }
+
+  private changed(key: string | null): void {
+    this.changes++
+    this.key = key
+    this.trouble = null
+    this.locked = false
   }
 
   scrub(text: string): string {

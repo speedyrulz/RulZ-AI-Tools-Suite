@@ -66,6 +66,8 @@ interface CompareState {
   notes: Partial<Record<CompareSlot, string>>
   /** A new compare the model gate refused: its setup and first prompt come back in the form, with the refusal sentence. */
   refusedSetup: { setup: CompareSetup; prompt: string; message: string } | null
+  /** A side is being turned into a chat; its model may take a while to load. */
+  continuing: boolean
   dismissRefusal: () => void
   /** Stop was pressed while a model load was still running: the compare waits for it to end. */
   stoppingLoad: boolean
@@ -510,6 +512,7 @@ export const useCompare = create<CompareState>((set, get) => {
     entries: [],
     openId: null,
     running: false,
+    continuing: false,
     runningId: null,
     stoppingLoad: false,
     refusedSetup: null,
@@ -610,9 +613,10 @@ export const useCompare = create<CompareState>((set, get) => {
     continueWith: async (slot) => {
       const id = get().openId
       const session = id ? sessionOf(id) : undefined
-      if (!session || get().running || !allRevealed(session)) return
+      if (!session || get().running || get().continuing || !allRevealed(session)) return
       const c = session[slot]
       let conv = sideToConversation(session, slot, uid(), Date.now(), uid)
+      set({ continuing: true })
       try {
         // The chat must run this side exactly as the compare did. Chat leaves an adapter it does not name at the loaded default,
         // and an unloaded model loads with its own defaults, so the model is loaded now with exactly this side's adapters, and
@@ -631,6 +635,8 @@ export const useCompare = create<CompareState>((set, get) => {
         toast(`Continuing with ${c.label} in a new chat.`)
       } catch (e) {
         toast.error(`Could not start the chat: ${errorMessage(e)}`)
+      } finally {
+        set({ continuing: false })
       }
     }
   }

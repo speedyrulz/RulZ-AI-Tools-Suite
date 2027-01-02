@@ -4,8 +4,8 @@ import { join } from 'node:path'
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import type { ChatMessage, Conversation } from '@shared/types'
 
-// No Recycle Bin in tests: the store falls back to deleting the file.
-vi.mock('electron', () => ({ shell: { trashItem: () => Promise.reject(new Error('no shell')) } }))
+// No Recycle Bin in tests: the file is deleted instead.
+vi.mock('electron', () => ({ shell: { trashItem: async (path: string) => (await import('node:fs')).rmSync(path) } }))
 const { ConversationStore, DeletedConversationError, StaleConversationError } = await import('../src/main/chat/conversations')
 
 const root = mkdtempSync(join(tmpdir(), 'rulz-convs-'))

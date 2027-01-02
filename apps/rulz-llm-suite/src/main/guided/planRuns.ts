@@ -67,7 +67,7 @@ import {
   type ActChapterPlan,
   type PlanPrompt
 } from '@shared/guidedPlanPrompts'
-import { canonBlock, packStoryContext, storyContextParts, type ContextPart } from '@shared/guidedPrompts'
+import { canonBlock, cutText, packStoryContext, storyContextParts, type ContextPart } from '@shared/guidedPrompts'
 import { bodyToForm, templateOfFileText } from '@shared/guidedTemplates'
 import type { BibleEntry, NovelChapter, NovelProject, NovelProjectState } from '@shared/novel'
 import { findChapter, isBlankChapter, isBlankScene, newId } from '@shared/novelOutline'
@@ -351,7 +351,7 @@ function cut(text: string, max: number, what: string, warn: (t: string) => void)
   const t = text.trim()
   if (t.length <= max) return t
   warn(`${what} was longer than ${max.toLocaleString('en-US')} characters and was cut.`)
-  return t.slice(0, max).trimEnd()
+  return cutText(t, max)
 }
 
 const base = (ctx: PlanCtx, s: Session, note: string, warnings: string[] = ctx.job.warnings) => ({
@@ -481,7 +481,8 @@ async function planChapters(ctx: PlanCtx, folder: string, start: PlanStart, note
     return { status: 'error', error: u.error, text: u.raw }
   }
   let items = parsed.value.chapters
-  const keep = Math.min(count + 2, L.chapters - Math.min(existing.length, L.chapters - 1))
+  // The limit is for one plan, not for the chapters the story already has.
+  const keep = Math.min(count + 2, L.chapters)
   if (items.length > keep) {
     ctx.warn(`The model planned ${items.length} chapters; the first ${keep} were kept.`)
     items = items.slice(0, keep)

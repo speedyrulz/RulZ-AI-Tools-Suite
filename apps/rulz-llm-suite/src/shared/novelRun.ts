@@ -32,6 +32,7 @@ import { factsAtScene, formatStateLines, stateBefore } from '@shared/novelState'
 import { matchEntries, voiceTargets } from '@shared/novelTriggers'
 import { shortWithVoice } from '@shared/novelVoice'
 import { cyrb53, sceneHashKey, splitParagraphs } from '@shared/novelText'
+import { cutAt } from '@shared/tools'
 
 /** An error's message without Electron's "Error invoking remote method '...':" prefix. */
 function errorMessage(e: unknown): string {
@@ -222,7 +223,7 @@ export function afterPiece(after: string): string {
     if (out && out.length + b.length > 1500) break
     out += (out ? '\n\n' : '') + b
   }
-  return out.slice(0, 2000)
+  return out.slice(0, cutAt(out, 2000))
 }
 
 interface RawSummary {

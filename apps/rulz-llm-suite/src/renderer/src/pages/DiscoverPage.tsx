@@ -114,7 +114,7 @@ export function DiscoverPage() {
           {texts.note && <p className="shrink-0 border-b border-border px-4 py-2 text-xs text-muted">{texts.note}</p>}
           <div className="min-h-0 flex-1 overflow-y-auto">
             {searchError && (
-              <div className="m-4 space-y-2.5 rounded-lg border border-danger/30 bg-danger/10 p-3 text-xs text-danger">
+              <div className="m-4 space-y-2.5 rounded-lg border border-danger/30 bg-danger/10 p-3 text-xs text-danger-text">
                 <div>{searchError}</div>
                 <Button size="sm" variant="secondary" onClick={() => void search(false)}>
                   <RefreshCw size={14} /> Try again

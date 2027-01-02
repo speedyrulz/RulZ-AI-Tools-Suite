@@ -7,6 +7,7 @@ import { randomBytes } from 'node:crypto'
 import { existsSync, promises as fs } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
+import { cutAt } from '@shared/tools'
 import {
   cleanTranscript,
   isWav,
@@ -169,7 +170,8 @@ export class VoiceService {
       // Stopped or replaced meanwhile: a server spawned now would not be tracked, and would hold its memory until the app closes.
       if (this.whisper !== entry) throw new Error('The whisper-server start was cancelled: it was stopped or its settings changed. Try again.')
       const env = { ...engineEnv() }
-      if (!s.whisperGpu) env.CUDA_VISIBLE_DEVICES = ''
+      // -1 hides the GPUs; an empty value does not on Windows.
+      if (!s.whisperGpu) env.CUDA_VISIBLE_DEVICES = '-1'
       const proc = this.spawn(server, whisperArgs(model, port, s.language, s.whisperGpu), { cwd: dirname(server), env })
       entry.proc = proc
       let ended: string | null = null
@@ -261,7 +263,8 @@ export class VoiceService {
     if (!tool) return { ok: false, error: `llama-tts${EXE} is not next to llama-server${EXE} (build the llama-tts target too).` }
     const { model, vocoder } = this.ttsPaths()
     if (!model || !vocoder) return { ok: false, error: 'The read-aloud models are missing: download them in Settings ▸ Voice, or choose the OuteTTS and WavTokenizer files.' }
-    const parts = speechParts(speakableText(text).slice(0, MAX_SPEAK_CHARS))
+    const spoken = speakableText(text)
+    const parts = speechParts(spoken.slice(0, cutAt(spoken, MAX_SPEAK_CHARS)))
     if (!parts.length) return { ok: false, error: 'There is nothing to read aloud.' }
     this.stopSpeaking()
     const me = { id, proc: null as ChildProcess | null, stopped: false }
@@ -273,7 +276,7 @@ export class VoiceService {
         const out = join(dir, `part-${i}.wav`)
         const env = { ...engineEnv() }
         const gpu = this.deps.settings().ttsGpuLayers
-        if (gpu === 0) env.CUDA_VISIBLE_DEVICES = ''
+        if (gpu === 0) env.CUDA_VISIBLE_DEVICES = '-1'
         let r = await this.runTts(me, tool, ttsArgs(model, vocoder, parts[i], out, gpu), dir, env)
         // A build without -o for llama-tts: run again without it (it then writes output.wav in the working folder).
         if (r.code !== 0 && !me.stopped && /(invalid|unknown) argument.*-o\b|error: invalid argument: -o/i.test(r.tail)) {

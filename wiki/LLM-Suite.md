@@ -39,12 +39,32 @@ All pages are listed in the sidebar. [Keyboard Shortcuts](LLM-Suite-Keyboard-Sho
 
 | Version | Highlights |
 | --- | --- |
-| **0.114.1** | A test now checks that the [decensor](LLM-Suite-Loading-Models#on-a-basalt-model-01140)'s control vector is passed for **every** model Basalt applies one to -- Qwen4, Muse Glimmer 1.5, Mistral 5 Nano and DeepSeek 4.1 -- and not only for the first of them. The app itself is unchanged. |
+| **0.115.0** | **Fixes from an audit** (2027-01-02) in [rentals](LLM-Suite-vast-ai#auto-stop), [saving chats](LLM-Suite-Chat#chats), [memory estimates](LLM-Suite-Loading-Models#memory-estimate), [function triage](LLM-Suite-Reverse-Engineering#function-triage), long lists, start-up and the [API server](LLM-Suite-Local-API-Server#access-and-security). The list below the table says what changed. |
+| **0.114.1** | A test now checks that the [decensor](LLM-Suite-Loading-Models#on-a-basalt-model-01140)'s control vector is passed for **every** model Basalt applies one to (Qwen4, Muse Glimmer 1.5, Mistral 5 Nano and DeepSeek 4.1) and not only for the first of them. The app itself is unchanged. |
 | **0.114.0** | **Decensor for [Basalt](LLM-Suite-Basalt) models.** A refusal map is a control vector, and Basalt removes one's direction from the residual stream, so a map made earlier by llama.cpp for the same model now works on Qwen4, Muse Glimmer 1.5, Mistral 5 Nano and DeepSeek 4.1 packs. Basalt works no map out itself, so the **Use a map file** choice is the one it takes, and **Strength** is passed on as the control vector's scale. The API server accepts `decensor` and `decensorStrength` for those models too. |
 | **0.113.0** | **Function triage** reads long string lists: with REA 7.2, the address lookup of 0.112.0 found nothing in programs with more than about 300 strings. It now reads the list page by page, and reads lists it saved empty again. In a trial, a licence check in a program with the C runtime linked in moved from 198th to 1st. |
 | **0.112.0** | **Function triage** finds more: strings that Ghidra shows only as an address are looked up in REA's string list, Ghidra's own library matches, import stubs and `__` runtime names rank last, comments are no longer read as calls, and "read" in a goal no longer turns on the files rules. It now asks REA which program is open in a way that works with Ghidra, and says when REA is too old (6.8.0 or newer is needed). |
 | **0.111.0** | **Function triage** in [Reverse Engineering](LLM-Suite-Reverse-Engineering#function-triage) sessions: the model can rank the program's functions for its goal before reading them. REA decompiles every function once; rules for licence checks, crypto constants, network, config and other topics, plus an optional embedding model, put the likely ones first and library code last. Batch runs have a switch to compare runs with and without it. |
 | **0.110.0** | **Faster repeated text** for [Basalt](LLM-Suite-Basalt) models. Basalt already copied repeated passages from the chat by itself; the load settings now show the switch and can turn it off, the load-settings benchmark can compare it on and off, and the API server's `ngramSuffix` setting works for Basalt models too. |
+
+<details>
+<summary>Version 0.115.0 in full</summary>
+
+- **[Rentals](LLM-Suite-vast-ai#auto-stop)**
+  - The hard cap also stops a rental that is stuck in starting.
+  - The app says when vast.ai ignored a stop, and when its list of rentals or the saved key cannot be read.
+- **[Chats](LLM-Suite-Chat#chats)**
+  - A reply is saved about every 2 seconds while it is written, so a crash no longer loses all of it.
+  - Closing the app saves chats and the reply being written, and asks first when something could not be saved.
+  - A reply written without your [document folders](LLM-Suite-Chat#document-folders-0800) says why they were not searched.
+- **[Memory estimates](LLM-Suite-Loading-Models#memory-estimate)** count one window per parallel request for sliding-window models (such as Gemma 3). A projector or draft model set to the CPU counts as RAM.
+- **[Function triage](LLM-Suite-Reverse-Engineering#function-triage)** keeps what is done when a call fails part way, and the next call goes on from there. Programs not ranked for 30 days are removed.
+- **Speed**: the chat list, [My Models](LLM-Suite-Model-Library) and the sessions on the Reverse Engineering page build their rows as you scroll. The window opens a little sooner from the second start on.
+- **[API server](LLM-Suite-Local-API-Server#access-and-security)**
+  - Without an API key, other computers can no longer change the practice kit folder, practice tasks or reverse-engineering sessions.
+  - A web page or another computer cannot make it open an address on your PC or local network.
+
+</details>
 
 <details>
 <summary>Versions 0.104.0 to 0.109.4</summary>
