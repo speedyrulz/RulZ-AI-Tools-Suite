@@ -28,6 +28,8 @@ function mediaUrls(v: unknown): string[] {
 function ownNetwork(): BlockList {
   const own = new BlockList()
   for (const a of Object.values(os.networkInterfaces()).flatMap((list) => list ?? [])) {
+    // Refused already. In this list ::1 would also stand for every IPv4 address (Node compares those as ::ffff:a.b.c.d).
+    if (isPrivateAddress(a.address)) continue
     if (a.family === 'IPv6') own.addSubnet(a.address, 64, 'ipv6')
     else own.addAddress(a.address)
   }

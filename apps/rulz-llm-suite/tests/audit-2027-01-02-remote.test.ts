@@ -25,6 +25,9 @@ let dir = ''
 beforeEach(() => void (dir = mkdtempSync(join(tmpdir(), 'rulz-audit-remote-'))))
 afterEach(() => rmSync(dir, { recursive: true, force: true }))
 
+/** An instance as it stands in remote.json. */
+const make0 = () => ({ id: ID, label: LABEL, status: 'running', statusMessage: '', gpuName: 'g', numGpus: 1, gpuRamMiB: 24000, dollarsPerHour: 2, storageDollarsPerHour: null, diskGb: 60, startedAt: null, image: 'i' })
+
 /** A manager over a fake account with one instance. `file` = what remote.json holds at the start. */
 function make(file: unknown) {
   const h = {
@@ -32,6 +35,7 @@ function make(file: unknown) {
     calls: [] as string[],
     listed: true,
     keyError: '',
+    keyGate: null as Promise<void> | null,
     inst: { id: ID, label: LABEL, status: 'loading', statusMessage: '', gpuName: 'g', numGpus: 1, gpuRamMiB: 24000, dollarsPerHour: 2, storageDollarsPerHour: null, diskGb: 60, startedAt: null, image: 'i', intended: 'running', routes: [] } as VastInstanceDetail
   }
   const statePath = join(dir, 'remote.json')
@@ -50,7 +54,9 @@ function make(file: unknown) {
     disconnect: () => undefined
   } as unknown as RentalOps
   const secrets = {
+    setVastKey: async () => undefined,
     vastKey: async () => {
+      if (h.keyGate) await h.keyGate
       if (h.keyError) throw new Error(h.keyError)
       return { value: 'k', source: 't' }
     },
@@ -122,13 +128,13 @@ describe('a rental that never gets past loading', () => {
 
 describe('a rental that starts again with a time limit that has passed', () => {
   const saved = (rentalStatus: string, capAt: number) => ({ version: 1, settings: {}, intents: [], rentals: [{ inst: make('').inst, origin: 'app', rentalStatus, autoStop: AUTO, periodStart: capAt - 7_200_000, capAt, lastUsedAt: T0, spentAt: T0 }] })
-  /** It loads: nothing is stopped for three minutes, as the first look at it can change the limits. Then they count. */
+  /** It loads: nothing is stopped for a quarter of an hour, as the first look at it can change the limits. Then they count. */
   const waits = async (h: ReturnType<typeof make>): Promise<void> => {
     h.inst.status = 'loading'
-    for (let i = 0; i < 3; i++) await h.step(60_000)
+    for (let i = 0; i < 15; i++) await h.step(60_000)
     expect(h.rental().rentalStatus).toBe('starting')
     expect(h.calls).toEqual([])
-    for (let i = 0; i < 5; i++) await h.step(60_000)
+    for (let i = 0; i < 10; i++) await h.step(60_000)
     expect(h.calls).toContain('stop')
   }
 
@@ -154,6 +160,136 @@ describe('a rental that starts again with a time limit that has passed', () => {
     h.listed = true
     await waits(h)
   })
+})
+
+describe('a rental that was running and now loads, with its time limit passed meanwhile', () => {
+  const running = async (h: ReturnType<typeof make>): Promise<void> => {
+    h.inst.status = 'running'
+    await h.m.load()
+    await h.step(10_000)
+    await h.step(10_000)
+    expect(h.rental()).toMatchObject({ rentalStatus: 'running', ssh: { state: 'ok' } })
+  }
+  const list = { version: 1, settings: {}, intents: [], rentals: [{ inst: make0(), origin: 'app', rentalStatus: 'running', autoStop: AUTO, periodStart: T0 - 3_600_000, capAt: T0 + 3_600_000, lastUsedAt: T0, spentAt: T0 }] }
+
+  it.each(['slept', 'offline', 'no status'])('is not stopped while it starts again (%s)', async (how) => {
+    const h = make(list)
+    await running(h)
+    if (how !== 'slept') {
+      h.inst.status = how === 'offline' ? 'offline' : 'unknown'
+      await h.step(61_000)
+      expect(h.rental().rentalStatus).toBe('unknown')
+    }
+    h.t += 2 * 3_600_000
+    h.inst.status = 'loading'
+    for (let i = 0; i < 10; i++) await h.step(60_000)
+    expect(h.rental().rentalStatus).toBe('starting')
+    expect(h.calls).toEqual([])
+    for (let i = 0; i < 15; i++) await h.step(60_000)
+    expect(h.calls).toContain('stop')
+  })
+})
+
+describe('a rental that vast.ai says nothing about', () => {
+  it('is stopped at its time limit, can be stopped by hand, and an ignored stop is told', async () => {
+    const h = await loading()
+    const cap = h.rental().capAt!
+    h.inst.status = 'unknown'
+    for (let i = 0; i < 3; i++) await h.step(60_000)
+    expect(h.rental().rentalStatus).toBe('unknown')
+    expect(rentalActions(h.rental())).toMatchObject({ stop: true, destroy: true })
+    h.t = cap
+    for (let i = 0; i < 30 && !h.calls.length; i++) await h.step(60_000)
+    expect(h.calls).toEqual(['stop'])
+    for (let i = 0; i < 3; i++) await h.step(60_000)
+    expect(h.rental().error).toMatch(/does not say whether it stopped, although a stop was sent/)
+  })
+
+  it('an offline one is left alone', async () => {
+    const h = await loading()
+    const cap = h.rental().capAt!
+    h.inst.status = 'offline'
+    for (let i = 0; i < 3; i++) await h.step(60_000)
+    expect(rentalActions(h.rental())).toMatchObject({ stop: false })
+    h.t = cap
+    for (let i = 0; i < 30; i++) await h.step(60_000)
+    expect(h.calls).toEqual([])
+  })
+})
+
+it('"Stop and quit" also stops one that vast.ai says nothing about', async () => {
+  const h = await loading()
+  h.inst.status = 'unknown'
+  for (let i = 0; i < 3; i++) await h.step(60_000)
+  expect(h.rental().rentalStatus).toBe('unknown')
+  expect(await h.m.stopAllForQuit()).toEqual([])
+  expect(h.calls).toEqual(['stop'])
+})
+
+it('a rental that was sent a stop before the app closed, and was started again since, is given time to load', async () => {
+  const h = make({ version: 1, settings: {}, intents: [], rentals: [{ inst: make0(), origin: 'app', rentalStatus: 'stopping', autoStop: AUTO, periodStart: T0 - 9 * 3_600_000, capAt: T0 - 7 * 3_600_000, lastUsedAt: T0 - 8 * 3_600_000, spentAt: T0 - 7 * 3_600_000, stopRequestedAt: T0 - 7 * 3_600_000 }] })
+  await h.m.load()
+  for (let i = 0; i < 15; i++) await h.step(60_000)
+  expect(h.calls).toEqual([])
+  for (let i = 0; i < 10; i++) await h.step(60_000)
+  expect(h.calls).toContain('stop')
+})
+
+it('a rental without a time limit that keeps loading says so on its card, until it runs', async () => {
+  const h = await loading()
+  await h.m.setAutoStop(ID, { ...AUTO, capHours: null })
+  for (let i = 0; i < 28; i++) await h.step(60_000)
+  expect(h.rental().error).toBeUndefined()
+  for (let i = 0; i < 4; i++) await h.step(60_000)
+  expect(h.rental().error).toMatch(/has been starting for 30 minutes/)
+  h.inst.status = 'running'
+  await h.step(60_000)
+  expect(h.rental().error).toBeUndefined()
+})
+
+it('a stop that vast.ai ignored is still told when the app was closed right after it', async () => {
+  const h = make(withIntent())
+  h.inst.status = 'running'
+  await h.m.load()
+  await h.step(10_000)
+  await h.m.stop(ID, false)
+  await h.m.idle()
+  const again = h.start()
+  await again.load()
+  for (let i = 0; i < 3; i++) await h.step(61_000, again)
+  expect(again.state().rentals[0].error).toMatch(/still running although a stop was sent/)
+  // Kept over a status that changes for a moment.
+  h.inst.status = 'loading'
+  await h.step(61_000, again)
+  h.inst.status = 'running'
+  await h.step(61_000, again)
+  expect(again.state().rentals[0].error).toMatch(/still running although a stop was sent/)
+})
+
+it('a rental of the app that was removed while it was not listed keeps limits when it is attached again', async () => {
+  const h = make(withIntent())
+  h.inst.status = 'running'
+  await h.m.load()
+  await h.step(10_000)
+  h.listed = false
+  for (let i = 0; i < 4; i++) await h.step(61_000)
+  expect(h.rental().rentalStatus).toBe('gone')
+  await h.m.detach(ID)
+  h.listed = true
+  const again = h.start()
+  await again.load()
+  await again.attach(ID)
+  expect(again.state().rentals[0]).toMatchObject({ origin: 'app', autoStop: { enabled: true, capHours: 12 } })
+})
+
+it('a lost rent that ran for days without limits gets its time limit from now', async () => {
+  const attached = { inst: make0(), origin: 'attached', rentalStatus: 'running', autoStop: { enabled: false, idleMinutes: 30, capHours: null, apiCountsAsUse: false }, periodStart: T0 - 50 * 3_600_000, spentAt: T0 }
+  const h = make({ ...withIntent(), rentals: [attached] })
+  h.inst.status = 'running'
+  await h.m.load()
+  for (let i = 0; i < 3; i++) await h.step(10_000)
+  expect(h.rental().origin).toBe('app')
+  expect(h.rental().capAt!).toBeGreaterThan(h.t + 3_600_000)
 })
 
 describe('a damaged list of rentals', () => {
@@ -197,6 +333,42 @@ describe('a damaged list of rentals', () => {
     await h.m.load()
     await h.m.attach(ID)
     expect(h.rental()).toMatchObject({ origin: 'attached', autoStop: { enabled: false } })
+  })
+
+  it('is saved before anything else is read, so an app that ends right then still tells', async () => {
+    const h = make('{"version":1,"rentals":[{"inst":')
+    h.keyGate = new Promise(() => undefined)
+    void h.m.load()
+    await expect.poll(() => readdirSync(dir).includes('remote.json') && readFileSync(h.statePath, 'utf8')).toMatch(/was damaged/)
+  })
+
+  it('is looked for again when the key of another account is given', async () => {
+    const h = make('{"version":1,')
+    h.inst.status = 'running'
+    h.listed = false
+    await h.m.load()
+    await h.step(61_000)
+    expect(h.m.state().error).toMatch(/on the account of the key in use/)
+    h.listed = true
+    await h.m.setVastKey('other')
+    await h.step(61_000)
+    expect(h.m.state().error).toContain(LABEL)
+    expect(quitQuestion(h.m.quitSummary())).not.toBeNull()
+  })
+
+  it('still names a rental that only the account of the earlier key shows', async () => {
+    const h = make('{"version":1,')
+    h.inst.status = 'running'
+    await h.m.load()
+    await h.step(61_000)
+    expect(h.m.state().error).toContain(LABEL)
+    h.listed = false
+    await h.m.setVastKey('other')
+    await h.step(61_000)
+    expect(h.m.state().error).toContain(LABEL)
+    h.listed = true
+    await h.m.attach(ID)
+    expect(h.m.quitSummary().unsure).toEqual([])
   })
 
   it('asks nothing at quit once the account shows no missing rental', async () => {
@@ -293,6 +465,7 @@ describe('the saved vast.ai key', () => {
     // The token only says what may be downloaded: another one does no harm.
     expect((await bad.hfToken())?.value).toBe('hf_environment')
     await expect(store({ text: '{"vast":' }).vastKey()).rejects.toThrow(/damaged/)
+    await expect(store({ text: '' }).vastKey()).rejects.toThrow(/damaged/)
   })
 
   it('gives way to another key once it is forgotten', async () => {

@@ -75,7 +75,8 @@ export class SecretStore implements Secrets {
     } catch {
       return { keys, vastProblem: `The saved vast.ai API key could not be read, maybe because another program has ${this.deps.filePath} open. No other key is used in its place. Try again in a moment.` }
     }
-    if (!text) return { keys, vastProblem }
+    // An empty file is a damaged one: a key was saved in it.
+    if (text === null) return { keys, vastProblem }
     try {
       const raw = JSON.parse(text) as Record<string, unknown>
       for (const k of ['vast', 'hf'] as const) {

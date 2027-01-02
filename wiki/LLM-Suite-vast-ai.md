@@ -78,6 +78,8 @@ Before either stop, a 60-second countdown with **Keep running** appears. The top
 
 - An **attached** instance has no limits unless you switch them on.
 - The hard cap also stops a rental made in the app that never gets past starting (0.115.0). The idle limit counts only once it runs.
+- One that starts again outside the app, or that vast.ai does not list for a while, is given up to 20 minutes to come up before an old hard cap stops it (0.115.0).
+- A rental that has been starting for 30 minutes says so on its card (0.115.0).
 - The app does not stop an idle instance while a GPU on it is busy with something else.
 - Quitting the app asks what to do with running instances. Since 0.95.11 it also warns when a rent request got no clear answer, or when vast.ai does not say whether a rental is running. The app can't stop those itself: **check vast.ai**, because they may cost money.
 
@@ -268,7 +270,7 @@ Fixes for the common problems, such as a model that the rental's llama.cpp build
 - **The host key of the instance has changed** — the connection is refused because the instance answers with another key than before. If you expected that (vast.ai rebuilt the instance, for example), press **Forget host key** on the card (0.95.2); the app then connects and remembers the new key. Otherwise destroy the instance.
 - **An instance still shows after Destroy** — it stays in the list until vast.ai no longer reports it. Check the website if it does not go away.
 - **"It is still starting although a stop was sent"** (or *still running*) — vast.ai did not carry out the stop within two minutes. Press **Stop** or **Destroy** again, and check the website: it may still cost money (0.115.0).
-- **The list of rentals was damaged** — the app keeps the old file and names the rentals on your account that are missing from the list. Attach them here, or stop them on vast.ai. An attached one is the app's own rental again, with the usual limits counted from then: 12 hours, and 30 minutes idle (0.115.0).
-- **"vast.ai does not list this instance on the account of the key in use"** — it was probably destroyed. If it belongs to another vast.ai account, **it may still run and cost money**: check that account on the website. Remove it from the list once you are sure.
+- **The list of rentals was damaged** — the app keeps the old file and names the rentals on your account that are missing from the list. Attach them here, or destroy them on vast.ai. An attached one is the app's own rental again, with the usual limits counted from then: 12 hours, and 30 minutes idle (0.115.0). Leave an instance alone that another PC with the app uses: it would get these limits too.
+- **"vast.ai does not list this instance on the account of the key in use"** — it was probably destroyed. If it belongs to another vast.ai account, **it may still run and cost money**: check that account on the website. Remove it from the list once you are sure. Attached again later, it is the app's own rental with the usual limits.
 
 </details>

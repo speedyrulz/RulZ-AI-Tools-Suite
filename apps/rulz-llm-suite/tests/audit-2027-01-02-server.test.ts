@@ -263,7 +263,8 @@ describe('a picture named by a web address', () => {
     const { ask, fromNetwork } = await run()
     fromNetwork()
     vi.spyOn(os, 'networkInterfaces').mockReturnValue({
-      wan: [{ address: '8.8.4.4', family: 'IPv4' }, { address: '2600:1700:1:2::10', family: 'IPv6' }]
+      lo: [{ address: '127.0.0.1', family: 'IPv4' }, { address: '::1', family: 'IPv6' }],
+      wan: [{ address: 'fe80::1', family: 'IPv6' }, { address: '8.8.4.4', family: 'IPv4' }, { address: '2600:1700:1:2::10', family: 'IPv6' }]
     } as never)
     for (const host of ['8.8.4.4', '[2600:1700:1:2::10]', '[2600:1700:1:2:aaaa::1]']) expect(await ask(image(`http://${host}/a.png`)), host).toBe(403)
     for (const host of ['8.8.8.8', '[2600:1700:1:3::1]']) expect(await ask(image(`http://${host}/a.png`)), host).toBe(200)
