@@ -113,6 +113,8 @@ const LOOKS_APART_MS = MINUTE
 const DOWN_MS = 30 * MINUTE
 /** vast.ai has said so this recently that the rental runs; without that it may be this PC that has no internet. */
 const VAST_FRESH_MS = 2 * MINUTE
+/** An upload got further this recently: the rental can be reached. */
+const UPLOAD_MOVES_MS = 5 * MINUTE
 /** A connection that holds for less than this is no return: each short one would give it the whole time again. */
 const BACK_MS = 2 * MINUTE
 const ASK_AFTER_WORK_MS = 2 * MINUTE
@@ -2305,7 +2307,8 @@ export class RentalManager implements RentalService, RentalDirectory {
   private watchDown(rec: RentalRecord, passed: number): void {
     this.backMs = this.link.connected ? this.backMs + Math.max(0, passed) : 0
     if (rec.phase !== 'ready' || this.backMs >= BACK_MS) this.downMs = 0
-    else if (!this.link.connected && passed <= LOOKS_APART_MS && !isDown(this.vastStatus) && this.now() - this.vastAt <= VAST_FRESH_MS) this.downMs += Math.max(0, passed)
+    // An upload that gets on shows that it is there; on a slow line it can leave no room for an answer of ComfyUI.
+    else if (!this.link.connected && this.now() - this.loras.movedAt > UPLOAD_MOVES_MS && passed <= LOOKS_APART_MS && !isDown(this.vastStatus) && this.now() - this.vastAt <= VAST_FRESH_MS) this.downMs += Math.max(0, passed)
   }
 
   private tooLongDown(rec: RentalRecord): boolean {
@@ -2353,6 +2356,7 @@ export class RentalManager implements RentalService, RentalDirectory {
       if (this.canSsh(rec) && now >= link.nextSshAt) void this.job('work', () => this.work(rec, link))
       this.keepAlive(rec, link)
       this.watchDown(rec, passed)
+      if (rec.phase === 'ready' && link.connected && passed <= LOOKS_APART_MS) this.loras.passed(Math.max(0, passed))
       this.askStep(rec)
       if (now - this.savedAt >= SAVE_EVERY_MS) this.save()
     }
