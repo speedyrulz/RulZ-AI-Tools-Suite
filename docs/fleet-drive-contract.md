@@ -139,8 +139,8 @@ The probe uses small files of its own in the app's folder, removes them, and pri
 If 1 fails, the direct route does not work without a login on the rental. No access token is ever sent there instead: the
 user decides again.
 
-Not in this version: getting files back from Drive inside the app, the classic UI, and removing Drive files when a run is
-removed.
+Not in this version: the classic UI, and removing Drive files when a run is removed. Getting files back from Drive inside
+the app came later: see `drive-to-rentals-contract.md`.
 
 Result, 2026-12-26, a real account: all six passed (4 at the first look; 6 after 5 seconds).
 
