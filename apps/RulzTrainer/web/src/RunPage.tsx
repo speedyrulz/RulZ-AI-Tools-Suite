@@ -19,7 +19,7 @@ import { openRunInTrain } from './trainActions'
 import type { MapsAnswer } from './mapsModel'
 import { Dialog, MenuItem, PopMenu, StateBadge } from './ui'
 import * as I from './icons'
-import { ApiError, runPath, sendJson } from './api'
+import { runPath, sendJson } from './api'
 import { COMPARE_READY, compareHref, replaceRunAddress, RUNS_HREF, runHref, View, VIEWS, VIEW_LABEL } from './route'
 import { navigate } from './nav'
 import { placeHref } from './router'
@@ -122,7 +122,7 @@ export function RunPage({ id, view }: { id: string; view: View }) {
       toast(r?.message ?? (what === 'stop' ? 'Stop requested. The LoRA is saved after the current step.' : 'The process was killed (no final save).'))
     } catch (e) {
       setBusy(null)
-      toast(e instanceof ApiError ? e.message : 'The request failed', 'error')
+      toast(e instanceof Error ? e.message : 'The request failed', 'error')
     }
   }
 
@@ -130,7 +130,7 @@ export function RunPage({ id, view }: { id: string; view: View }) {
     fn().then(() => {
       toast(done)
       if (leave) navigate(RUNS_HREF)
-    }, (e: unknown) => toast(e instanceof ApiError ? e.message : 'The request failed', 'error'))
+    }, (e: unknown) => toast(e instanceof Error ? e.message : 'The request failed', 'error'))
   }
   const moreItems = useMemo(() => {
     const items: MenuItem[] = []
@@ -145,7 +145,7 @@ export function RunPage({ id, view }: { id: string; view: View }) {
       items.push({
         label: 'Make report', icon: 'FileText', disabled: isLive, note: isLive ? 'Not while it is running' : undefined, onClick: () => {
           toast('Making the report. This can take a minute.')
-          fleetCalls.report(new KeyHolder(), key).then((r) => watchReport(r.job), (e: unknown) => toast(e instanceof ApiError ? e.message : 'The request failed', 'error'))
+          fleetCalls.report(new KeyHolder(), key).then((r) => watchReport(r.job), (e: unknown) => toast(e instanceof Error ? e.message : 'The request failed', 'error'))
         }
       })
       if (!isLive) items.push({ sep: true, label: '' }, { label: 'Forget', icon: 'EyeOff', onClick: () => setFdlg('forget') }, { label: 'Remove with downloaded files', icon: 'Trash', danger: true, onClick: () => setFdlg('removefiles') })
@@ -184,7 +184,7 @@ export function RunPage({ id, view }: { id: string; view: View }) {
       label: 'Make report', icon: 'FileText', disabled: noFiles || isLive, note: noFiles ? why : isLive ? 'Not while it is running' : undefined, onClick: () => {
         sendJson('POST', runPath(answer.canonical, '/report'))
           .then(() => toast('The run report was made in the run folder.'))
-          .catch((e: unknown) => toast(e instanceof ApiError ? e.message : 'The request failed', 'error'))
+          .catch((e: unknown) => toast(e instanceof Error ? e.message : 'The request failed', 'error'))
       }
     })
     if (canMeasureClarity(answer, state)) {

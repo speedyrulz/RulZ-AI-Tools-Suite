@@ -111,11 +111,11 @@ Every write is atomic (`storage.write_json_atomic`, or the Fleet's way) under it
 | Also (CLI fields) | PCIe generation, GPU max power, has AVX, GPU fraction, machine id, host id |
 
 A card sold as N GB reports a little under N*1000 MB or N*1024: a minimum of N GB is sent as `N*1000*0.98`.
-`external eq false` always. `limit` 1000. Sorts (the site's nine): auto `score desc`, DLPerf/$/hr
-`dlperf_per_dphtotal desc`, DLPerf `dlperf desc`, TFLOPS/$/hr `flops_per_dphtotal desc`, TFLOPS `total_flops desc`,
-price up / down `dph_total`, video RAM `gpu_total_ram desc`, video RAM/$/hr client side.
+`external eq false` always. `limit` 1000. Sorts (the site's nine): auto `score desc`, DLPerf/$/h
+`dlperf_per_dphtotal desc`, DLPerf `dlperf desc`, TFLOPS/$/h `flops_per_dphtotal desc`, TFLOPS `total_flops desc`,
+price up / down `dph_total`, video RAM `gpu_total_ram desc`, video RAM/$/h client side.
 
-`default_filters()`: on-demand, 1 GPU, 200 GB, 98%, verified, 24 GB+ per GPU, 500 Mbps down, DLPerf/$/hr.
+`default_filters()`: on-demand, 1 GPU, 200 GB, 98%, verified, 24 GB+ per GPU, 500 Mbps down, DLPerf/$/h.
 `clean_filters(raw) -> dict` forces every value into range and drops unknown keys; `search_body(filters, template)`;
 `client_side(offers, filters)`; `gpu_names(api)` and the country list come from a live wide search, cached a day, with
 a built-in fallback list.

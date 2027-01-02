@@ -319,8 +319,9 @@ where the dataset's row says nothing; with several datasets only the rows count.
 in a run started from the page. A run you resume keeps the joined word it was trained on: the log says so.
 
 A trigger that already ends in a class word, such as `gweltman`, is used as written. But `emmaroman` only happens to end in
-"man": when most captions open with another class (`emmaroman, a woman in red`), it trains as `emmaromanwoman`. A class you
-set yourself wins over the captions.
+"man": when most captions open with another class (`emmaroman, a woman in red`), it trains as `emmaromanwoman`. One odd
+caption is not enough: they must be more than a third of the captions with the trigger. A class you set yourself wins over
+the captions.
 
 Measured by Fizgig; not yet measured on RulZ AI Trainer's own runs.
 

@@ -96,7 +96,9 @@ For another PyTorch build, pass its index URL as the first argument, e.g.
 **Manual**
 
 ```bash
+pip install "torch>=2.9" torchvision --index-url https://download.pytorch.org/whl/cu128
 pip install -r requirements.txt
+python scripts/fix_onnxruntime.py   # keeps the GPU build of onnxruntime: face scoring needs it
 ```
 
 Cloud GPUs: see [Running on vast.ai](#running-on-vastai) and [Running on Google Colab](#running-on-google-colab).
@@ -513,8 +515,8 @@ The left rail came with 4.130.0 (a top bar before).
 
 </details>
 
-New to LoRA training? Start on the **Wizard** tab. It sets up a character / person LoRA (or, since 4.19.0, a style or
-an object) in seven short pages:
+New to LoRA training? Start with **Guided** on the **Train** page. In the classic UI (`/classic`) the same help is the
+**Wizard** tab: it sets up a character / person LoRA (or, since 4.19.0, a style or an object) in seven short pages:
 
 1. **Start:** what you are training (character / person, style or object), the job name, the trigger word, and for a
    character what the likeness should cover.
@@ -659,8 +661,8 @@ button then reads *Start the race*.
 </details>
 
 **Dark or light.** The WebUI has a dark look (the default) and a light one. The first time you open it in a browser it
-asks which one you want (*Choose your look*); the sun / moon button at the top right switches between them at any
-time. The choice is kept per browser (its local storage).
+asks which one you want (*Choose a look*); the sun / moon button beside Help switches between them at any time. The
+choice is kept per browser (its local storage).
 
 **The usual path on the Train tab**
 
@@ -673,7 +675,8 @@ time. The choice is kept per browser (its local storage).
    - With a diffusers folder (`model_source: hf`) the button is *Download / verify model* and the folder goes into
      `models/`.
    - PAN 2 has no single files to download: make them once with `scripts/pan2/convert_pan2.py` (see [PAN 2](#pan-2)).
-3. **Start training**. The *Monitor* tab shows progress, loss curve, log tail and sample images.
+3. **Start training**. The run's page under **Runs** (the *Monitor* tab in the classic UI) shows progress, loss curve,
+   log and sample images.
 4. Results: `output/<job>/<job>_<step>.safetensors` (checkpoints) and `output/<job>/<job>.safetensors` (final).
 
 <details><summary>What is checked before the start</summary>
@@ -748,14 +751,17 @@ is what starts the next run, so keep it running.
 - *Kill* pauses the queue; *Stop* goes on to the next run.
 - The queue is kept in `output/_queue.json`. A WebUI restarted with runs waiting and nothing running pauses the queue
   until you *Resume* it.
+- If that file is damaged, the queue starts a new one and a notice says so. The runs that waited are kept in
+  `_queue.unreadable-<time>.json` beside it: add them again, then move or delete that file and the notice goes.
+- While another program holds the file, the notice says that the queue cannot be read, and no waiting run starts.
 
 </details>
 
 ## Notifications and after-queue actions
 
-New in 4.15.0. The *Notifications* button in the Monitor's *Queue* section opens the settings. Add a channel (ntfy, a
-Discord webhook or a generic JSON webhook), paste its URL and pick what it should tell you. *Send a test* checks the
-channel.
+New in 4.15.0. Open **Settings** (the gear) and its *Notifications* card; in the classic UI, the *Notifications* button
+in the Monitor's *Queue* section. Add a channel (ntfy, a Discord webhook or a generic JSON webhook), paste its URL and
+pick what it should tell you. Send a test message to check the channel.
 
 **The URLs are secrets.** The channels are saved in `.rulz_settings.json` in the app folder (kept out of git), so do
 not share that file.
@@ -763,7 +769,9 @@ not share that file.
 <details><summary>What a channel can tell you, and what is sent</summary>
 
 - **On this PC:** a run finished, failed, was stopped or is getting slower, an automatic LoRA test finished or failed,
-  or the queue ran empty.
+  the queue ran empty, or the queue paused because a run could not start.
+- **On a rented instance:** it could not stop itself after its runs, so it goes on billing.
+- A new channel has the last two ticked. A channel you saved before they existed keeps its own list: tick them there.
 - **On vast.ai:** a run finished, failed, was lost or was continued after an interruption, a run could not be started,
   an instance went down, a watch you set went off, a send needs you.
 - **Spend:** your daily budget was passed, or the credit is running low.
@@ -1205,6 +1213,12 @@ left in the queue, the instance stops itself. The GPU's billing ends, but **the 
   instance); the WebUI only ever sends "stop".
 - The switch is kept in `output/_autostop.json` and is switched off before the stop is sent, so a restarted instance
   does not stop again.
+- If the stop fails, it is tried again after 1, 2, 5 and 10 minutes, then every 10 minutes. A channel with *A vast.ai
+  instance could not stop itself after its runs* ticked is told once. A WebUI that restarts in that time goes on
+  trying. Only when it cannot read when the instance started do the tries end, so stop the instance on vast.ai then.
+- If vast.ai accepts the stop but the instance is still on after a minute, the switch shows on again and counts down to
+  the next request: ten minutes after the last one, with nothing running or waiting. The owner is told once. Switching
+  it off or **Kill** ends it, and the next start of the instance never stops because of it.
 - The queue and the switch work with no browser open.
 
 </details>
@@ -1297,7 +1311,7 @@ your ssh key on your vast.ai account (the rent dialog can add it). Nothing of th
 *Not tried yet on a real rental: it was built and tested against stand-ins, with only the reading calls (search,
 credit, templates, instances) run against vast.ai.*
 
-**Rent GPUs tab**
+**Renting GPUs** (the **GPUs** page; in the classic UI the **Rent GPUs** tab)
 
 - **Credit**: what is left, what bills now per hour and when the credit runs out at that rate.
 - **Spend** (new in 4.20.0): what your rentals cost today, over the last 7 days and the last 30, per instance and per
@@ -1363,9 +1377,10 @@ credit, templates, instances) run against vast.ai.*
 
 </details>
 
-**Run on: This PC | vast.ai**, beside the buttons on Train, Dataset and Monitor and on the wizard's last page, turns
-the red button into **Send to vast.ai**. The dialog asks where (a running instance, a stopped one it starts, or a new
-one), then lists what goes up and what it costs.
+**Send to vast.ai** is a button beside the start button on the Train page. In the classic UI, **Run on: This PC |
+vast.ai**, beside the buttons on Train, Dataset and Monitor and on the wizard's last page, turns the red button into
+it. The dialog asks where (a running instance, a stopped one it starts, or a new one), then lists what goes up and what
+it costs.
 
 One send goes through these steps:
 
@@ -1808,6 +1823,7 @@ An interrupted copy or upload leaves a picture cut off halfway. Its header is wh
 - The check reads each new picture once more. Measured on a 4-core CPU, one picture at a time: 94 ms for a 12-megapixel
   JPEG, 46 ms for a 1024 px PNG, shared over up to eight threads.
 - Damage that still decodes is not found: a JPEG or WebP with wrong bytes in the middle opens with wrong colours.
+- Large photos train: a phone's 200-megapixel photo is read. Only a picture of 420 megapixels or more is refused.
 - A picture whose header cannot be read is left out with a warning by the scan, as before, whatever the setting. A
   control picture without a readable header counts as unreadable instead: it stops the run, or its pair is left out with
   the switch on.
@@ -3366,6 +3382,18 @@ module_dropout: 0.1             # 0 = off (0 to 0.9). 0.1 to 0.3 is the range to
 
 ## Samples and monitoring
 
+**Two notices about the run** can stand above the Monitor's charts (in the new UI, on the run's page).
+
+<details><summary>What the two notices say</summary>
+
+- **Settings that are off or have no effect**, and why. For example: `body_loss_weight` without person masks, an
+  identity loss that did not load, or `lora_dropout` with an adapter it does not act on. The training goes on without
+  them.
+- **Something failed while the training goes on:** a save, a probe or a round of samples. The notice goes away once the
+  same job works again. `train.log` has the details.
+
+</details>
+
 - `sample_seed` is the seed of the first prompt; with `sample_walk_seed` each further prompt uses seed + 1.
 - A prompt line that ends in `--seed 77` (also `--seed=77` or kohya's `--d 77`) renders on seed 77 at every sample point
   instead, so a prompt with the trigger word and the same prompt without it can share a seed; the other prompts keep the
@@ -3512,7 +3540,7 @@ sample captions.
 
 **Add a training dataset** (since 3.49.0), under each reference field on the Likeness section and in the wizard, lists
 the datasets ticked for the run and adds the chosen one's folder as a new line (a folder counts as all its images), so
-you need not type its path; typed paths work as before:
+you need not type its path. Typed paths still work.
 
 <details><summary>How each score is measured</summary>
 
@@ -4099,6 +4127,9 @@ weight average used).
   (4.141.0) has the step-up follow the held-out photos: the sweeps then read at the highest resolution throughout.
 - A resumed run reads `region_sweep.json` back; without one its first sweep is of the already trained model and the log
   says so.
+- A resume from an older step drops the sweeps after that step, with the best score and the patience they counted. The
+  log says how many. If every saved sweep is later, the sweeps start again. The region watch does the same with its
+  epochs, readings and steering weights. Their `.jsonl` files lose the later lines when the first new one is written.
 - Output: `region_sweep.jsonl` (one line per sweep), the Monitor's Region watch section (a sweep line, and the sweeps'
   contrast beside the training steps' in the table).
 
@@ -4223,7 +4254,8 @@ Heatmaps over a few training pictures that show where training is going right or
 port of [Fizgig's training maps](https://github.com/shootthesound/Fizgig/blob/master/docs/TRAINING_MAPS.md)
 (Apache-2.0). They only observe: nothing about training changes with them on.
 
-Turn on **Training maps** (Train tab, Likeness section, or `training_maps: true`).
+Turn on **Training maps** (Train, *Previews and saving*; in the classic UI the Likeness section; or
+`training_maps: true`).
 
 - `training_maps_images` pictures (3 by default; at least one per dataset, plus one of LoRA Isolation's side-by-side
   pairs when the run has them, always the same ones for the same dataset).
@@ -4369,7 +4401,7 @@ Nov 2026.
     ([keel-optimizer.md](docs/keel-optimizer.md)).
   - Measured here once, on Qwen-Image 2.1 with a rank-32 LoRA: level with adamw8bit on every likeness score at about
     twice the time per step ([test results](docs/experimental-test-results.md#qwen-image-21-optimizers-and-oft)), so the
-    Wizard keeps recommending adamw8bit.
+    Wizard keeps recommending adamw8bit for most characters.
 - **Memory.** One fp32 momentum per weight: less than `adamw`, a little more than `adamw8bit`.
   - Matrices of the same shape are orthogonalized together in batched multiplies (a LoRA's hundreds of small matrices
     one at a time made the optimizer step the slow part), at most `2^26` numbers at a time, so a full fine-tune's large
@@ -4413,8 +4445,8 @@ Never run in a real training here: race `normuon` against `muon` and `adamw8bit`
 AdamW's at the same rate on a LoRA-shaped toy, so an AdamW-sized rate can overtrain: Fizgig uses 5e-5, and RulZ AI
 Trainer warns above 1e-4.
 
-A full fine-tune refuses it (use `adafactor`). The Wizard never picks it: it is only a choice. Race it against
-`adamw8bit` before relying on it.
+A full fine-tune refuses it (use `adafactor`). The Wizard picks it at 5e-5 for a style on most models (see *A style
+trains on CAME at 5e-5* above), not for a character. Race it against `adamw8bit` before relying on it.
 
 <details><summary>How it works, memory and source</summary>
 
@@ -4683,8 +4715,8 @@ measured, so watch the lr in the log.
 
 </details>
 
-Whether either beats adamw8bit on the likeness probes is not measured, so the Wizard keeps recommending adamw8bit; race
-them (`race` rows with `optimizer`).
+Whether either beats adamw8bit on the likeness probes is not measured, so the Wizard recommends adamw8bit for most
+characters (Automagic 3 for one on Ideogram 4); race them (`race` rows with `optimizer`).
 
 A reasonable start:
 
@@ -4945,8 +4977,8 @@ Not raced yet: race it against `keel5` and `automagic3` before relying on it (`d
 All of it can be raced.
 
 Against adamw8bit on one small Krea 2 set, the first Keel (on Automagic 4) repeated a face gain on two seeds but not a
-body gain, so the Wizard keeps recommending adamw8bit. [Results](docs/experimental-test-results.md) for this and the
-other experimental settings.
+body gain, so the Wizard keeps recommending adamw8bit for most characters, and never Keel.
+[Results](docs/experimental-test-results.md) for this and the other experimental settings.
 
 <details><summary>Which settings can be raced, and resuming under another optimizer</summary>
 
@@ -5102,8 +5134,9 @@ In the Wizard, *Character / person* then asks how much of the person the likenes
 | Body focus | 1.5 / 3 | 30% / 70% | face + bust | both |
 | Body only | 1 / 3 | 0 / 100% | none | body only (no face references) |
 
-The curriculum is on for the three in the middle. The wizard also recommends the adapter (OFT for a person on Krea 2, a LoRA otherwise),
-block swap for a card the model does not fit, LoRA Isolation, the look warm-up and how many checkpoints to keep.
+The curriculum is on for the three in the middle. The wizard also recommends the adapter (OFT for a person on Krea 2,
+LoKr factor 4 for one on Ideogram 4, a LoRA otherwise), block swap for a card the model does not fit, LoRA Isolation,
+the look warm-up and how many checkpoints to keep.
 
 ### Experimental: direct identity loss
 
@@ -5736,6 +5769,9 @@ each learned on its own fades. Untested on this trainer: compare by eye too.
     LoRA; a PSOFT run's files are plain LoRA files and soup exactly at rank 0, the soup's metadata does not say
     PSOFT); OFT, DoRA and GLoRA change the weights through the base weights, so they cannot be averaged from the files
     alone.
+  - A LoCon file (one that also trains convolutions larger than 1 x 1) is refused, and the message names the file and
+    the layer.
+  - A file that fits no layer of the run's model stops a probe-picked soup or a noise check before anything renders.
 - **Rank** (`soup_rank`, 32): the average of three rank-16 LoRAs has rank up to 48. `0` saves it exactly (LoRA files
   only: the factors side by side); a rank keeps the directions the files share and drops the ones only one has (an
   SVD, the full fine-tune's extraction).
@@ -5962,7 +5998,8 @@ probes.
   the factors (musubi-tuner averages the up and down matrices as they are, which is not the average of their
   products).
   - The result is saved at the inputs' rank, which keeps nearly all of it for checkpoints of one run (the report's
-    "kept" share). `--rank 0` saves it exactly, at the sum of the inputs' ranks. LoRA and LoKr files; not OFT or DoRA.
+    "kept" share). `--rank 0` saves it exactly, at the sum of the inputs' ranks. LoRA and LoKr files; not OFT, DoRA
+    or LoCon.
     The newest file's metadata (base model, config) is kept.
 - **The report** gives each file's weight and the step the average sits near (the weighted mean step).
 
@@ -6996,6 +7033,8 @@ quality gain above 8).
 <details><summary>Settings, file format and where it loads</summary>
 
 - `lora_rank`, `lora_alpha`, `lora_plus_ratio` and `lora_dropout` are LoRA-only; a LoKr layer's scale is 1.
+  - `lora_dropout` acts on LoRA, OFT + LoRA, LoRA + LoKr, OFT + LoRA + LoKr, DeLoRA and PSOFT. With LoKr, LoHa, GLoRA,
+    OFT, BOFT and OFT + LoKr it does nothing, and the run says so. HRA refuses it.
 - Saved keys are LyCORIS: `<stem>.lokr_w1`, `.lokr_w2`, `.alpha` (1.0), with the family's usual stems
   (`transformer.<module>` for the families saved in the diffusers / PEFT layout, FIBO 2.0, Krea 2 and Qwen-Image 2.1;
   `diffusion_model.<module>` for the others).
@@ -7549,6 +7588,10 @@ Unmeasured here. Its parts:
      **Subject is a** (`isolation_class`), else from the captions' "<trigger>, a [young] man". When the tokenizer splits
      the joined word so the class word is no longer a whole token (`zk | re | ab | oy`), the log warns: a trigger ending
      in a consonant cluster joins better.
+   - A trigger that already ends in a class word (`gweltman`) is used as written. When most captions open with another
+     class (`emmaroman, a woman in red`), the ending is chance and it is joined as usual (`emmaromanwoman`). One odd
+     caption is not enough: they must be more than a third of the captions with the trigger. A class you set yourself
+     wins over the captions.
 4. **Side-by-side pairs.** Each person gets `isolation_pairs` (16) 1024 x 512 pictures: one of their photos, cropped
    around the face, next to one of 32 generated strangers (8 ethnicities, men and women, 20s to 50s;
    ShootTheSound/fizgig-multi-person-strangers, CC BY 4.0, pinned, downloaded once into `models/`), side at random,
@@ -8010,8 +8053,9 @@ of your own) without first making a merged checkpoint.
 - **What it does.** Each listed LoRA is added to the model's own weights as the model loads, before it is quantized,
   in list order, each at its own strength. Nothing is written to disk. It is on for training, for samples and for the
   likeness probes, on this PC and on vast.ai alike, for every model family.
-- **How to use it.** Train tab, Model section, "Merge LoRAs into the model": press "Add a LoRA", pick the file, set
-  the strength (-10 to 10, default 1.0), and use the arrows to reorder or the cross to remove a row.
+- **How to use it.** Train page, Adapter section, "Merge LoRAs before training" (classic UI: LoRA section, "Merge LoRAs
+  into the model"): press "Add a LoRA", pick the file, set the strength (-10 to 10, default 1.0), and use the arrows to
+  reorder or the cross to remove a row.
   - For Wan 2.2 A14B each row also picks the high-noise expert, the low-noise one or both. In a config file:
     `merge_loras: [{path: style.safetensors, strength: 0.8}, {path: body.safetensors}]` (`expert` is `both`, `high` or
     `low`; the last two only for Wan 2.2 A14B).
@@ -8132,7 +8176,7 @@ it:
 
 </details>
 
-<details><summary>Look consistency filter (faces)</summary>
+<details><summary>Cleaning up a dataset, and ignore areas (new UI)</summary>
 
 **Cleaning up a dataset (new UI).** On a dataset's Pictures tab:
 - **Filter the whole dataset**, not only the page shown: *Caption contains* (any case) and *Show* (All, No caption,
@@ -8173,6 +8217,10 @@ painted area as context around the rest, so this strongly reduces learning it an
   edit pairs (FIBO 2.0) and regularisation pictures do not use masks, and the log says that too. Likeness references
   still read the whole photo.
 - *Not tried yet on a real GPU or a rented instance: tested with small runs on the CPU.*
+
+</details>
+
+<details><summary>Look consistency filter (faces)</summary>
 
 **Look consistency filter** (after Fizgig's), in the opened dataset: finds the pictures whose face drifts from the
 look you want.
@@ -10511,15 +10559,17 @@ python -m rulztrainer.checkrun queue --config my_wan22_14b.yaml --only wan22_14b
 
 - **Not available for Wan 2.2 A14B.** Refused by `capabilities.py` / `runplan.py`:
   - block swap, compile, kept blocks, model split, data parallel
-  - races, remote render, async probes
-  - EMA, fine-tune
+  - races, async probes
+  - fine-tune
   - region weights / watch / steer / sweeps, held-out photos
   - identity loss and alignment, attention localization
   - training maps, Keel face gain, `keel5_fb` / `keel3_fb` / Hull
   - LoRA Isolation, block audit, activation offload, self-training, region and identity features
   - reward steps, and text-embedder training
 
-  Also not available for A14B LoRAs yet: Test LoRAs, Seed soup, Post-hoc EMA and Probe noise check.
+  Skipped without an error, since both are on by default: the weight average (EMA) and remote render.
+
+  Also not available for A14B LoRAs yet: Test LoRAs, Intruder reduction, Seed soup, Post-hoc EMA and Probe noise check.
 
 </details>
 
@@ -10559,6 +10609,9 @@ python -m rulztrainer.checkrun queue --config my_ltx2.yaml --only ltx23_stills,l
   The all-in-one file holds the transformer, video VAE, audio VAE and vocoder, so `vae_file` can stay empty. The
   tokenizer comes from the Gemma 3 12B file; the text encoder runs only while captions are cached, and
   `max_token_length` is fixed at 1024. The nvfp4 file (`Lightricks/LTX-2.3-nvfp4`) is refused (unsupported format).
+
+  `model_path` and `sample_model_path` take a local file or folder, `Lightricks/LTX-2.3` or `Lightricks/LTX-2.3-fp8`.
+  Anything else is an error that names the setting.
 - **Memory (estimates, not yet measured on hardware).** Transformer weights: bf16 38.0 GB, fp8 file 21.0 GB; quantized
   on load (`transformer_quant` int8 / nvfp4 as for other families): int8 about 19 GB, nvfp4 about 11 GB.
   - Gemma 3 12B text encoder (runs only during caption caching): fp8_scaled 13.2 GB (default), bf16 24.4 GB, fp4_mixed

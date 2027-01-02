@@ -1303,7 +1303,7 @@ def kill_training() -> str:
         JOB.killed_pids.add(_job_pid())
         _kill_tree(JOB.proc if JOB.proc is not None else JOB.adopted)
     note = ""
-    if AUTOSTOP.armed:  # a kill means "let me look": the rented instance must not stop under that
+    if AUTOSTOP.active:  # a kill means "let me look": the rented instance must not stop under that
         AUTOSTOP.disarm("switched off by Kill")
         note = " Stopping the instance when the runs are done is switched off."
     if paused:
@@ -2078,8 +2078,8 @@ def run_notices(st: dict) -> dict[str, str]:
     training_notice) and "side" (a save, probe or sample round that failed while the run goes on: side_job_error)."""
     side = str(st.get("side_job_error") or "").strip()
     return {"training": str(st.get("training_notice") or "").strip(),
-            "side": f"{side}{'' if side.endswith('.') else '.'} The training goes on. Details are in train.log." if side
-            else ""}
+            "side": f"{side}{'' if side.endswith('.') else '.'} The run itself was not stopped by this. Details are in "
+                    "train.log." if side else ""}
 
 
 def slow_notify() -> None:
@@ -2309,12 +2309,13 @@ def auto_test_review(cfg: TrainConfig) -> str:
 def autostop_tick() -> tuple[bool, str] | None:
     """One look for "stop this instance when the runs are done": a LoRA test and a Score sample folders run hold it
     off (as they do for after_queue_blockers), else the instance would stop in the middle of one."""
-    if not AUTOSTOP.armed:
-        return None  # (looking for a test reads files: only while it matters)
+    if not AUTOSTOP.active:
+        return AUTOSTOP.tick(False, 0)  # (looking for a test reads files: only while it matters)
     testing = lt_live_test() is not None or scoreruns.holder(sf_root()) is not None
     done = AUTOSTOP.tick(_running(), _queue_waiting(), testing=testing)
-    if done is not None and not done[0] and AUTOSTOP.failures == 1:  # (told once: it is tried again until it works)
-        notify_post({"kind": "autostop_failed", "source": "local", "message": done[1]})
+    if AUTOSTOP.trouble:  # (told once: it is tried again until it works)
+        message, AUTOSTOP.trouble = AUTOSTOP.trouble, ""
+        notify_post({"kind": "autostop_failed", "source": "local", "message": message})
     return done
 
 

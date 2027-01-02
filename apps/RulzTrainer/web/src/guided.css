@@ -276,13 +276,20 @@ button.sp-part__b:hover { background: var(--hover); }
   .tp-page { padding-top: var(--space-5); gap: var(--space-4); }
 }
 
-/* A window under 800 px: the ticket scrolls as one, so its list is not left a strip over the buttons. What holds Start and
-   Start itself stay in view; the other ways (two rows of 56 px) come into view at the end, or when one has the focus */
+/* A window under 800 px: the ticket scrolls as one, so its list is not left a strip over the buttons. Its foot stays in
+   view: what holds Start, Start itself, and the other ways as one row of low buttons without their icons */
 @media (max-height: 799.98px) and (min-width: 1240px) {
   .tp-sum .sp { overflow: auto; }
   .tp-sum .sp-scroll { flex: none; overflow: visible; }
-  .tp-sum .sp-foot { position: sticky; bottom: calc(-1 * (2 * 56px + var(--space-2) + var(--space-2\.5) + var(--space-5))); z-index: 1; background: var(--panel); }
-  .tp-sum .sp-foot:has(.sp-pair :focus-visible) { bottom: 0; }
+  .tp-sum .sp-foot { position: sticky; bottom: 0; z-index: 1; padding: var(--space-3) var(--space-5); background: var(--panel); }
+  .tp-sum .sp-btns { gap: var(--space-2); }
+  .tp-sum .sp-status { padding: var(--space-2) var(--space-3); font: var(--text-caption); }
+  .tp-sum .sp-status .sp-go { display: inline-flex; min-height: 0; margin: 0 0 0 var(--space-1); font: inherit; font-weight: 600; vertical-align: bottom; }
+  .tp-sum .sp-start { height: 44px; }
+  .tp-sum .sp-pair { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-1); }
+  .tp-sum .sp-pair:has(> .sp-salad) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .tp-sum .sp-pair > .rz-btn, .tp-sum .sp-pair > .sp-cfg > .rz-btn { height: 40px; }
+  .tp-sum .sp-pair > .rz-btn > .rz-icon, .tp-sum .sp-pair > .sp-cfg > .rz-btn > .rz-icon { display: none; }
 }
 
 /* ---------- the bar and the sheet: any window that has the narrow rail (below 1240 px), and a phone ---------- */

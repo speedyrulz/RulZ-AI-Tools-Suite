@@ -7,7 +7,7 @@ import * as I from './icons'
 import { AppLink } from './components'
 import { Dialog, XSwitch } from './ui'
 import { Viewer, ViewerItem } from './Viewer'
-import { ApiError, runPath, sendJson } from './api'
+import { runPath, sendJson } from './api'
 import { runHref } from './route'
 import { toast } from './toast'
 import { groupInt, oneDecimal } from './format'
@@ -101,7 +101,7 @@ function RaceStrip({ answer, job, running }: { answer: StatusAnswer; job: string
       await sendJson('POST', runPath(answer.canonical, `/race/${what}`), { name })
       toast(what === 'drop' ? `Asked to drop ${name} after the current step.` : `Everyone continues from ${name}.`)
     } catch (e) {
-      toast(e instanceof ApiError ? e.message : 'The request failed', 'error')
+      toast(e instanceof Error ? e.message : 'The request failed', 'error')
     } finally {
       setBusy(false)
       setDrop(null)

@@ -500,14 +500,14 @@ TYPE_OPTIONS = [("ask", "On-demand"), ("bid", "Interruptible"), ("reserved", "Re
 # key -> (label, API order); the site's nine, the ninth (video RAM per dollar) is sorted here
 SORTS = {
     "auto": ("Auto", ("score", "desc")),
-    "dlperf_per_dollar": ("DLPerf per $/hr", ("dlperf_per_dphtotal", "desc")),
+    "dlperf_per_dollar": ("DLPerf per $/h", ("dlperf_per_dphtotal", "desc")),
     "dlperf": ("DLPerf", ("dlperf", "desc")),
-    "tflops_per_dollar": ("TFLOPS per $/hr", ("flops_per_dphtotal", "desc")),
+    "tflops_per_dollar": ("TFLOPS per $/h", ("flops_per_dphtotal", "desc")),
     "tflops": ("TFLOPS", ("total_flops", "desc")),
     "price_up": ("Price, low to high", ("dph_total", "asc")),
     "price_down": ("Price, high to low", ("dph_total", "desc")),
     "vram": ("Video RAM", ("gpu_total_ram", "desc")),
-    "vram_per_dollar": ("Video RAM per $/hr", ("dph_total", "asc")),
+    "vram_per_dollar": ("Video RAM per $/h", ("dph_total", "asc")),
 }
 SORT_OPTIONS = [(k, v[0]) for k, v in SORTS.items()]
 
@@ -611,7 +611,7 @@ def _copy_default(f: Filter):
 
 
 def default_filters() -> dict:
-    """On-demand, 1 GPU, 200 GB, 98%, verified, 24 GB+ per GPU, 500 Mbps down, DLPerf per $/hr."""
+    """On-demand, 1 GPU, 200 GB, 98%, verified, 24 GB+ per GPU, 500 Mbps down, DLPerf per $/h."""
     return {f.key: _copy_default(f) for f in FILTERS}
 
 

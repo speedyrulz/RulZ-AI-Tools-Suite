@@ -25,6 +25,8 @@
 .tl-addrow { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
 .tl-addrow .rz-select { flex: 1 1 160px; min-width: 0; }
 .tl-two { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-3); }
+.tl-two .rz-input[aria-invalid="true"] { border-color: var(--danger); }
+.tl-two .bc-field .cp-err { font: var(--text-caption); overflow-wrap: anywhere; }
 .tl-wide { grid-column: 1 / -1; margin: 0; }
 .tl-soups summary { cursor: pointer; font: var(--text-comfortable-label); }
 .tl-soup { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); font: var(--text-ui); }
@@ -75,6 +77,8 @@
 .tr-row { display: contents; }
 .tr-label { position: sticky; left: 0; z-index: 2; display: flex; flex-direction: column; gap: var(--space-0\.5); padding: var(--space-2) var(--space-3); background: var(--panel); border-bottom: 1px solid var(--border); font: var(--text-caption); overflow-wrap: anywhere; }
 .tr-cell { padding: var(--space-2) 0; border-bottom: 1px solid var(--border); }
+/* (the table scrolls sideways in its box: a name is not squeezed to a few letters a line) */
+.tr-scores tbody th { min-width: 128px; }
 .tr-scores tr[data-winner] th, .tr-scores tr[data-winner] td { background: var(--accent-soft); }
 
 /* a page below 768 px: the window less the 72 px rail (styles.css) */

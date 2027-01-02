@@ -243,7 +243,7 @@ class DemoWatch:
         if data["account"] is None:
             return self.poll()
         alerts = [] if OLD in self.dismissed else [
-            {"id": OLD, "text": f"Instance {OLD} (demo-old) has had no run for 2 hours and still bills $0.35/hr.",
+            {"id": OLD, "text": f"Instance {OLD} (demo-old) has had no run for 2 hours and still bills $0.35/h.",
              "at": time.time() - 600}]
         return {**data, "alerts": alerts, "stopping": dict(self.stopping)}
 

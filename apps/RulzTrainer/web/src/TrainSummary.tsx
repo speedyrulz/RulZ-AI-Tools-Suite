@@ -14,7 +14,7 @@ import { useTrain } from './trainCtx'
 import { showNoiseCheck } from './guideModel'
 import { fixLink, fixPart, shownIssues, shownWhy, type Fix, type ShownIssue } from './blockers'
 import { emptyUses, holdText, numText, sortIssues, valueText, type Layout, type SectionId } from './trainModel'
-import { folderName, runParts } from './trainParts'
+import { filledDraft, folderName, runParts } from './trainParts'
 import { useModal } from './ui'
 import { ConfigMenu } from './TrainConfigMenu'
 import { SaladSendDialog } from './SaladSendDialog'
@@ -252,7 +252,7 @@ function Estimates({ st }: { st: EstimatesState | undefined }) {
 /** The ticket's rows: one per part of the run, with a tick or an amber mark. A row is a button where the page gives a way to its part. */
 function Parts({ onPart }: { onPart?: OnPart }) {
   const ctx = useTrain()
-  const parts = runParts(ctx.draft, ctx.layout, ctx.counts ?? {}, ctx.schema?.guide)
+  const parts = runParts(filledDraft(ctx.draft, ctx.schema), ctx.layout, ctx.counts ?? {}, ctx.schema?.guide)
   if (!parts.length) return null
   return (
     <ul className="sp-parts" aria-label="The parts of this run">

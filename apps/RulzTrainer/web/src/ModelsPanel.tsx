@@ -10,7 +10,7 @@ import { onUserPick } from './pickEvents'
 import { deleteModels, DRAFT_UNREAD, fetchChecklist, fetchList, gbOne, initialTicks, lockedReason, pickKey, relabelOwn, resultText, saveAsk, shouldAsk, tickedIds, tickedTotal, toggle } from './models'
 import type { Checklist, DeleteResult, ModelEntry } from './models'
 
-const errText = (e: unknown): string => (e instanceof ApiError ? e.message : 'The request failed')
+const errText = (e: unknown): string => (e instanceof Error ? e.message : 'The request failed')
 const noteOf = (e: ModelEntry): string => [e.note, e.status].filter(Boolean).join(' - ')
 
 /** One row per model: tick, label, size, note and status. A model that cannot be ticked is greyed out and says why. */

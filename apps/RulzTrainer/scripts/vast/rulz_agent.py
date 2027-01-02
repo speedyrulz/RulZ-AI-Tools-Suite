@@ -4892,7 +4892,12 @@ def watchdog_arm(minutes: int) -> dict:
 
 def watchdog_disarm() -> dict:
     boot_timer_off(True)  # first: the boot timer takes over whenever the watchdog does not guard
-    st = update_watch_state(armed=False, idle_since=None)
+    failed = None
+    try:
+        st = update_watch_state(armed=False, idle_since=None)
+    except OSError as e:  # a full disk: the watchdog is ended all the same, and the PC is told below
+        failed, st = e, read_json(WATCH_STATE)
+        st = st if isinstance(st, dict) else {}
     ctl = supervisorctl()
     if ctl is not None and WATCH_CONF.exists():
         ctl_run(ctl, "stop", WATCH_PROGRAM_NAME)
@@ -4909,6 +4914,8 @@ def watchdog_disarm() -> dict:
                 proc.terminate()
         except ImportError:
             pass
+    if failed is not None:
+        raise failed
     return watchdog_block()
 
 
@@ -4916,7 +4923,11 @@ def cmd_watchdog(args) -> int:
     """arm --idle-minutes N | disarm | status | alive. Answers with the snapshot's watchdog block (arm adds can_stop and,
     when the key can't stop this instance, reason)."""
     if args.action == "arm":
-        show(watchdog_arm(args.idle_minutes))
+        try:
+            show(watchdog_arm(args.idle_minutes))
+        except OSError:  # a full disk: nothing may be left that stops this machine, so the boot timer guards it again
+            boot_timer_off(False)
+            raise
     elif args.action == "disarm":
         show(watchdog_disarm())
     elif args.action == "alive":

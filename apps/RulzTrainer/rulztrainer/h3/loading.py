@@ -661,7 +661,9 @@ def load_any_transformer(path: str, device, quant: str = "auto", models_dir: str
         from safetensors.torch import load_file
 
         model.audio_silence = load_file(str(cache))["silence"]
-        long = cache.with_name(SILENCE_FILE.replace(".safetensors", f"_{LONG_SILENCE_FRAMES}.safetensors"))
-        if long.is_file() and model.has_audio:
-            model.audio_silence_long = load_file(str(long))["silence"].reshape(AUDIO_CHANNELS, LONG_SILENCE_FRAMES, -1)
+        for frames in (LONG_SILENCE_FRAMES, 600):  # (600: the file of the versions before 603, for all but the longest)
+            long = cache.with_name(SILENCE_FILE.replace(".safetensors", f"_{frames}.safetensors"))
+            if long.is_file() and model.has_audio:
+                model.audio_silence_long = load_file(str(long))["silence"].reshape(AUDIO_CHANNELS, frames, -1)
+                break
     return model

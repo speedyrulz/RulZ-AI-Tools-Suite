@@ -79,7 +79,7 @@ function keepNumber(text: string): number | null {
   return Number.isFinite(n) ? Math.max(1, Math.min(999, Math.round(n))) : null
 }
 
-const errText = (e: unknown): string => (e instanceof ApiError ? e.message : 'The request failed')
+const errText = (e: unknown): string => (e instanceof Error ? e.message : 'The request failed')
 
 /** A file's name, which may break after each - and _ (a line that has to break anywhere cuts words). */
 function FileName({ name }: { name: string }) {

@@ -1,7 +1,7 @@
 // The Test LoRAs panel of the Compare page (phase 4, release 4c): a side panel (a full-screen sheet on a phone) to set up
 // a test of the compared runs' files, check it live, and start it. Defaults fill everything, so Test LoRAs, Start is the
 // whole path. Earlier tests are listed at the bottom. docs/new-ui-contract.md, "Phase 4, release 4c: Test LoRAs".
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { ApiError, getJson } from './api'
 import { DASH_SVG, slotLook } from './compareModel'
 import { driveSnap, pickUpDriveStarts, pressDriveStart, startRunning, subscribeDrive, watchDriveStarts } from './driveTestStore'
@@ -127,6 +127,7 @@ export function TestLorasPanel({ runs, step, search, onClose }: { runs: PanelRun
   const sig = built ? draftSig(built.draft) : null
   const pressing = useRef(false)
   const earlier = useTestsList(40)
+  const uid = useId()
   const [presetPick, setPresetPick] = useState('')
 
   const update = (f: (s: PanelState) => PanelState) => setSt((s) => (s ? f(s) : s))
@@ -324,19 +325,21 @@ export function TestLorasPanel({ runs, step, search, onClose }: { runs: PanelRun
               <section className="tl-sec tl-two" aria-label="Seeds and strengths">
                 <label className="bc-field">
                   <span>Seeds</span>
-                  <input className="rz-input" value={st.seeds} aria-label="Seeds" onChange={(e) => update((s) => setField(s, 'seeds', e.target.value))} />
+                  <input className="rz-input" value={st.seeds} aria-label="Seeds" aria-invalid={!!built?.wrong.seeds || undefined} aria-describedby={`${uid}-sep${built?.wrong.seeds ? ` ${uid}-seeds` : ''}`} onChange={(e) => update((s) => setField(s, 'seeds', e.target.value))} />
+                  {built?.wrong.seeds && <span id={`${uid}-seeds`} className="cp-err" role="alert">{built.wrong.seeds}</span>}
                 </label>
                 <label className="bc-field">
                   <span>Strengths</span>
-                  <input className="rz-input" value={st.strengths} aria-label="Strengths" onChange={(e) => update((s) => setField(s, 'strengths', e.target.value))} />
+                  <input className="rz-input" value={st.strengths} aria-label="Strengths" aria-invalid={!!built?.wrong.strengths || undefined} aria-describedby={`${uid}-sep${built?.wrong.strengths ? ` ${uid}-strengths` : ''}`} onChange={(e) => update((s) => setField(s, 'strengths', e.target.value))} />
+                  {built?.wrong.strengths && <span id={`${uid}-strengths`} className="cp-err" role="alert">{built.wrong.strengths}</span>}
                 </label>
-                <p className="cp-hint tl-wide">Separate the numbers with commas, semicolons or spaces.</p>
+                <p className="cp-hint tl-wide" id={`${uid}-sep`}>Separate the numbers with commas, semicolons or spaces.</p>
                 <label className="tl-gpu tl-base tl-wide">
                   <input type="checkbox" checked={st.base} onChange={() => update(toggleBase)} />
                   <span>Also render without the LoRA</span>
                 </label>
                 <p className="cp-hint tl-wide">Adds one shared column with no LoRA (strength 0), one more picture per prompt and seed. Framing, softness and the suggestion are judged against it. Files under Also load are on in this column too.</p>
-                {built?.problems.map((p) => <p key={p} className="cp-err tl-wide" role="alert">{p}</p>)}
+                {built?.problems.filter((p) => p !== built.wrong.seeds && p !== built.wrong.strengths).map((p) => <p key={p} className="cp-err tl-wide" role="alert">{p}</p>)}
               </section>
 
               <section className="tl-sec" aria-label="Also load">

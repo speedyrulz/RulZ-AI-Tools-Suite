@@ -82,6 +82,7 @@ The newest versions in short. The boxes under the table hold the details and eve
 
 | Version | What changed |
 | --- | --- |
+| 5.38.2 | Fixes from a full check of the app: rentals stop more reliably, resumed runs keep the right best LoRA, damaged files are reported, and menus and dialogs fit low windows and phones. |
 | 5.38.1 | Nothing new to see: a script for testing SaladCloud on real machines. |
 | 5.38.0 | Nothing new to see: a run on SaladCloud can now go on when its machine is taken away. SaladCloud still cannot be chosen. |
 | 5.37.4 | Long run names fit on a phone and in dialogs. Otherwise more groundwork for SaladCloud. |
@@ -161,6 +162,13 @@ The newest versions in short. The boxes under the table hold the details and eve
 
 <details><summary>Details of 5.x and 4.170</summary>
 
+- **5.38.2: Fixes from a full check of the app.** Each fix has a test. None of them was tried on a real GPU or a rented machine.
+  - **Rentals:** a machine with a full disk still stops itself when idle. A stop that fails, or that vast.ai accepts but does not carry out, is asked again, and you are told. A machine counts as destroyed only when vast.ai's whole list no longer has it. Sending many files works with Git for Windows' ssh.
+  - **Training:** saving the best LoRA no longer cancels a checkpoint that was still waiting. Automagic and keel keep their lowest learning rate. Region sweep and region watch go back to the right step when a run is resumed from an older one. A LoRA that matches nothing in the model is refused instead of ignored. An LTX-2.3 run with a wrong model path stops with a message; before, it trained on the downloaded dev model. Scaled fp8 files of MiniMax H3 load.
+  - **Problems are shown:** a setting that could not be used, a side job that failed, a damaged queue file and a damaged zip list now say so.
+  - **Pages:** the Config and instance menus, the Send dialog and Your run fit low windows. Number boxes take 0,0002 and say why a value is refused. Stop and save asks first. The rent button names the price. Pictures without a caption are listed under Check. When the trainer is off, the pages say that.
+  - **Notifications:** two new events, the queue paused and the instance could not stop itself. Channels you made earlier have to tick them.
+  - **Speed:** a caption search in a dataset of 4,000 pictures takes 0.10 s instead of 0.22 s (CPU only, Intel Xeon at 2.1 GHz).
 - **5.38.1: A test for SaladCloud on real machines.** Nothing in the app changes. A script orders two machines, takes one of them away
   in the middle of a run, and looks whether the run goes on and whether SaladCloud ends the other one by itself. It costs money and is
   not needed for using the app: SaladCloud can be chosen once this test has passed.

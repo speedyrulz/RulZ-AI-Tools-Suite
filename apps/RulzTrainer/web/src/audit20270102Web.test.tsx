@@ -163,10 +163,10 @@ describe('the LoRA files on a phone', () => {
 
 describe('the notices of a run', () => {
   const base = { rowError: null, notes: null, machine: null, bucket: null, live: true }
-  it('says that part of the run failed and training went on, and which settings are off', () => {
+  it('says that part of the run failed, and which settings are off', () => {
     const out = banners({ ...base, status: { error: 'boom', side_job_error: ' The save at step 500: OSError: No space left on device ', training_notice: ' Identity loss is off: no face scorer. ', likeness_notice: 'none' } })
     expect(out.map((b) => [b.id, b.tone])).toEqual([['error', 'error'], ['sidejob', 'warn'], ['training', 'warn'], ['likeness', 'warn']])
-    expect(out[1].text).toBe('Part of this run failed and training went on. The save at step 500: OSError: No space left on device. The Log tab has the details.')
+    expect(out[1].text).toBe('The save at step 500: OSError: No space left on device. The run itself was not stopped by this. The Log tab has the details.')
     expect(out[2].text).toBe('Identity loss is off: no face scorer.')
   })
   it('says nothing when they are empty or gone', () => {

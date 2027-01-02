@@ -83,8 +83,9 @@ def fuse(text: str, rules) -> str:
 _SMALL = (r"(?:an?|the|his|her|its|and|of|for|as|with|in|into|on|at|to|by|from|near|next|beside|under|over|against|"
           r"through|across|along|down|up)\b")
 _CLASS = rf"(?:{'|'.join(CLASS_WORDS)})\b"
+_ADJECTIVE = rf"(?!{_SMALL}|{_CLASS}|(?:other|second|third|hot|toy|stuffed)\b)[\w'\u2019-]+"
 _ADJECTIVES = (  # up to three; none that lead to another one ("a woman with dog", "a boy walking dog", "a second man")
-    rf"(?:(?:black\s+and\s+white|(?!{_SMALL}|{_CLASS}|(?:other|second|third|hot|toy|stuffed)\b)[\w'\u2019-]+)\s+)"
+    rf"(?:(?:black\s+and\s+white|{_ADJECTIVE})\s+)"
     r"{0,3}?")
 _END = r"\s*(?:$|[,.;:!?\"\n])"
 _OPENS = (  # the word, or a "photo of" it, opens the caption, a sentence, a line or a JSON text
@@ -190,17 +191,24 @@ def _joined_noun(trigger: str) -> str:
     return noun if len(trigger) > len(noun) else ""
 
 
+_LOOKS = (r"(?:young|old|older|elderly|tall|short|slim|thin|slender|petite|small|little|big|large|strong|muscular|athletic|"
+          r"curvy|chubby|fat|beautiful|pretty|attractive|handsome|cute|elegant|stylish|confident|happy|smiling|serious|"
+          r"blonde?|brunette|bearded|bald|tattooed|black|white|brown|grey|gray|golden|fluffy|furry)")
+
+
 def _captions_disagree(trigger: str, captions: list[str]) -> bool:
     """The trigger only happens to end in a class word ("emmaroman", "bobcat"): most captions that open with what it is
-    ("emmaroman, a woman in red") name something else."""
+    ("emmaroman, a woman in red") name something else, and they are more than a third of all that hold the trigger."""
     noun = _joined_noun(trigger)
-    opens = re.compile(r"^\s*" + re.escape(trigger) + r"\s*,?\s*an?\s+(?:[A-Za-z'-]+\s+){0,3}?(" +
-                       "|".join(CLASS_WORDS) + r")\b", re.I)
+    # ("a young and beautiful woman" counts; "a coffee and small dog" and "a selfie with a woman" are about somebody else)
+    words = rf"(?:(?:{_LOOKS}\s+and\s+(?={_ADJECTIVE}\s)|{_ADJECTIVE}\s+)){{0,3}}?"
+    opens = re.compile(rf"^\s*{re.escape(trigger)}\s*,?\s*an?\s+{words}({_CLASS})", re.I)
     said = [m.group(1).lower() for c in captions if (m := opens.match(c))] if noun else []
     alike = next((group for group in _ALIKE if noun in group), frozenset({noun}))
     if noun in PEOPLE_WORDS:
         alike |= frozenset(PEOPLE_WORDS) if noun in _ANYBODY else _ANYBODY
-    return sum(word not in alike for word in said) * 2 > len(said)
+    other, word = sum(w not in alike for w in said), _word(trigger)
+    return other * 2 > len(said) and other * 3 > sum(bool(word.search(c)) for c in captions)
 
 
 def _kind(kind: str, noun: str) -> str:

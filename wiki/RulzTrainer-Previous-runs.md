@@ -26,7 +26,8 @@ Click a run for its page, for a live run or an old one:
   (since 4.133.0; one screen of numbers and charts before).
 - **Pictures**, **Charts** (by steps or by training time), **Training maps**, **Log** and **Files** (downloads, *Copy to
   ComfyUI*, the ZIPs, the likeness spreadsheet, *Make report*, *Keep newest N*), and **Settings** (the run's settings).
-- **Stop and save** (named *Stop* before 4.133.0) and **Kill** for the run going on this PC. A run on vast.ai has
+- **Stop and save** (named *Stop* before 4.133.0) and **Kill** for the run going on this PC.
+  *Stop and save* asks first: the LoRA is saved after the current step, then the run ends. A run on vast.ai has
   **Stop run** and **Download now** instead (since 4.104.0).
 - **Save now** and **Sample now**, beside them while the run trains its steps: one save, or one round of samples, after
   the current step, and the run goes on (see [Getting started](RulzTrainer-Getting-started)).
