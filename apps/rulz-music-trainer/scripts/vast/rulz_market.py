@@ -1767,11 +1767,17 @@ class Market:
 
     # -- start, stop, destroy, bid
 
+    def _listed_rental(self, iid: int) -> dict | None:
+        """The row vast.ai's whole list has for a machine whose own page shows none. That page can answer 200 with no
+        row for a machine that runs, and then it must still be stopped or deleted. Raises unless the whole list was
+        read."""
+        return next((i for i in map(parse_instance, self.api.instances_raw()) if i and i["id"] == iid), None)
+
     def _instance(self, instance_id: int) -> dict:
         iid = _pos_int(instance_id)
         if iid is None:
             raise MarketError("That instance id is not valid.", "bad", True)
-        inst = parse_instance(self.api.show_instance(iid))
+        inst = parse_instance(self.api.show_instance(iid)) or self._listed_rental(iid)
         if inst is None:
             raise MarketError(f"Instance {iid} is not on your vast.ai account (any more).", "gone", True)
         return inst
@@ -1808,9 +1814,10 @@ class Market:
     def stop_state(self, instance_id: int) -> dict:
         """One look at a stop: {"stopped": bool, "status", "known": bool}. Stopped only when vast.ai reports a
         known resting status (exited, stopped, offline, inactive) and the intended status is not running, or the
-        instance is gone. A look that failed, or an answer with no actual status, is unknown (not stopped)."""
+        instance is gone (neither its page nor the whole list has it). A look that failed, or an answer with no
+        actual status, is unknown (not stopped)."""
         try:
-            inst = parse_instance(self.api.show_instance(int(instance_id)))
+            inst = parse_instance(self.api.show_instance(int(instance_id))) or self._listed_rental(int(instance_id))
         except MarketError:
             return {"stopped": False, "status": "unknown", "known": False}
         if inst is None:
@@ -1856,8 +1863,8 @@ class Market:
         except MarketError as e:
             if e.definite:
                 raise
-            try:  # no clear answer: it counts as destroyed only when the instance is gone
-                gone = self.api.show_instance(inst["id"]) is None
+            try:  # no clear answer: it counts as destroyed only when neither its page nor the whole list has it
+                gone = self.api.show_instance(inst["id"]) is None and self._listed_rental(inst["id"]) is None
             except MarketError:
                 gone = False
             if not gone:

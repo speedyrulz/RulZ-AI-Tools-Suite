@@ -748,13 +748,12 @@ def send(remote: Remote, items: list[tuple[Path, str]], target: str, hidden: boo
         # The old copy is moved aside, not deleted first: a drop between the delete and the move would lose the
         # remote copy. The aside folder sits in the stage folder, so it is cleaned up with it if the drop comes later.
         # When the new copy cannot be moved in, the old one goes back (the stage folder is removed after this).
-        moves = " && ".join(f"{{ [ ! -e {shlex.quote(f'{target}/{name}')} ] && [ ! -L {shlex.quote(f'{target}/{name}')} ] || "
-                            f"mv {shlex.quote(f'{target}/{name}')} {shlex.quote(f'{stage}/.old-{i}')}; }} && "
-                            f"{{ mv {shlex.quote(f'{stage}/{name}')} {shlex.quote(f'{target}/{name}')} || "
-                            f"{{ [ ! -e {shlex.quote(f'{stage}/.old-{i}')} ] || "
-                            f"mv {shlex.quote(f'{stage}/.old-{i}')} {shlex.quote(f'{target}/{name}')}; false; }}; }} && "
-                            f"rm -rf {shlex.quote(f'{stage}/.old-{i}')}"
-                            for i, (_, name) in enumerate(items)) or "true"
+        # Each name is in the command once: Git for Windows' ssh cuts one at about 8190 characters.
+        names = " ".join(shlex.quote(name) for _, name in items)
+        moves = (f"( T={quoted}; S={shlex.quote(stage)}; O=\"$S/.old-item\"; for N in {names}; do "
+                 '{ [ ! -e "$T/$N" ] && [ ! -L "$T/$N" ] || mv "$T/$N" "$O"; } && '
+                 '{ mv "$S/$N" "$T/$N" || { [ ! -e "$O" ] || mv "$O" "$T/$N"; false; }; } && '
+                 'rm -rf "$O" || exit 1; done )') if items else "true"
         shell = (f"{{ find {shlex.quote(incoming)} -mindepth 1 -maxdepth 1 -mmin +360 -exec rm -rf {{}} + "
                  f"2>/dev/null || true; }} && mkdir -p {shlex.quote(stage)} && "
                  f"{{ tar -xf - -C {shlex.quote(stage)} && {moves}; }}; rc=$?; rm -rf {shlex.quote(stage)}; exit $rc")

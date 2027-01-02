@@ -1201,6 +1201,11 @@ a LoRA, LoKr or DoRA run goes on from its last checkpoint like this.
 
 ## Recent versions
 
+- **0.33.12:** **Fixes for rented machines that could stay billed.** The **safety stop** on the instance now works when its
+  disk is full: an idle machine stops, where before it ran on. Turning the safety stop off works on a full disk too. A
+  machine counts as stopped or destroyed only when vast.ai's whole list of instances does not have it any more; one
+  empty answer about the machine was enough before. Sending a folder with many small files from Windows no longer builds
+  a command that is too long for ssh. Tested with imitated answers and disks, not on a rented machine.
 - **0.33.11:** On the Dataset page the names of songs have more room: names up to 28 characters are shown whole. A longer
   one is shortened in the middle, so you still see its extension; point at it to see it in full.
 - **0.33.10:** **Small fixes from an audit of the screens.** Leaving **Settings** with unsaved changes by the browser's
