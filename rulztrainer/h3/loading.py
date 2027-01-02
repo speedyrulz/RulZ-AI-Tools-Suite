@@ -52,7 +52,9 @@ from ..moss import single_file as sf
 from . import convert as C
 from . import fasth3
 from . import single_file as hsf
-from .model import AUDIO_CHANNELS, ONE_FRAME_AUDIO_LATENTS, MiniMaxH3Transformer, timestep_embedding
+from .audio import RECORDING_MAX_FRAMES
+from .model import (AUDIO_CHANNELS, ONE_FRAME_AUDIO_LATENTS, MiniMaxH3Transformer, audio_latent_frames,
+                    timestep_embedding)
 
 log = logging.getLogger("rulztrainer")
 
@@ -195,13 +197,14 @@ def _shard_reader(tdir: Path, stem: str, dtype, rename):
     from safetensors import safe_open
 
     index = tdir / f"{stem}.safetensors.index.json"
-    files = sorted(set(json.loads(index.read_text())["weight_map"].values())) if index.is_file() \
+    names = sorted(set(json.loads(index.read_text())["weight_map"].values())) if index.is_file() \
         else [f"{stem}.safetensors"]
+    files = [moss_loading.shard_path(tdir, n) for n in names]
 
     def reader(want):
         pending = {}
-        for name in files:
-            with safe_open(str(tdir / name), "pt") as f:
+        for path in files:
+            with safe_open(str(path), "pt") as f:
                 for k in f.keys():
                     if not want(k):
                         continue
@@ -218,7 +221,7 @@ def _shard_reader(tdir: Path, stem: str, dtype, rename):
                     yield from rename({k: t}).items()
         if pending:
             raise ValueError(f"{tdir}: incomplete q / k / v for {sorted(pending)[:3]}")
-    return reader, sum((tdir / n).stat().st_size for n in files)
+    return reader, sum(p.stat().st_size for p in files)
 
 
 def load_transformer(model_dir: Path, device, quant: str = "auto", dtype=torch.bfloat16, quant_devices=None,
@@ -265,7 +268,7 @@ def silence_latent(encoder, mean: torch.Tensor, std: torch.Tensor, frames: int =
     return z.reshape(-1, z.shape[-1]).contiguous()
 
 
-LONG_SILENCE_FRAMES = 600  # 15 s at 40 audio latents per second: the longest clip MiniMax H3 makes
+LONG_SILENCE_FRAMES = audio_latent_frames(RECORDING_MAX_FRAMES)  # 603, 15.083 s: the longest clip MiniMax H3 makes
 
 
 def _file_id(path: Path) -> str:
@@ -460,7 +463,7 @@ def _te_reader(te_dir: Path) -> dict:
 
     state = {}
     for f, keys in sorted(_te_shards(te_dir).items()):
-        with safe_open(str(te_dir / f), "pt") as h:
+        with safe_open(str(moss_loading.shard_path(te_dir, f)), "pt") as h:
             for k in keys:
                 state[k] = h.get_tensor(k).to(torch.bfloat16)
     return state
@@ -658,7 +661,9 @@ def load_any_transformer(path: str, device, quant: str = "auto", models_dir: str
         from safetensors.torch import load_file
 
         model.audio_silence = load_file(str(cache))["silence"]
-        long = cache.with_name(SILENCE_FILE.replace(".safetensors", f"_{LONG_SILENCE_FRAMES}.safetensors"))
-        if long.is_file() and model.has_audio:
-            model.audio_silence_long = load_file(str(long))["silence"].reshape(AUDIO_CHANNELS, LONG_SILENCE_FRAMES, -1)
+        for frames in (LONG_SILENCE_FRAMES, 600):  # (600: the file of the versions before 603, for all but the longest)
+            long = cache.with_name(SILENCE_FILE.replace(".safetensors", f"_{frames}.safetensors"))
+            if long.is_file() and model.has_audio:
+                model.audio_silence_long = load_file(str(long))["silence"].reshape(AUDIO_CHANNELS, frames, -1)
+                break
     return model

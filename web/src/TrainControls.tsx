@@ -5,12 +5,12 @@ import * as I from './icons'
 import { draftStore } from './trainData'
 import { PICK_KEYS } from './pickEvents'
 import {
-  controlKind, controlLabel, followsText, gpuLabel, isStepper, itemLabel, itemState, numText, parseNumberText, sameValue, shortLabel, stepFloor, stepValue,
+  controlKind, controlLabel, followsText, gpuLabel, emptyUses, isStepper, itemLabel, itemState, numText, numberRule, numberWhy, readNumber, sameValue, shortLabel, stepFloor, stepValue,
   toggleDevice,
   type Item
 } from './trainModel'
 import type { ControlSpec, OptionPair } from './trainTypes'
-import { BufferedBox, KeyText, Switch, TickBox, useTrain, valueOf, type TrainCtx } from './trainCtx'
+import { BufferedBox, KeyText, Switch, TickBox, useHold, useTrain, valueOf, type TrainCtx } from './trainCtx'
 import {
   MAX_LINES, NOT_AVAILABLE, bareName, blockedOptions, conflictOf, splitReason, switchConflict,
   type Conflict, type OptionConflict
@@ -29,55 +29,83 @@ const GPU_KEYS = new Set(['device', 'text_encoder_device'])
 
 // ---------------------------------------------------------------- the small parts
 
-function NumberBox({ k, value, spec, disabled, label, describedBy }: { k: string; value: unknown; spec?: ControlSpec; disabled: boolean; label: string; describedBy?: string }) {
-  const [bad, setBad] = useState(false)
+/**
+ * A number setting: its box (with the stepper or the warm-up ramp where the page draws one) and, under it, what the box
+ * will not take and why, or what an emptied box stands for. A text that is not taken is not sent; when the box loses the
+ * focus it shows the saved value again, and the line says that the text was not used.
+ */
+function NumberControl({ k, value, spec, disabled, label, describedBy, drawn }: { k: string; value: unknown; spec?: ControlSpec; disabled: boolean; label: string; describedBy?: string; drawn?: boolean }) {
+  const ctx = useTrain()
+  const id = useId()
+  const setting = ctx.layout.byControl.get(k)?.setting
+  const rule = numberRule(k, setting, spec)
+  /** What is wrong with the text in the box now. */
+  const [bad, setBad] = useState<string | null>(null)
+  /** The text the box gave up when it lost the focus, and why. */
+  const [left, setLeft] = useState<string | null>(null)
+  const typed = useRef<string | null>(null)
+  /** The value when the box took the focus: the start of a refused text ("12" of "12.5") may have been sent already. */
+  const before = useRef(value)
+  const sent = useRef(false)
+  useHold(k, bad != null)
+  const uses = emptyUses(k, ctx.schema)
+  // a loaded file can hold what the box would not take (never the app's own value: "0 = off" can sit under the lowest)
+  const held = typeof value === 'number' && value !== uses
+    ? numberWhy(value, rule) ?? ctx.draft.issues.find((i) => i.message.startsWith(`${k} `))?.message.replace(k, label) ?? null
+    : null
+  const why = bad ?? (disabled ? null : held)
+  const line = why ?? left ?? (value == null && uses != null && !disabled ? `Empty: uses ${numText(uses)}.` : null)
   const box = (
     <BufferedBox
       type="number"
       label={label}
-      describedBy={describedBy}
+      describedBy={ids(describedBy, line != null && `${id}-e`)}
       value={numText(value)}
       disabled={disabled}
-      invalid={bad}
+      invalid={why != null}
       min={spec?.min}
       max={spec?.max}
       step={spec?.step ?? 'any'}
-      placeholder={spec?.placeholder}
-      onRevert={() => setBad(false)}
-      onText={(t, badInput) => {
-        const p = badInput ? 'bad' : parseNumberText(t)
-        setBad(p === 'bad')
-        if (p !== 'bad') draftStore.set(k, p, true)
+      placeholder={spec?.placeholder ?? (uses == null ? undefined : numText(uses))}
+      onRevert={() => {
+        setBad(null)
+        setLeft(typed.current)
+        typed.current = null
+      }}
+      onText={(t) => {
+        const r = readNumber(t, rule)
+        setLeft(null)
+        setBad('why' in r ? r.why : null)
+        typed.current = 'why' in r ? `${t.trim() || 'That'} was not used. ${r.why}` : null
+        if ('value' in r) draftStore.set(k, r.value, true)
+        else if (sent.current) draftStore.set(k, before.current, true)
+        sent.current = 'value' in r
       }}
     />
   )
-  return box
+  return (
+    <div className="tf-num" onFocus={() => { before.current = value; sent.current = false }}>
+      {drawn && k === 'warmup_steps' ? <div className="tf-warm">{box}<RampArt share={rampShare(value, valueOf(ctx, 'steps'))} /></div>
+        : drawn && isStepper(setting, spec) ? <Stepper k={k} value={value} spec={spec} floor={stepFloor(setting, spec)} disabled={disabled} label={label}>{box}</Stepper>
+          : box}
+      {line != null && <p id={`${id}-e`} className={`tf-num__e${why != null || left != null ? ' tf-num__e--bad' : ''}`} role={left != null ? 'status' : undefined}>{line}</p>}
+    </div>
+  )
 }
 
 /**
  * A small whole number (trainModel's isStepper): the same box with one step down and one step up beside it. A step is
  * sent at once, like a switch; typing in the box works as in any number box.
  */
-function Stepper({ k, value, spec, floor, disabled, label, describedBy }: { k: string; value: unknown; spec?: ControlSpec; floor: number; disabled: boolean; label: string; describedBy?: string }) {
+function Stepper({ k, value, spec, floor, disabled, label, children }: { k: string; value: unknown; spec?: ControlSpec; floor: number; disabled: boolean; label: string; children: ReactNode }) {
   const n = typeof value === 'number' ? value : null
   const down = stepValue(value, -1, spec, floor)
   const up = stepValue(value, 1, spec, floor)
   return (
     <div className="tf-step">
       <button type="button" className="tf-step__b" aria-label={`One less: ${label}`} disabled={disabled || (n != null && down === n)} onClick={() => draftStore.set(k, down)}><I.Minus className="rz-icon" aria-hidden /></button>
-      <NumberBox k={k} value={value} spec={spec} disabled={disabled} label={label} describedBy={describedBy} />
+      {children}
       <button type="button" className="tf-step__b" aria-label={`One more: ${label}`} disabled={disabled || (n != null && up === n)} onClick={() => draftStore.set(k, up)}><I.Plus className="rz-icon" aria-hidden /></button>
-    </div>
-  )
-}
-
-/** Warm-up steps with the ramp beside the box: the knee sits where the warm-up ends in the run. */
-function WarmupBox({ k, value, spec, disabled, label, describedBy }: { k: string; value: unknown; spec?: ControlSpec; disabled: boolean; label: string; describedBy?: string }) {
-  const ctx = useTrain()
-  return (
-    <div className="tf-warm">
-      <NumberBox k={k} value={value} spec={spec} disabled={disabled} label={label} describedBy={describedBy} />
-      <RampArt share={rampShare(value, valueOf(ctx, 'steps'))} />
     </div>
   )
 }
@@ -314,9 +342,7 @@ export function ControlView({ k, label, describedBy, drawn }: { k: string; label
     case 'checkbox':
       return <TickBox on={value === true} onChange={(v) => draftStore.set(k, v)} label={label} describedBy={describedBy} disabled={disabled || !!block.sw} />
     case 'number':
-      if (drawn && k === 'warmup_steps') return <WarmupBox k={k} value={value} spec={spec} disabled={disabled} label={label} describedBy={describedBy} />
-      if (drawn && isStepper(ctx.layout.byControl.get(k)?.setting, spec)) return <Stepper k={k} value={value} spec={spec} floor={stepFloor(ctx.layout.byControl.get(k)?.setting, spec)} disabled={disabled} label={label} describedBy={describedBy} />
-      return <NumberBox k={k} value={value} spec={spec} disabled={disabled} label={label} describedBy={describedBy} />
+      return <NumberControl k={k} value={value} spec={spec} disabled={disabled} label={label} describedBy={describedBy} drawn={drawn} />
     case 'textarea':
       // the reference boxes have "Add a training dataset" and Browse under them (the classic page's two buttons)
       if (REFS_KEYS.includes(k)) {

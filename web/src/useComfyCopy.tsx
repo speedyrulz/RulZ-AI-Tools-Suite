@@ -9,7 +9,7 @@ import { Dialog } from './ui'
 import { toast } from './toast'
 import type { ComfyCopyAnswer } from './runTypes'
 
-const errText = (e: unknown): string => (e instanceof ApiError ? e.message : 'The request failed')
+const errText = (e: unknown): string => (e instanceof Error ? e.message : 'The request failed')
 
 export interface ComfyCopy {
   busy: boolean

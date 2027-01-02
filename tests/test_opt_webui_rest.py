@@ -58,10 +58,7 @@ def _dataset(root: Path) -> Path:
 
 def _refresh(paths, cdirs):
     """What the Dataset tab's refresh computes: the cards, and the counts the picker shows."""
-    both = getattr(webui, "dataset_cards_counts", None)
-    if both is not None:
-        return both(paths, 4, None, cdirs)
-    return webui.dataset_cards(paths), webui.dataset_counts(paths, cdirs)
+    return webui.dataset_cards_counts(paths, 4, None, cdirs)
 
 
 def _count_walks(monkeypatch) -> list:
@@ -102,7 +99,7 @@ def test_the_cards_and_the_counts_are_what_separate_walks_gave(tmp_path):
         counted = webui.list_dataset_images(str(ds), cdirs.get(str(ds), ""))
         assert counts == {str(ds): (len(counted), sum(1 for p in counted if webui._captioned(p)))}
         assert counts == webui.dataset_counts(paths, cdirs)
-        assert cards == webui.dataset_cards(paths)
+        assert cards == webui.dataset_cards_counts(paths)[0]  # (the control folder changes the counts only)
     # with the control folder left out the counts are smaller than the cards' (as the two walks gave)
     cards, counts = _refresh(paths, {str(ds): "control"})
     assert counts[str(ds)][0] == cards[0]["images"] - 2

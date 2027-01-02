@@ -14,6 +14,7 @@ leaves such a run alone, as its own start could land on another card.
 Light to import: TrainConfig and the runplan checks are imported inside the functions."""
 from __future__ import annotations
 
+import contextlib
 import copy
 import hashlib
 import json
@@ -296,6 +297,7 @@ def copy_until(src: Path, target: Path, until: float) -> bool:
 def keep_earlier_logs(job_dir: Path) -> str | None:
     """webui.keep_earlier_logs, copied (importing webui is not possible here); a test compares them."""
     job_dir = Path(job_dir)
+    moved: list[tuple[Path, Path]] = []
     for stem, ext in (("train", ".log"), ("console", ".log"), ("status", ".json")):
         src = job_dir / (stem + ext)
         if not src.is_file():
@@ -303,9 +305,14 @@ def keep_earlier_logs(job_dir: Path) -> str | None:
         n = 1
         while (job_dir / f"{stem}_segment{n}{ext}").exists():
             n += 1
+        kept = job_dir / f"{stem}_segment{n}{ext}"
         try:
-            src.rename(job_dir / f"{stem}_segment{n}{ext}")
+            src.rename(kept)
+            moved.append((src, kept))
         except OSError as e:
+            for was, now in moved:
+                with contextlib.suppress(OSError):
+                    now.rename(was)
             return f"{src.name} could not be kept ({e}); close what holds it and start again"
     return None
 

@@ -188,6 +188,7 @@ class TrainQueue:
         self.path = Path(path)
         self.lock = QueueLock(self.path.with_suffix(".lock"))
         self.moved_aside: Path | None = None  # where the last unreadable queue file went (this process)
+        self._started: dict[str, dict] = {}  # runs that started, until the file without them is written: {id: its line}
 
     # ---- storage
     def _read(self) -> dict:
@@ -197,13 +198,36 @@ class TrainQueue:
         self.moved_aside = moved or self.moved_aside
         return self._shaped(data)
 
-    @staticmethod
-    def _shaped(data: dict) -> dict:
+    def _shaped(self, data: dict) -> dict:
         for key in ("waiting", "recent"):
             rows = data.get(key)
             data[key] = [e for e in rows if isinstance(e, dict)] if isinstance(rows, list) else []
         data.setdefault("paused", False)
+        for entry in [e for e in data["waiting"] if e.get("id") in self._started]:  # started, but the write failed
+            data["waiting"].remove(entry)
+            data["recent"] = ([self._started[entry.get("id")]] + data["recent"])[:DONE_KEPT]
         return data
+
+    def problem(self) -> str:
+        """What is wrong with the queue's file, for the pages ("" when nothing is): it cannot be read, or an earlier one
+        was damaged and is kept beside it (until someone moves or deletes that file)."""
+        name = self.path.name
+        try:
+            self.snapshot(strict=True)
+        except OSError as e:
+            return (f"The queue file {name} cannot be read now ({e.strerror or type(e).__name__}), so its waiting runs "
+                    "are not shown and do not start. Close the program that holds it.")
+        except ValueError:
+            return (f"The queue file {name} is damaged, so the runs that wait in it are not shown and cannot start. It "
+                    "is kept under another name when the queue starts a new file.")
+        try:
+            kept = sorted(self.path.parent.glob(f"{self.path.stem}.unreadable-*{self.path.suffix}"))
+        except OSError:
+            kept = []
+        if not kept:
+            return ""
+        return (f"The queue file was damaged, so a new queue was started. The runs that waited in it are kept in "
+                f"{kept[-1].name} in the folder {self.path.parent.name}. Add them again, then move or delete that file.")
 
     def _write(self, data: dict) -> None:
         write_whole(self.path, data)
@@ -336,6 +360,8 @@ class TrainQueue:
         A run that fails to start is set aside in "recent" with its message and the queue pauses (the next run would
         likely fail the same way). Returns the entry it started or failed to start, else None."""
         with self.lock:
+            if self._started:  # (the file still lists a run that started: a restarted WebUI would start it again)
+                self._save_started()
             if running:
                 return None
             data = self._read()
@@ -350,6 +376,7 @@ class TrainQueue:
             done = {k: v for k, v in entry.items() if k != "config"}
             if ok:
                 done["started"] = time.time()
+                self._started[entry.get("id")] = done  # it must not start twice when the write below fails
             else:
                 done["error"] = message
                 data["waiting"].insert(0, entry)  # it stays first, to fix and resume
@@ -357,4 +384,10 @@ class TrainQueue:
             done["message"] = message
             data["recent"] = ([done] + data["recent"])[:DONE_KEPT]
             self._write(data)
+            self._started.clear()
             return done
+
+    def _save_started(self) -> None:
+        """Write the file without the runs in _started (the write at their start failed)."""
+        self._write(self._read())
+        self._started.clear()

@@ -123,7 +123,7 @@ describe('where a drawn control is used', () => {
   it('a Guided card, and a control drawn on its own (the extras, a run\'s Settings view), keep the plain box and list', () => {
     const step = html(createElement(ItemView, { item: item('batch_size') }))
     expect(step).not.toContain('tf-step')
-    expect(step).toContain('type="number"')
+    expect(step).toContain('inputMode="decimal"')
     const list = html(createElement(ItemView, { item: item('lr_scheduler') }))
     expect(list).toContain('<select')
     expect(list).not.toContain('role="radiogroup"')
@@ -169,7 +169,7 @@ describe('an "every N" setting and its own steps-or-epochs choice (4.149.0)', ()
     for (const [unit, pressed] of [['steps', 'Steps'], ['epochs', 'Epochs']]) {
       const out = html(ctxOf(draftOf(unit)), createElement(ItemView, { item, rows: true }))
       expect(out).toContain('class="tf-every"')
-      expect(out).toContain('type="number"')
+      expect(out).toContain('inputMode="decimal"')
       expect(out).toMatch(/role="group" aria-label="[^"]*: counted in" data-key="probe_every_unit"/)
       expect(out).toMatch(new RegExp(`aria-pressed="true"[^>]*>${pressed}<`))
       expect(out.match(/aria-pressed="true"/g)!.length).toBe(1)

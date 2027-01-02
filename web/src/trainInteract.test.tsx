@@ -139,13 +139,11 @@ const q = <T extends Element>(sel: string): T => {
 }
 const byLabel = (label: string) => q<HTMLInputElement>(`[aria-label="${label}"]`)
 
-/** Text a number box cannot read (the browser keeps it, and says badInput): the box's value is '' and its validity says why. */
+/** Text a number box cannot read: the box keeps it. */
 function typeBad(el: HTMLInputElement): void {
-  Object.defineProperty(el, 'validity', { value: { badInput: true }, configurable: true })
-  typeInto(el, '')
+  typeInto(el, 'abc')
 }
 function typeGood(el: HTMLInputElement, text: string): void {
-  Object.defineProperty(el, 'validity', { value: { badInput: false }, configurable: true })
   typeInto(el, text)
 }
 
@@ -547,9 +545,8 @@ describe('round 5: a number box', () => {
     install(s)
     await mount(ADAPTER)
     const el = byLabel('Rank')
-    Object.defineProperty(el, 'validity', { value: { badInput: true }, configurable: true })
     await act(async () => { el.focus() })
-    await act(async () => { typeInto(el, '') })
+    await act(async () => { typeBad(el) })
     expect(el.getAttribute('aria-invalid')).toBe('true')
     await act(async () => { el.blur() })
     expect(el.value).toBe('32')
@@ -914,7 +911,7 @@ describe('round 6: text that could not be sent outlives its editor', () => {
     expect(raceCard().querySelector('.tc__fix')).toBeNull()
   })
 
-  it('the same for a merge list: the strength typed empty is still there after the editor came back', async () => {
+  it('the same for a merge list: the strength that is no number is still there after the editor came back', async () => {
     const s = new Server(draftFixture({ id: 'r6b' }))
     extended(s)
     install(s)
@@ -929,7 +926,7 @@ describe('round 6: text that could not be sent outlives its editor', () => {
     expect(draftStore.getSnapshot().unsent).toEqual({ merge_loras: 'Merge LoRAs' })
     await click(card())
     await until(() => document.querySelector('.tf-merge') != null, 'the editor back')
-    expect(byLabel('Strength of LoRA 2').value).toBe('')
+    expect(byLabel('Strength of LoRA 2').value).toBe('abc')
     expect(byLabel('Strength of LoRA 2').getAttribute('aria-invalid')).toBe('true')
     expect(s.patches).toHaveLength(0)
   })
@@ -2231,7 +2228,7 @@ describe('a read that failed once (the Trainer was starting again)', () => {
     held.state = { run: null, queue: null }
     await mount(ADAPTER)
     await advance(300)
-    await until(() => q('.sp-why').textContent === 'Failed to fetch', 'the reason')
+    await until(() => q('.sp-why').textContent === 'RulZ AI Trainer does not answer. Check that it is running; this page reconnects by itself.', 'the reason')
     expect(startBtn().disabled).toBe(true)
     await advance(1000)
     await until(() => !startBtn().disabled, 'Start')
@@ -2286,7 +2283,7 @@ describe('a read that failed once (the Trainer was starting again)', () => {
     document.body.appendChild(host)
     root = createRoot(host)
     await act(async () => { root!.render(createElement(TrainPage)) })
-    await until(() => (document.body.textContent ?? '').includes('could not be read: Failed to fetch'), 'the reason')
+    await until(() => (document.body.textContent ?? '').includes('could not be read: RulZ AI Trainer does not answer.'), 'the reason')
     await advance(1000)
     await until(() => document.querySelector('.tf') != null, 'the page')
   })

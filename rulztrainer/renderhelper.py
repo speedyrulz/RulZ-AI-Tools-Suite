@@ -477,6 +477,15 @@ def refuse_network(field: str, value) -> None:
         raise NotReady(f"{field} names a network path; it is not opened on this PC", retry=False)
 
 
+def check_text_length(cfg: dict) -> None:
+    """NotReady when the run's max_token_length is not a whole number: it is part of the names of the embeds' files on
+    this PC (dataset.text_cache_path), and TrainConfig.from_dict takes the instance's value as it is."""
+    length = cfg.get("max_token_length", 1)
+    if type(length) is not int or length < 1:
+        raise NotReady(f"the run's max_token_length is {str(length)[:40]!r}, not a whole number of 1 or more, so it is not "
+                       "rendered on this PC. Correct it in the run's settings and start the run again", retry=False)
+
+
 def find_local_file(name: str, size: int, folders: list[Path]) -> Path | None:
     """A file called `name` of exactly `size` bytes under one of the folders: a model that is on this PC under the
     name the instance knows it by (a file of the same name and another size is another model)."""
@@ -749,6 +758,7 @@ class Helper:
         override = bool(self.o.sample_model)
         # this PC's models folder: --models-dir, else the app's own models/ (a local run's default). Never the
         # instance's models_dir, which is a Linux path
+        check_text_length(cfg)
         models = Path(self.o.models_dir).expanduser() if self.o.models_dir else APP / "models"
         files = prep.get("files") or {}
         for field, value in cfg.items():  # before models_dir is set and files are found: this PC's may be a network folder
@@ -770,7 +780,7 @@ class Helper:
                 raise NotReady(problem)
         self.status.update(message="Fetching the prompts' text embeds.")
         for prompt, rel in (prep.get("embeds") or {}).items():
-            target = local_embed_path(cfg, prompt)
+            target = inside(local_embed_path(cfg, prompt), self.work_dir)
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(w.get(f"{base}/prepare/{rel}"))
         if self.use_pool:

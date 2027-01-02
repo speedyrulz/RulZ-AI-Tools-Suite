@@ -40,7 +40,7 @@ def img(path: Path, caption: str | None = None, color=(200, 80, 40)) -> Path:
 
 
 class FakeQueue:
-    def snapshot(self):
+    def snapshot(self, strict=False):
         return {"waiting": [], "paused": False, "recent": []}
 
 

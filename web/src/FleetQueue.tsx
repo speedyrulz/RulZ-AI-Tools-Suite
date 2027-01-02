@@ -40,7 +40,7 @@ export function FleetQueue(props: { state: FleetQueueState; reload: () => void; 
         if (done) toast(done)
       },
       (e: unknown) => {
-        toast(e instanceof ApiError ? e.message : 'The request failed', 'error')
+        toast(e instanceof Error ? e.message : 'The request failed', 'error')
         if (e instanceof ApiError && e.status === 409) props.reload() // the run left the queue meanwhile: show the queue as it is
       }
     ).finally(() => {
@@ -59,7 +59,7 @@ export function FleetQueue(props: { state: FleetQueueState; reload: () => void; 
     <section className="fq" aria-label="Fleet queue">
       <div className="fq-head">
         <button type="button" className="rn-grpbtn fq-title" aria-expanded={open} onClick={() => setOpen(!open)}>
-          <I.ChevronDown className="rz-icon" aria-hidden /><span>Queued per instance</span><span className="rn-grp__n">{count}</span>
+          <I.ChevronDown className="rz-icon" aria-hidden /><span>Queued per instance</span>{q && <span className="rn-grp__n">{count}</span>}
         </button>
         <div className="fq-ops">
           {q?.paused && <span className="rz-badge rz-badge--sm rz-badge--warn"><I.Pause className="rz-icon" aria-hidden />Paused</span>}

@@ -1,7 +1,7 @@
 // Send to vast.ai from the Train page: pick a target (an instance you have, or rent one that fits), read the preview
 // (uploads, model sources, datasets, notes, blockers, cost, after-run), confirm, send, watch the steps.
 // A dialog on a desktop, a full-width sheet on a phone. docs/new-ui-contract-p6-send.md.
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import * as I from './icons'
 import { ApiError } from './api'
 import { draftStore } from './trainData'
@@ -10,7 +10,7 @@ import { Dialog } from './ui'
 import { fitBadge, orderOffers, offerFacts, offerTitle, perHour, usd, rentLockAfter, RENT_SENDING, type Offer } from './gpusModel'
 import { getRentLock, searchOffers, setRentLock, useRentLock } from './useGpus'
 import {
-  chooseOfferGate, clampIdle, isRentTarget, timerLine, initialChoice, instanceGate, instanceNote, instanceTitle, isFinalResult, postSend, rentGateForSend, sendBlocked,
+  chooseOfferGate, clampIdle, isRentTarget, timerLine, initialChoice, instanceGate, instanceNote, instanceTitle, isFinalResult, postSend, rentGateForSend, sendBlocked, sendLabel,
   sendCalls, sendResult, sendRoute, type InstancePreviewTarget, type SendChoice, type SendPreview, type SendResult, type SendTarget, type SendTargets
 } from './sendModel'
 import { PlanHead, PlanParts } from './SendPlan'
@@ -44,6 +44,8 @@ export function SendDialog({ onClose }: { onClose: () => void }) {
   const [choice, setChoice] = useState<SendChoice | null>(null)
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState<SendResult | null>(null)
+  /** A call is out: its button stays where the focus is, so this is what stops a second press. */
+  const going = useRef(false)
   const lock = useRentLock()
   const local = targets?.local ?? false
 
@@ -56,6 +58,8 @@ export function SendDialog({ onClose }: { onClose: () => void }) {
 
   /** `told`: why the plan is read again (the send was refused because it changed): it stays shown over the new plan. */
   const loadPreview = async (t: SendTarget, told = '') => {
+    if (going.current) return
+    going.current = true
     setBusy(true)
     setError(told)
     setResult(null)
@@ -71,11 +75,13 @@ export function SendDialog({ onClose }: { onClose: () => void }) {
       // 409 seeds / changed / search_again, 400 invalid, 404 instance: the server's text says what to fix
       setError(errText(e))
     } finally {
+      going.current = false
       setBusy(false)
     }
   }
 
   const findOffers = async () => {
+    if (offers.loading) return
     setOffers((o) => ({ ...o, loading: true, error: '', shown: true }))
     try {
       const a = await searchOffers({ mode: 'fit', limit: 20 })
@@ -86,7 +92,8 @@ export function SendDialog({ onClose }: { onClose: () => void }) {
   }
 
   const send = async () => {
-    if (!preview || !choice) return
+    if (!preview || !choice || going.current) return
+    going.current = true
     const kind = sendRoute(preview).kind
     setBusy(true)
     setError('')
@@ -94,6 +101,7 @@ export function SendDialog({ onClose }: { onClose: () => void }) {
     const r = await postSend(preview, choice)
     const res = sendResult(r)
     if (kind === 'rent') setRentLock(res.kind === 'sent' ? null : rentLockAfter(r.outcome, (r.error as ApiError | null)?.code ?? ''))
+    going.current = false
     setBusy(false)
     setResult(res)
     if (isFinalResult(res)) setStage('sent')
@@ -102,15 +110,18 @@ export function SendDialog({ onClose }: { onClose: () => void }) {
 
   const blocked = preview && choice ? sendBlocked(preview, choice, local, getRentLock()) : ''
   const title = stage === 'target' ? 'Send to vast.ai' : stage === 'preview' ? `Send ${preview?.job ?? ''} to vast.ai` : 'Send started'
+  const say = preview ? sendLabel(preview) : 'Send'
   return (
     <Dialog
       title={title}
-      desc={stage === 'target' ? 'Run the settings on this Train page on a vast.ai instance.' : stage === 'preview' ? 'Nothing is sent, rented or started until you press Send.' : undefined}
+      step={`${stage} ${preview?.preview ?? ''}`}
+      desc={stage === 'target' ? 'Run the settings on this Train page on a vast.ai instance.' : stage === 'preview' ? `Nothing is sent, rented or started until you press "${say}".` : undefined}
       onClose={onClose}
       foot={stage === 'preview' ? (
         <>
+          {blocked && <p className="sd-why sd-foot__why" role="status">{blocked}</p>}
           <button type="button" className="rz-btn rz-btn--secondary" disabled={busy} onClick={() => { setStage('target'); setResult(null); setError('') }}>Back</button>
-          <button type="button" className="rz-btn rz-btn--primary" data-autofocus disabled={busy || !!blocked} title={blocked || undefined} onClick={send}><I.Send className="rz-icon" aria-hidden />Send</button>
+          <button type="button" className="rz-btn rz-btn--primary" data-autofocus disabled={!!blocked} aria-disabled={busy || undefined} title={blocked || undefined} onClick={send}><I.Send className="rz-icon" aria-hidden />{say}</button>
         </>
       ) : (
         <button type="button" className="rz-btn rz-btn--secondary" data-autofocus onClick={onClose}>{stage === 'sent' ? 'Close' : 'Cancel'}</button>
@@ -122,7 +133,7 @@ export function SendDialog({ onClose }: { onClose: () => void }) {
           <TargetStage targets={targets} offers={offers} lock={lock} busy={busy} onInstance={(id) => loadPreview({ kind: 'instance', id })} onFind={findOffers} onOffer={(o) => loadPreview({ kind: 'rent', offer_id: o.id, ...(o.type === 'bid' && o.min_bid != null ? { bid: o.min_bid } : {}) })} />
         )}
         {stage === 'preview' && preview && choice && (
-          <PreviewStage p={preview} c={choice} onChange={setChoice} blocked={blocked} result={result} local={local} />
+          <PreviewStage p={preview} c={choice} onChange={setChoice} result={result} local={local} />
         )}
         {stage === 'sent' && result && <SentStage result={result} local={local} />}
       </div>
@@ -151,14 +162,14 @@ function TargetStage(props: {
                 <span className="rz-faint sd-small">{instanceNote(i)}{i.dph_total != null ? ` · ${perHour(i.dph_total)}` : ''}</span>
                 {g.disabled && <span className="sd-why">{g.reason}</span>}
               </span>
-              <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" disabled={g.disabled || props.busy} title={g.reason || undefined} onClick={() => props.onInstance(i.id)}>{i.needs_start ? 'Start and send' : 'Send here'}</button>
+              <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" disabled={g.disabled} aria-disabled={props.busy || undefined} aria-label={`${i.needs_start ? 'Start and send' : 'Send here'}: ${instanceTitle(i)}, instance ${i.id}${i.dph_total != null ? `, ${perHour(i.dph_total)}` : ''}`} title={g.reason || undefined} onClick={() => props.onInstance(i.id)}>{i.needs_start ? 'Start and send' : 'Send here'}</button>
             </li>
           )
         })}
       </ul>
       <h3 className="sd-h">Rent one that fits</h3>
       <div className="sd-rent">
-        <button type="button" className="rz-btn rz-btn--secondary" disabled={rg.disabled || props.offers.loading} title={rg.reason || undefined} onClick={props.onFind}>
+        <button type="button" className="rz-btn rz-btn--secondary" disabled={rg.disabled} aria-disabled={props.offers.loading || undefined} title={rg.reason || undefined} onClick={props.onFind}>
           <I.Search className="rz-icon" aria-hidden />{props.offers.shown ? 'Search again' : 'Find offers that fit this run'}
         </button>
         {rg.disabled && <span className="sd-why">{rg.reason}</span>}
@@ -173,15 +184,17 @@ function TargetStage(props: {
           return (
             <li key={o.id} className="sd-inst" data-offer={o.id}>
               <span className="sd-inst__main">
-                <b>{offerTitle(o)}</b>
-                {fit && <span className={`rz-badge rz-badge--sm${fit.tone === 'ok' ? ' rz-badge--ok' : fit.tone === 'warn' ? ' rz-badge--warn' : ''}`}>{fit.label}</span>}
-                {o.recommended && <span className="rz-badge rz-badge--sm rz-badge--accent">Recommended</span>}
-                {o.favorite && <span className="rz-badge rz-badge--sm">Favorite</span>}
+                <span className="sd-inst__name">
+                  <b>{offerTitle(o)}</b>
+                  {fit && <span className={`rz-badge rz-badge--sm${fit.tone === 'ok' ? ' rz-badge--ok' : fit.tone === 'warn' ? ' rz-badge--warn' : ''}`}>{fit.label}</span>}
+                  {o.recommended && <span className="rz-badge rz-badge--sm rz-badge--accent">Recommended</span>}
+                  {o.favorite && <span className="rz-badge rz-badge--sm">Favorite</span>}
+                </span>
                 <span className="rz-faint sd-small">{offerFacts(o).join(' · ')}</span>
                 {g.disabled && <span className="sd-why">{g.reason}</span>}
               </span>
               <span className="sd-inst__side"><b>{perHour(o.dph_total)}</b>
-                <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" disabled={g.disabled || props.busy} title={g.reason || undefined} onClick={() => props.onOffer(o)}>Choose</button>
+                <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" disabled={g.disabled} aria-disabled={props.busy || undefined} aria-label={`Choose: ${offerTitle(o)}, ${perHour(o.dph_total)}`} title={g.reason || undefined} onClick={() => props.onOffer(o)}>Choose</button>
               </span>
             </li>
           )
@@ -191,7 +204,7 @@ function TargetStage(props: {
   )
 }
 
-function PreviewStage({ p, c, onChange, blocked, result, local }: { p: SendPreview; c: SendChoice; onChange: (c: SendChoice) => void; blocked: string; result: SendResult | null; local: boolean }) {
+function PreviewStage({ p, c, onChange, result, local }: { p: SendPreview; c: SendChoice; onChange: (c: SendChoice) => void; result: SendResult | null; local: boolean }) {
   const set = (patch: Partial<SendChoice>) => onChange({ ...c, ...patch })
   const t = p.target
   const rentTarget = isRentTarget(t) ? t : null
@@ -231,7 +244,6 @@ function PreviewStage({ p, c, onChange, blocked, result, local }: { p: SendPrevi
         </p>
         {p.cost.note && <p className="rz-faint sd-small">{p.cost.note}</p>}
       </section>
-      {blocked && <p className="sd-why" role="status">{blocked}</p>}
     </div>
   )
 }

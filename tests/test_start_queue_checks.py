@@ -245,17 +245,18 @@ def test_carrying_on_from_its_own_state_keeps_the_earlier_logs_as_segments(ui):
     assert got["train.log"] == b"" and "oom_recovery.json" not in got  # (a start you make: no recovery tries)
 
 
-def test_a_log_that_cannot_be_kept_stops_the_start_after_the_config_is_saved(ui, monkeypatch):
+def test_a_log_that_cannot_be_kept_stops_the_start_before_the_config_is_saved(ui, monkeypatch):
     st = ui
     job = config(st).job_dir()
     leftovers(job)
+    before = tree(job)["config.yaml"]
     state = a_state(job)
     monkeypatch.setattr(webui, "keep_earlier_logs", lambda d: "train.log could not be kept (locked)")
     cfg = config(st, resume_state=str(state))
     assert webui.start_training(cfg) == "Not started: train.log could not be kept (locked)"
     got = tree(job)
     assert st["started"] == [] and got["status.json"] == b'{"step": 3}' and got["STOP"] == b""
-    assert got["config.yaml"] != b"old: config\n"  # (the config was saved before the logs were looked at)
+    assert got["config.yaml"] == before  # (the settings of the run that was not started are not kept)
 
 
 def test_a_taken_name_and_a_running_job_touch_nothing(ui):

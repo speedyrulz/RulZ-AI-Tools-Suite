@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 
 from rulztrainer import ckptnames, notify, sampleprompts
-from rulztrainer.train_queue import QueueLock, write_whole
+from rulztrainer.train_queue import QueueLock, read_for_write, write_whole
 from rulztrainer.triggers import run_trigger
 
 KEY = "auto_test"  # in .rulz_settings.json: {"on": bool}
@@ -319,15 +319,26 @@ class AutoTests:
         self._memory = threading.Lock()
 
     # ---- storage
-    def _read(self) -> dict:
+    def _read(self, write: bool = False) -> dict:
+        """write: for a change that is written back. A damaged file is then kept under another name, never written
+        over, and one that cannot be read raises OSError. Either way the tests this process knows of go on."""
         try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
+            if write:
+                data, aside = read_for_write(self.path)
+                if aside is not None:
+                    data = self._good
+                    print(f"[auto test] {self.path.name} was damaged and is kept as {aside.name}. A LoRA test that waited "
+                          "only there is not run: start it yourself in Test LoRAs.", flush=True)
+            else:
+                data = json.loads(self.path.read_text(encoding="utf-8"))
         except FileNotFoundError:
             data = {}
         except OSError:
+            if write:
+                raise
             data = self._good
         except ValueError:
-            data = {}
+            data = self._good
         data = data if isinstance(data, dict) else {}
 
         def entries(key):
@@ -341,9 +352,9 @@ class AutoTests:
                       "seen": [k for k in seen if isinstance(k, str)] if isinstance(seen, list) else []}
         return {k: list(v) if isinstance(v, list) else dict(v) for k, v in self._good.items()}
 
-    def _state(self) -> dict:
-        """The file with what this process has settled since laid over it."""
-        data = self._read()
+    def _state(self, write: bool = False) -> dict:
+        """The file with what this process has settled since laid over it. write: as _read."""
+        data = self._read(write)
         with self._memory:
             over, moved, last = set(self._over), dict(self._moved), self._last
         data["pending"] = [e for e in data["pending"] if e["key"] not in over and e["key"] not in moved]
@@ -353,9 +364,10 @@ class AutoTests:
             data["last"] = last
         return data
 
-    def _keep(self, data: dict) -> bool:
+    def _keep(self) -> bool:
         """Write what is settled in memory already; a failure is printed, never raised."""
         try:
+            data = self._state(write=True)
             write_whole(self.path, {**data, "seen": data["seen"][-KEEP_KEYS:]})
             return True
         except OSError as e:
@@ -381,7 +393,7 @@ class AutoTests:
     def add(self, job_dir, key: str) -> bool:
         """A run ended: its test waits. False when this run was seen before. Raises OSError when it cannot be kept."""
         with self.lock:
-            data = self._state()
+            data = self._state(write=True)
             if key in data["seen"] or any(e["key"] == key for e in data["pending"] + data["watching"]):
                 return False
             # (a run continued in the same folder: one test of what is there now)
@@ -396,7 +408,7 @@ class AutoTests:
         """Written before the start: a WebUI that dies right after it then finds the test instead of starting it
         again. Raises OSError when it cannot be written (the test must not start then)."""
         with self.lock:
-            data = self._state()
+            data = self._state(write=True)
             for e in data["pending"]:
                 if e["key"] == entry["key"]:
                     e["test_id"] = test_id
@@ -408,7 +420,7 @@ class AutoTests:
         with self._memory:
             self._moved[entry["key"]] = dict(entry)
         with self.lock:
-            if self._keep(self._state()):  # from here the file knows, for another WebUI on this folder too
+            if self._keep():  # from here the file knows, for another WebUI on this folder too
                 with self._memory:
                     self._moved.pop(entry["key"], None)
 
@@ -423,7 +435,7 @@ class AutoTests:
                 self._moved.pop(entry["key"], None)
                 self._last = {"job": str(entry.get("job") or ""), "state": state, "text": text, "at": time.time()}
             self._blocked.pop(entry["key"], None)
-            self._keep(self._state())
+            self._keep()
         return True
 
     def note(self, job: str, state: str, text: str) -> None:
@@ -431,7 +443,7 @@ class AutoTests:
         with self.lock:
             with self._memory:
                 self._last = {"job": job, "state": state, "text": text, "at": time.time()}
-            self._keep(self._state())
+            self._keep()
 
     # ---- the time limit
     def blocked(self, entry: dict) -> float:

@@ -134,6 +134,7 @@ What the frame needs (the rail's running card and disk line). Every field is alw
   or `critical`.
 - `credit`: `{"dollars": 12.34, "hours_left": 40.5}` when this PC has a vast.ai account and something is billed, else
   null. On an instance always null.
+- `queue`: null while the queue's file cannot be read (another program holds it, or it is damaged).
 
 ### Run address
 
@@ -171,8 +172,8 @@ across restarts, and never holds a file path.
   that fits 640 px (`Hooks.grid_picture`: webui's `sample_thumb`, kept in the job's or the test's
   `.rulz_cache/thumbs`, on a vast.ai instance in `output/_crops/thumbs`). 640 is the only size. The file itself is
   sent for any other number, and when there is no copy: a picture that is not larger, is transparent, moves or cannot
-  be read, any other type, and a run on an instance. The page asks for it in Pictures, Compare and a test's results
-  while a tile is no larger than about 800 device pixels (`web/src/TileImg.tsx`); the viewer takes the file.
+  be read, any other type, and a run on an instance. The page asks for it on the Overview, in Pictures, Compare and a test's
+  results while a tile is no larger than about 800 device pixels (`web/src/TileImg.tsx`); the viewer takes the file.
 - The resolver (`rulztrainer/app/runs.py`) gives the API objects with operations (`summary`, `status`, `log_tail`,
   `list_files`, `open_file`), never folder paths, so a remote resolver can answer the same calls in phase 6.
 
@@ -181,6 +182,10 @@ across restarts, and never holds a file path.
 `{"error": "<code>", "message": "<one sentence>"}` with the HTTP status. Codes: `token` 401, `host` 403, `local_only`
 403, `run` 404, `bad_request` 400; and for the draft (release 2): `rev` 409, `too_large` 413, `draft` 500 (a change
 that could not be applied) and 503 (no draft in this server).
+
+In the page, a request that gets no answer throws `OfflineError` (`api.ts`: "RulZ AI Trainer does not answer. Check that
+it is running; this page reconnects by itself."). It is not an `ApiError`: an `ApiError` means the server answered, and a
+press without an answer keeps its start key. A page that shows an error's text takes the message of any `Error`.
 
 ## Live connection: `GET /api/v1/live` (WebSocket)
 
@@ -657,6 +662,7 @@ before anything is deleted. A folder is **kept** when:
 - a run that is running or waiting in the queue uses its job name (`Hooks.busy_job_names`);
 - it holds other job folders (a `status.json` below it);
 - the run came from a vast.ai instance: its downloaded files are removed on the GPUs page.
+- the queue's file cannot be read, so a waiting run may use the folder (`runremove.QUEUE_UNREAD`).
 
 Refused whole: `"files"` that is not true or false, a plan that does not hold a token for each id (400); a race
 configuration (409 `race_config`); a vast.ai or queue row (409 `state`); a server without the delete hook (503). The
@@ -689,11 +695,13 @@ current job (the canonical row, never twice). `Row`:
 | `files` | true while a job folder on this PC holds this run (Files, Log, Samples, the loss chart need it) |
 | `race` | true for a race run (Compare, release 4a, does not take it) |
 
-`Queue` (also the `queue` topic): `{"paused": bool, "hold": "<text>", "waiting": [QueueRow], "recent": [{"job", "started"? , "error"?}],
+`Queue` (also the `queue` topic): `{"paused": bool, "hold": "<text>", "problem": "<text>", "waiting": [QueueRow], "recent": [{"job", "started"? , "error"?}],
 "after": After | null, "autostop": Autostop | null}`. `QueueRow`: `{"id": "queue:<entry>", "entry": "<entry id>",
 "job", "label", "added", "position" (0 first), "steps", "model", "adapter", "error"}` (`error`, since 5.37.0: why its last try to start failed, while the queue is paused; else
 null). `hold`: the automatic LoRA test the next
-run waits for, `""` for none, with nothing waiting or while paused.
+run waits for, `""` for none, with nothing waiting or while paused. `problem` (absent from an older server): the queue
+file is damaged (and the name it is kept under) or cannot be read, `""` when it is fine; the Runs page says it over the
+list, with nothing waiting too.
 
 `After` (only to a browser on this PC, null otherwise, as the classic page shows it only there): `{"action":
 "nothing|sleep|hibernate|shutdown|command", "counting": bool, "held": bool, "seconds_left": int|null, "notice":
@@ -718,7 +726,15 @@ the `current` topic, which the list lays over its row.
   path) is made relative to the run's folder (`samples/x.png`), and a path outside the folder is dropped.
   - A bare file name in one of those keys (the watch tables' `image`, beside their dropped `path`) has no folder in it
     and stays. A `queue:` run has none.
-  - The page computes the Monitor's charts, chips, tables and banners from it, as the classic Monitor does.
+  - The page computes the Monitor's charts, chips, tables and banners from it, as the classic Monitor does. Two keys are
+    warning banners: `side_job_error` (a save, a probe or a sample round that failed; the run itself was not stopped by
+    it, and the banner says so in every state; the trainer drops it once the same job works again) and `training_notice` (the settings of this run that are off or have no
+    effect, and why).
+  - `side_job_error` can hold several errors, joined with ` | `. `training_notice` is one text made of sentences. Both
+    keys are absent when there is nothing to say. A vast.ai run's status carries both; the view of one race
+    configuration does not, the race's own view does.
+  - The best likeness is the controller's (`likeness.best`), else the highest combined score of the probes (a race has no
+    best of the controller's own). The Overview and the Best chip of Charts take it from the same place (`likenessNow`).
 - `record`: for a `history:` run, the record without `config_all`: `identity`, `probes`, `probe_raw`, `sweeps`,
   `clock`, `clock_racers`, `clock_of`, `config`, `maps`, `state`, `step`, `total`, `source`. When `status` is null (the
   job folder is gone or holds a later run) the page draws the likeness and identity charts and the region sweeps from
@@ -795,7 +811,7 @@ default]}` (`history.full_config`). The page labels keys with `/api/v1/schema`.
 | `POST /api/v1/runs/remove` `{"ids": [...]}` | Remove from the list; the files stay (since 4.136.1 a `local:` row too; see "Removing runs from the list" below). Answer `{"ok": true, "removed": N, "skipped": [{"id", "why"}]}`. The page asks first |
 | `POST /api/v1/runs/remove-plan` `{"ids": [...]}` | What Remove **with the files** would do to each run, changing nothing (since 4.137.0; "Removing runs with their files" below) |
 | `POST /api/v1/runs/remove` `{"ids", "files": true, "plan": {id: token}}` | Remove from the list and delete the job folders the plan named (since 4.137.0). Answer `{"ok", "removed", "skipped", "failed", "deleted": {"folders", "bytes", "recycled"}}` |
-| `POST /api/v1/runs/{id}/trim` `{"keep": N, "apply": false}` | Keep newest N (`trim.trim_checkpoints`): `apply: false` answers the plan (files, bytes, refusal), `apply: true` moves them. The page shows the plan before it applies |
+| `POST /api/v1/runs/{id}/trim` `{"keep": N, "apply": false}` | Keep newest N (`trim.trim_checkpoints`): `apply: false` answers the plan (files, bytes, refusal), `apply: true` moves them. The page shows the plan before it applies; its button is off while the number's box is empty. 409 `state` while the queue's file cannot be read |
 | `POST /api/v1/runs/{id}/report` | the run report (`runreport.generate`) into the run folder; answers the files' URLs |
 | `GET /api/v1/runs/{id}/likeness.xlsx` | the likeness spreadsheet (`likeness_export.export`), for a run with probes |
 | `POST /api/v1/runs/{id}/comfyui` `{"name", "how"?: "replace"\|"both"}` | Copy to ComfyUI, as the classic Files box does: `{"result": "copied"\|"same", "targets", "copied", "note"}` (`copied`: the files it wrote; the page words it as the classic: "Copied X to <folder>" or "Already in ComfyUI: X", then the `note`). With the info card on, also `"card": {"written": bool, "note": str}` (see "The info card" below); the page shows `card.note` as its own toast |
@@ -832,13 +848,16 @@ Model card are phase 4.
     `text` and `event`. It never holds a local path. Without them every request is as before.
 - When the queue ends, **local only**: `PUT /api/v1/settings/after` `{"action", "command"}`,
   `POST /api/v1/settings/after/cancel`.
+  - `action` "command" with an empty or blank `command` is 400 `bad_request` ("Type the command first."); the page keeps
+    Save off until there is one.
   - While only a download from vast.ai is in the way, the countdown is held (the action stays chosen) and a full one
     starts when the download ends. Runs, sends, LoRA tests and rendering that are still going when it ends call the
     action off.
 - This PC (`rulztrainer/awake.py` and `gpubusy.py`, `.rulz_settings.json` key `pc`, the classic Monitor's Queue
   section), **local only**: `PUT /api/v1/settings/pc` `{"keep_awake": bool, "gpu_busy_warn_gb": number, "auto_test":
   bool}`, one or more → `{"ok": true, ...}` with the whole `pc` object. None of them, or a value of the wrong
-  type or range, answers 400 `bad_request` and saves nothing. `windows`: whether `keep_awake` does anything here (the
+  type or range, answers 400 `bad_request` and saves nothing (the page shows "A number from 0 to 64." under the box for
+  such a `gpu_busy_warn_gb`; the box takes one comma as the decimal point). `windows`: whether `keep_awake` does anything here (the
   new UI shows its box only then; the card and the GPU warning are always there).
   - `{"pc": {"keep_awake": true, "gpu_busy_warn_gb": 2.5}}` is the default, also for a missing or broken value; other
     keys of the file, and under `pc`, are kept.
@@ -852,6 +871,9 @@ Model card are phase 4.
     new route. New notification events `test_finished` and `test_failed` (local, ticked in a new channel; a saved
     channel keeps its own list); neither carries a picture, a link or an error's own words (those are in `note`). A
     finished run that is not tested has the reason in its own message.
+  - Two more local events, ticked in a new channel: `queue_paused` (a run could not start, so the queue paused) and
+    `autostop_failed` (an instance could not stop itself after its runs, or is still on after
+    vast.ai accepted the stop; told once while the stop is tried again).
   - `gpu_busy_warn_gb` (0 to 64, 0 = off): a GPU the run uses on which other programs hold that many GB or more (MiB /
     1024, from `nvidia-smi`, matched to `cuda:N` by PCI bus id) gives a warning, never a refusal. It is a `warning`
     entry (`blocks: []`) in `GET /api/v1/draft/summary`'s `issues` (from the last GPU sample, none older than 30 s; with
@@ -983,6 +1005,9 @@ The data, the routes and the actions above are unchanged; this is the layout onl
 1. The header, which stays in place: a back button to Runs beside the run's name (a long name wraps beside the
    button), the state badge, where it runs, the experiment badge, then the actions (Stop and save, Kill, Stop run and
    Download now for a run on an instance, Compare configurations for a race, More actions).
+   - Stop and save asks first (Keep running / Stop and save). It says that the LoRA is saved after the current step, and
+     that the next waiting run then starts when one waits and the queue is not paused. While a stop or kill is on its way
+     its button is `aria-disabled`, not `disabled`, so it keeps the focus.
    - Under it the activity line of a running run and the instance panel of a run on vast.ai. Then the seven views as
      pills with an icon; the current one is filled (`aria-current="page"`). The pills wrap; on a phone they scroll
      sideways.
@@ -1041,6 +1066,10 @@ The layout, the data and the requests are as before; this is the scale only (pha
   picture grid has a 200 px label column and columns of at least 180 px that grow to 320 px when there is room
   (128 and 160 px on a phone, where the grid scrolls sideways).
 - The blind view: X and Y are the section-title size and the vote buttons the large control height.
+- Test LoRAs: why Start is off (the first problem of the draft, a failed check or the check's `refusal`) stands above
+  Start in the footer, which does not scroll.
+- A test's page shows the error of a failed test and the reason of a refused one in the error box; the other notes stay
+  plain.
 
 ### Datasets, GPUs and Send as drawn (since 4.135.0)
 
@@ -1050,11 +1079,19 @@ The layout, the data and the requests are as before; this is the scale only (pha
   `typeScale.test.ts`'s list); nothing is under 14 px, a `<small>` included.
 - The Datasets list: a card is at least 320 px wide and shows up to four of the dataset's pictures 120 px high. A
   badge too long for its card wraps inside it. A dataset's page keeps its grid (the Columns choice; two columns on a
-  phone); a caption box shows the same focus ring as an input.
+  phone); a caption box shows the same focus ring as an input. A box with no text that is saved shows "No caption"
+  (warning colour), not "Saved". A `.json` beside a picture is not mentioned when the model reads `.txt`: training does
+  not use it.
+- The Captions part of a dataset's Check also lists "No caption: N pictures". The count is `matching` of
+  `GET /pictures?show=no_caption&limit=1`; its button opens the Pictures tab with the No caption filter. "No caption
+  problems found" shows only when that count is 0.
 - The GPUs page's own box is `.gp-page`. Plain `.gp` is the Guided page's path of steps (`guided.css`); a class has
   its plain rule in one style sheet only, and `classNames.test.ts` fails on a second one.
 - Send to vast.ai: the plan and the list of targets are stacks with a step between parts and a larger one before a
-  section; a section's heading is the label size. A list with no rows draws nothing.
+  section; a section's heading is the label size. A list with no rows draws nothing. The last button says what it does
+  (Send, Start and send, or Rent for its price and send); the reason it is off is beside it in the footer.
+- Rent on the GPUs page: the question says once that it bills until it is stopped (`no_timer_note`, or `billing_note`
+  from a server without one) and once how long the credit lasts.
 - The folder browser's dialog is as wide as its list needs (48rem, less on a narrow window); nothing in a dialog
   scrolls sideways. A row is the small control height (the large one on a phone or a touch screen, as before).
 
@@ -1079,7 +1116,12 @@ plan).
   inside it, what is behind it is inert, Escape closes it and the focus goes back to what opened it. The left and
   right keys still move through the set. A video's player (`video[controls]`) is a Tab stop of a modal.
 - The search's typing box draws no ring of its own; while it holds the focus its bar shows a 2 px accent line
-  along its lower edge.
+  along its lower edge. When a list could not be read, a search without results names the lists that are missing instead
+  of "Nothing matches that."
+- A menu (`PopMenu`) is placed in the window (`position: fixed`), on the side it asks for when it fits there, else on the
+  side with more room; it scrolls when it is higher than that room and never passes the window's edge.
+- A button that is busy uses `aria-disabled` and ignores presses, so it keeps the focus; `disabled` is for a reason the
+  person can act on. A `Dialog` with several steps passes `step`, and the focus goes to its title when the step changes.
 - The first-run guide's dialog is 600 px wide (less on a narrow window). Its step "Guided or All settings" shows
   Guided's three goal pictures (`GoalArt`: character, style, object), each with its name under it ("A character or
   person", "A style", "An object") and its own description for a screen reader; no other step has pictures. The step "The five places" says where they are: the left rail, along the bottom on
@@ -1875,8 +1917,9 @@ reads the form's family reads the effective one. What comes with it:
   - the changes;
   - then, always in view at the foot, one status line ("Ready to start", or why Start is off), Start (the one red
     button) and Add to queue, Config and Send to vast.ai as three labelled buttons.
-  - The ticket stays in view while the steps scroll, and its foot stays inside the window (in a window lower than
-    about 650 px the ticket itself scrolls to reach the last buttons until the page has scrolled past the path).
+  - The ticket stays in view while the steps scroll, and its foot stays inside the window. In a window under 800 px
+    high and at least 1,240 px wide the ticket scrolls as one; its whole foot stays in view, with Add to queue, Config
+    and the other ways as one row of low buttons without icons (two rows while SaladCloud is on).
 - **Narrower windows**: below a 1,240 px window (and on a phone) the ticket is a bar at the foot of the page that
   opens as a sheet; Start is in the bar, or in the sheet while it is open (one primary button at any time). The bar
   shows what stops Start first: the unsent text's "Fix ... first", else the first error or warning with "and N
@@ -1894,6 +1937,11 @@ reads the form's family reads the effective one. What comes with it:
   while it is in the summary's `changes` (or, for a control with `follows`, while `yours` is true).
 - **Changes** go out as PATCH on the current `id` and `rev`: at once for a switch, select or radio; 400 ms after the
   last key for a typed box and when the box loses focus.
+  - **A number setting** is a text box with the number keyboard. One comma counts as the decimal point; a whole-number
+    setting refuses commas and fractions. A refused text is not sent, holds Start while it stands, and leaves the value
+    as it was; the reason is under the box. An empty box names the default that the run uses. The number boxes of a
+    dataset row do the same. Those of a race configuration read a number the same way, but hold a refused text: the
+    list is not sent until every value can be read. The value a pair came with is never refused.
   - **A box that holds what the draft holds sends nothing** (numbers compared as numbers: `32` is `32.0`), so tabbing
     through Alpha never makes it yours. A 409 `rev` replays the pending change on the draft it brings.
   - `skipped`, `overridden`, `notices` and `errors` are shown where they belong (under the control, or as a toast).
@@ -2381,9 +2429,9 @@ after `blind` and before the catch-all. This section is the whole contract for t
   instances, ssh route, launch). `None`: every `/api/v1/tests` route answers 503 `tester`. `scripts/demo_runs.py` gives
   one rooted in its own folder.
 - `tests/test_test_routes.py` checks that the classic tab calls `lt_form_spec`, `lt_start_local`, `lt_start_remote` and
-  `lt_stop_test`, and no longer `lt_start`, `lt_remote_start`, `lt_stop` or `lt_remote_stop` itself. It also checks that
-  the routes call the same functions, and that a start refused for a live test, a GPU held by training, a GPU held by
-  intruder reduction, or a busy model cleanup gives the same words both ways.
+  `lt_stop_test`, and no longer `lt_start`, `lt_stop` or `lt_remote_stop` itself. It also checks that the routes
+  call the same functions, and that a start refused for a live test, a GPU held by training, a GPU held by intruder
+  reduction, or a busy model cleanup gives the same words both ways.
 - Start on an instance makes the test id on this PC and sends it in the spec (`rulz_agent test-start` honours it).
   - No ssh route (nothing was sent), the precheck, or the instance's own refusal: "Not started: ...".
   - The start's answer was lost (ssh 255, timeout 124, or an exception), or a success came back that cannot be read:
@@ -4702,6 +4750,8 @@ chart code works their place out from the element's own box.
 
 ### A run's page
 
+- **The viewer of the Overview** keeps the picture that was opened, and its step's set, when a newer step arrives. A
+  `Viewer` whose picture is gone closes itself (the page behind is inert while it is open).
 - **Pictures.** The grids use `--pv-size` (`repeat(auto-fill, minmax(min(var(--pv-size, 280px), 100%), 1fr))`); a
   picture is drawn with `object-fit: contain`, so one that is not square is shown whole on the tile's own background.
 - **Folding.** Every card of Overview, Charts, Pictures, LoRA files and Settings is a `FoldCard`: a chevron button
@@ -4711,8 +4761,9 @@ chart code works their place out from the element's own box.
 - **Elapsed time.** The band says "<time> elapsed" before the time left while the run trains (not in the setup, not
   while a stage counts its own work, not once the run ended): from `run.elapsed_seconds` for a run on this PC, from
   the run summary's `elapsed` for a run on a vast.ai instance.
-- **LoRA files.** A best file's badge names which best it is (Best, Best face, Best body, Best held-out) and its
-  likeness cell says what was scored when that is not the probe likeness. For a run on a vast.ai instance the files
+- **LoRA files.** On a phone a file is three rows of the table: its name over the full width, its numbers, its buttons;
+  a name may break after each `-` and `_`. A best file's badge names which best it is (Best, Best face, Best body, Best
+  held-out) and its likeness cell says what was scored when that is not the probe likeness. For a run on a vast.ai instance the files
   are on the instance and no header is read: a step file's likeness comes from the run's probe records, and the
   `best` file's step and score from the newest probe record (`best_step`, `best`); its other best files stay empty.
 

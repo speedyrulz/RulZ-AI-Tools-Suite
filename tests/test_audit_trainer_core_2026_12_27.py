@@ -45,10 +45,14 @@ def test_one_failed_checkpoint_does_not_end_the_run(rig, monkeypatch, caplog):  
     cfg, _, _ = rig
     cfg.save_every = 2
     _disk(monkeypatch, lambda name: "job_000002" in name)
+    shown, real = [], T.Trainer._periodic_save
+    monkeypatch.setattr(T.Trainer, "_periodic_save", lambda self, *a: (
+        real(self, *a), shown.append(self.status.data.get("side_job_error")))[0])
     _go(cfg)
     st = _status(cfg)
     assert st["stage"] == "finished" and st["step"] == 6
-    assert "Saving at step 2" in st["side_job_error"] and "Saving at step 2 failed" in caplog.text
+    assert "Saving at step 2" in shown[0] and "Saving at step 2 failed" in caplog.text
+    assert shown[1] is None and "side_job_error" not in st  # (the save at step 4 worked: nothing is wrong any more)
     assert sorted(p.name for p in _job(cfg).glob("*.safetensors")) == ["job.safetensors", "job_000004.safetensors"]
 
 

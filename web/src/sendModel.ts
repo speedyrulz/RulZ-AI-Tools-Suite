@@ -1,7 +1,7 @@
 // Phase 6, slice S4: Send to vast.ai from Train (docs/new-ui-contract-p6-send.md) as plain functions and calls (tested).
 import { ApiError, getJson, sendJson } from './api'
 import { keyedPost, type Pressed } from './useGpus'
-import { LOCAL_REASON, type Gate, type Offer, type Outcome, pressOutcome } from './gpusModel'
+import { LOCAL_REASON, type Gate, type Offer, type Outcome, perHour, pressOutcome } from './gpusModel'
 
 const API = '/api/v1/sends'
 
@@ -237,6 +237,16 @@ export function sendRoute(p: SendPreview): { path: string; local: boolean; kind:
   return t.needs_start ? { path: `${API}/start`, local: true, kind: 'start' } : { path: API, local: false, kind: 'send' }
 }
 
+/** What the dialog's last button does, in its own words: a send that starts to cost money says so, with the price. */
+export function sendLabel(p: SendPreview): string {
+  const kind = sendRoute(p).kind
+  if (kind === 'rent') {
+    const price = (p.target as RentPreviewTarget).price_per_hour
+    return price == null ? 'Rent and send' : `Rent for ${perHour(price)} and send`
+  }
+  return kind === 'start' ? 'Start and send' : 'Send'
+}
+
 /** Why the Send button is off (empty: it can be pressed), in the order the person can fix them. */
 /** The planner's blocker reasons (shared with the classic page) in the new UI's words; others are shown as given. */
 /** The reasons the plan words for a zip of Google Drive: it sends them under the setting that named the dataset. */
@@ -355,8 +365,8 @@ export function sendResult(r: Pressed<SendAnswer>): SendResult {
   }
   if (r.outcome === 'unknown') return { kind: 'unknown', text: 'No clear answer came after the send may have gone. Look at the sends list before doing anything else: it is not sent again.' }
   if (r.outcome === 'local_only') return { kind: 'local_only', text: LOCAL_REASON }
-  if (r.outcome === 'no_answer') return { kind: 'no_answer', text: 'No answer came, so it may have gone through. Press Send again to ask the same press once more: it is not done twice.' }
-  if (r.outcome === 'busy') return { kind: 'no_answer', text: 'The first press is still on its way. Wait a moment, then press Send again.' }
+  if (r.outcome === 'no_answer') return { kind: 'no_answer', text: 'No answer came, so it may have gone through. Press the same button again to ask once more: it is not done twice.' }
+  if (r.outcome === 'busy') return { kind: 'no_answer', text: 'The first press is still on its way. Wait a moment, then press the same button again.' }
   if (e.status === 409 && (e.code === 'changed' || e.code === 'preview_gone' || e.code === 'price_changed' || e.code === 'search_again')) {
     return { kind: 'changed', text: `${e.message} Look at the plan again before sending.` }
   }

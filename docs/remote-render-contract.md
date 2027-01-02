@@ -41,6 +41,8 @@ It holds these shared pieces (used by both sides, so their names and behaviour a
 - `prepare/ready.json` (written by the PC via the bridge): `{run_token, recipe_hash, render_hash, host, gpu, vram_gb,
   load_seconds, kinds: ["sample","probe"] or ["sample"], time}`; or `prepare/not_ready.json`:
   `{run_token, reason, time}`.
+  - The PC answers not_ready for a `cfg` whose `max_token_length` is not a whole number of 1 or more (it is part of the
+    embeds' file names here), and writes no embed outside its own work folder.
   - The trainer delegates nothing until ready.json matches its run_token, recipe_hash and render_hash.
   - A ready.json that matches wins over a stale not_ready.json left by an earlier attempt (the helper retries a failed
     preparation, and the trainer ignores not_ready.json once a matching ready.json exists).
@@ -65,7 +67,7 @@ It holds these shared pieces (used by both sides, so their names and behaviour a
   - Trainer takes back (deadline or stale heartbeat): renames `rounds/X` or `claimed/X` -> `abandoned/X`, then
     renders that round itself. If that rename fails because the PC's `done/X` rename won, take `done/X` instead.
   - Trainer takes a finished round: reads `done/X`, moves `out/*` to the jobs' real out_paths itself (clip files
-    before the still, as `_render_round` does around trainer.py 3484), then deletes `done/X`. The bridge never
+    before the still, as `_render_round` in trainer.py does), then deletes `done/X`. The bridge never
     writes to out_paths.
 
 ## 3. Trainer behaviour (instance)
@@ -166,8 +168,8 @@ It holds these shared pieces (used by both sides, so their names and behaviour a
 - A round whose jobs name files of their own (`start_image`, `end_image`, `ref_images`, `text_path`, `context_path`)
   goes to `failed/` before anything is opened: on this PC those paths would be the user's own files.
 - Rounds: claim the oldest open round it may render (probes first; only kinds in its ready.json), fetch round.json
-  + lora.safetensors, render with the round's `negative_kind` (Renderer.render currently hard-codes the probe
-  negative; add a negative-kind argument), upload, done; on exception -> failed.
+  + lora.safetensors, render with the round's `negative_kind` (Renderer.render's argument of that name, "probe" by
+  default), upload, done; on exception -> failed.
 - Status file (default `<RULZ_VAST_HOME or ~/.rulz_vast>/render_helper/<instance>.json`: the status folder honours
   `RULZ_VAST_HOME`, as `rulz_remote.py` does), rewritten on each change: `{state:
   "connecting"|"preparing"|"ready"|"rendering"|"not_ready"|"idle"|"stopped"|"error", instance, job, gpu,

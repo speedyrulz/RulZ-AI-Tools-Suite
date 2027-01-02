@@ -3601,7 +3601,10 @@ class Fleet:
 
     def _drive_ready(self) -> None:
         """Before anything is hashed: a sign-in that is there."""
-        state = self.drive.status()["state"]
+        try:
+            state = self.drive.status()["state"]
+        except rulz_drive.DriveError as e:  # google_drive.json is damaged: wait, as for any sign-in that is missing
+            raise rulz_drive.DriveError("signed_out", e.message) from None
         if state in ("off", "again"):
             raise rulz_drive.DriveError("signed_out", rulz_drive.AGAIN if state == "again" else
                                         rulz_drive.NOT_CONNECTED)

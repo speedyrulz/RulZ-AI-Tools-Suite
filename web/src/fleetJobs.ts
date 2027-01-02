@@ -1,5 +1,4 @@
 // The Fleet's background jobs (a report, a download) looked at until they end.
-import { ApiError } from './api'
 import { fleetCalls } from './fleetQueueModel'
 import { toast } from './toast'
 
@@ -11,7 +10,7 @@ export function watchReport(job: string, sleep: (ms: number) => Promise<void> = 
       if (j.state === 'done') return void toast(j.message || 'The run report was made.')
       if (j.state === 'failed') return void toast(j.message || 'The report could not be made.', 'error')
     } catch (e) {
-      return void toast(e instanceof ApiError ? e.message : 'The report job could not be read.', 'error')
+      return void toast(e instanceof Error ? e.message : 'The report job could not be read.', 'error')
     }
     if (left <= 0) return void toast('The report is still being made. Look in the run folder in a minute.')
     await sleep(2000)

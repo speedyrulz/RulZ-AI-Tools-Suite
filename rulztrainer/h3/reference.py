@@ -340,12 +340,15 @@ def read_vision_file(path) -> dict:
 
 def _dir_files(te_dir: Path) -> dict[str, list[str]]:
     """{file: [vision keys]} of an HF text_encoder/ folder: from its index, or its one unsharded model.safetensors."""
+    from ..moss.loading import shard_path
+
     te_dir = Path(te_dir)
     index = te_dir / "model.safetensors.index.json"
     if index.is_file():
         by_file: dict[str, list[str]] = {}
         for k, f in json.loads(index.read_text())["weight_map"].items():
             if strip_vision_keys([k]):
+                shard_path(te_dir, f)  # (refuses a name that leaves the folder)
                 by_file.setdefault(f, []).append(k)
         return by_file
     single = te_dir / "model.safetensors"

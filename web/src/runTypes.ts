@@ -133,6 +133,8 @@ export interface QueueInfo {
   paused: boolean
   /** What the next queued run waits for besides the run going now (an automatic LoRA test); "" for nothing. */
   hold?: string
+  /** The queue file is damaged (and where it is kept) or cannot be read, in words; "" when it is fine. */
+  problem?: string
   waiting: QueueRow[]
   recent: { job: string; started?: number; error?: string }[]
   after: AfterInfo | null
@@ -284,6 +286,10 @@ export interface RunStatusData {
   requests?: { save?: string; sample?: string } | null
   resume_notice?: string | null
   likeness_notice?: string | null
+  /** The newest side job (a save, a probe, a sample round) that failed while training went on; gone once the same job works again. */
+  side_job_error?: string | null
+  /** Which settings of this run are off or have no effect, and why. */
+  training_notice?: string | null
   merge_notice?: string | null
   slowdown?: { message?: string; level?: string } | null
   timestep_stage?: { stage?: number; count?: number; sampling?: string; since?: number; starts?: number[]; source?: string } | null

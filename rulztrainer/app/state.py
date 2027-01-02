@@ -246,7 +246,13 @@ def run_view(hooks: Hooks, run_id: Callable[[Any], str | None], now: float | Non
 
 def queue_view(hooks: Hooks) -> dict | None:
     """{"waiting", "paused"}, or None when the queue cannot be read (the whole object unknown, never half of it)."""
-    snap = hooks.queue_snapshot() if hooks.queue_snapshot is not None else None
+    if hooks.queue is not None:
+        try:
+            snap = hooks.queue().snapshot(strict=True)
+        except (OSError, ValueError):
+            return None
+    else:
+        snap = hooks.queue_snapshot() if hooks.queue_snapshot is not None else None
     if not isinstance(snap, dict):
         return None
     return {"waiting": len(snap.get("waiting") or []), "paused": bool(snap.get("paused"))}

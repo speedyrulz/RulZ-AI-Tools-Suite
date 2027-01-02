@@ -28,6 +28,8 @@
 .tp-mark { font: var(--text-caption); display: inline-flex; align-items: center; gap: 4px; font-weight: 500; white-space: nowrap; flex: none; font-variant-numeric: tabular-nums; }
 .tp-mark--warn { color: var(--warn-text); }
 .tp-mark--warn .rz-icon { color: var(--warn); width: var(--icon-sm); height: var(--icon-sm); }
+/* the open section's tile is tinted already: the mark's own tint on it left its words at 4.2:1 in light */
+.tp-sec[aria-current="true"] .tp-mark--changed { background: var(--panel); }
 .tp-mark--changed { color: var(--accent-text); padding: 0 var(--space-1\.5); border-radius: var(--radius-full); background: var(--accent-soft); }
 
 .tp-back { margin: calc(-1 * var(--space-1)) 0 var(--space-2) calc(-1 * var(--space-3)); }
@@ -86,6 +88,10 @@
 .tf-reset .rz-icon { width: var(--icon-sm); height: var(--icon-sm); }
 
 .tf-in { width: 100%; }
+/* a number box and the line under it: what it does not take, or what an empty box stands for */
+.tf-num { min-width: 0; }
+.tf-num__e { margin: 4px 0 0; font: var(--text-caption); color: var(--muted); overflow-wrap: anywhere; }
+.tf-num__e--bad { color: var(--danger-text); }
 .tf-in--bad { border-color: var(--danger); }
 .tf-area { height: auto; min-height: 64px; padding: var(--space-2) var(--space-3); resize: vertical; font-variant-numeric: normal; }
 .tf-mono { font: var(--text-code); }
@@ -183,6 +189,8 @@
   .tf-reset--icon { width: var(--control-lg); }
   .tf-ds__fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .tf-ds__add { flex-direction: column; }
+  /* (in a column the row's 240 px would be the box's height) */
+  .tf-ds__add > .tf-in, .tf-ds__add > .rz-input { flex: none; width: 100%; }
   .tf-race__line { flex-wrap: wrap; }
   .tf-race__line .tf-race__name { flex: 1 1 100%; width: auto; }
   .tf-merge__row { flex-wrap: wrap; }
@@ -192,11 +200,12 @@
   .tp .rz-iconbtn--sm { width: var(--control-lg); height: var(--control-lg); }
   /* at that size a setting's (i) takes its own room, as it always did here: no reaching over its neighbours */
   .tp .hp-info { margin: 0; }
-  .tp .tf--row .tf__head > .hp-info { margin-top: 2px; }
+  /* beside a name it is higher than the line: what reaches over the line leaves no empty band under the name */
+  .tp .tf__head > .hp-info, .tp .tf--row .tf__head > .hp-info { margin-block: calc((28px - var(--control-lg)) / 2); }
 }
 
 /* ---------- phase 6: Send to vast.ai ---------- */
-.sd { font: var(--text-ui); display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; width: 100%; max-width: 100%; max-height: 70vh; overflow-y: auto; overflow-x: hidden; }
+.sd { font: var(--text-ui); display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; width: 100%; max-width: 100%; overflow-x: hidden; }
 .sd-h { font: var(--text-comfortable-label); margin: 0 0 var(--space-2); }
 /* the plan and the list of targets are stacks: each part a step apart, the sections a larger one */
 .sd-prev, .sd-targets { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
@@ -211,8 +220,15 @@
 .sd-list > li:first-child { border-top: 0; }
 .sd-inst, .sd-file { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; }
 .sd-inst__main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 200px; overflow-wrap: anywhere; }
+.sd-inst__name { display: flex; align-items: center; gap: 2px var(--space-2); flex-wrap: wrap; }
 .sd-inst__side { display: inline-flex; align-items: center; gap: var(--space-2); flex: none; }
 .sd-why { font: var(--text-caption); color: var(--warn-text); }
+.sd-foot__why { flex: 1 1 200px; margin: 0; align-self: center; min-width: 0; overflow-wrap: anywhere; }
+/* only the part between the head and the foot scrolls: the buttons stay in view in a low window and on a phone */
+body .rz-dialog:has(.sd-dlg) { overflow: hidden; }
+body .rz-dialog:has(.sd-dlg) > .rz-dialog__head { flex: none; }
+body .rz-dialog:has(.sd-dlg) > .rz-dialog__body { flex: 1 1 auto; min-height: 0; overflow: hidden auto; }
+body .rz-dialog:has(.sd-dlg) > .rz-dialog__foot { flex: none; flex-wrap: wrap; }
 .sd-err { display: flex; align-items: flex-start; gap: var(--space-2); margin: 0; color: var(--danger-text); overflow-wrap: anywhere; }
 .sd-note { margin: 0; padding: var(--space-2) var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--panel-2); }
 .sd-note--err { color: var(--danger-text); }
@@ -241,7 +257,8 @@
 .sd-strip { padding: var(--space-3) var(--space-5); display: flex; flex-direction: column; gap: var(--space-2); border-bottom: 1px solid var(--border); }
 .sd-strip__h { font: var(--text-ui); margin: 0; }
 @media (max-width: 699.98px) {
-  .sd { min-width: 0; max-height: none; }
+  /* the reason has its own line, so Back and Send stay side by side */
+  .sd-foot__why { flex-basis: 100%; }
   .sd-inst, .sd-file { flex-wrap: wrap; }
   .sd-strip { padding: var(--space-3); }
   body .rz-dialog:has(.sd-dlg) { width: 100vw; max-width: 100vw; max-height: 92vh; margin: auto 0 0; border-radius: var(--radius-xl) var(--radius-xl) 0 0; }

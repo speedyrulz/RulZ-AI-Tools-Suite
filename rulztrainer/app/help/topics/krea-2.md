@@ -23,7 +23,7 @@ Raw LoRAs are meant for **Krea-2-Turbo**, the 8-step distill, as Krea's own Krea
 
 A new setup samples and probes as Fizgig does: on the trained Raw model with the Turbo LoRA at strength 0.7, 10 steps at CFG 1, the probes at 1024 px. A setup saved before 5.32 keeps its own (the Turbo LoRA at strength 1, 8 steps, probes at 512 px); scores of the two are not comparable.
 
-You can also set `krea/Krea-2-Turbo` as the *sampling model* (Saving & samples, Advanced) with 8 steps and CFG 1. This previews the LoRA the way it will be used and is much faster than sampling Raw (28-52 steps with guidance). See [Sampling model](topic:sampling-model).
+You can also set `krea/Krea-2-Turbo` as the *sampling model* (**All settings**, Previews and saving) with 8 steps and CFG 1. This previews the LoRA the way it will be used and is much faster than sampling Raw (28-52 steps with guidance). See [Sampling model](topic:sampling-model).
 
 *Sample CFG* ([sample_cfg](setting:sample_cfg)) uses the same convention for every model (1 = off). Krea's own guidance scale g is CFG g + 1 here: Krea's 3.5 for Raw is 4.5.
 
@@ -46,7 +46,7 @@ No Hugging Face repo is needed when all three are given. Pick Krea-2-Raw as the 
 
 ## What trains by default
 
-Krea 2 LoRAs train the attention gate and the **text fusion** blocks by default, on top of the usual attention and feed-forward layers. The usual recipe leaves text fusion under-trained: boosting it on finished LoRAs lifted likeness 2-7 points in Fizgig's tests. Untick *text_fusion* / *attn_gate* under LoRA, Target layers, for the old set. ComfyUI loads both.
+Krea 2 LoRAs train the attention gate and the **text fusion** blocks by default, on top of the usual attention and feed-forward layers. The usual recipe leaves text fusion under-trained: boosting it on finished LoRAs lifted likeness 2-7 points in Fizgig's tests. Untick *text_fusion* / *attn_gate* under Adapter, Layer groups (LoRA, Target layers in the classic UI), for the old set. ComfyUI loads both.
 
 Tick *text_in* there to train the text projection too: the two layers that bring the text features into the main blocks. It is off by default. Before, it trained only as part of *embed*, together with the image and timestep layers and the final layer. diffusion-pipe trains it on Krea 2 and reports better results, without numbers. Not measured here, so race it against the default first. ComfyUI loads it.
 

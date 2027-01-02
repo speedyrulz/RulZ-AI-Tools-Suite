@@ -39,8 +39,6 @@ SPARE_GB = 20
 RELIABILITY_WARN = 0.95
 SHORT_DAYS = 3.0
 ASSUMED_UPLOAD_MBPS = 100.0  # this PC's upload speed is not known: the estimate says what it assumes
-STEP_ORDER = ("rent", "boot", "reach", "setup", "update", "files", "datasets", "check", "queue", "run", "download",
-              "after")
 ENDED_STATES = ("done", "failed", "cancelled")
 HOW_LABELS = {"upload": "Upload to the instance", "bucket": "Via a Hugging Face bucket",
               "standard": "Use the standard file", "link": "The instance downloads it from the link"}

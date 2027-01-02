@@ -30,6 +30,7 @@
 .gp-row { display: flex; align-items: flex-end; gap: var(--space-3); flex-wrap: wrap; }
 .gp-grid2 { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: var(--space-3); }
 .gp-tick { display: flex; align-items: flex-start; gap: var(--space-2); font: var(--text-ui); color: var(--text); cursor: pointer; }
+.gp-tick input { flex: none; width: 20px; height: 20px; margin: 0; accent-color: var(--accent); }
 .gp-tick > span { min-width: 0; overflow-wrap: anywhere; }
 .gp-list { margin: 0; padding-left: var(--space-5); display: flex; flex-direction: column; gap: var(--space-1); font: var(--text-ui); color: var(--body); }
 .gp-dlg { display: flex; flex-direction: column; gap: var(--space-3); min-width: min(440px, 80vw); }
@@ -135,7 +136,6 @@
 .gp-drive p { margin: 0; }
 .gp-drive .gp-row { align-items: center; }
 .gp-drive .gp-row:empty { display: none; }
-.gp-drive .rz-dialog__foot { flex-wrap: wrap; }
 .gp-drive__h { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2) var(--space-3); }
 .gp-drive__h .gp-sub { margin: 0; }
 .gp-drive__word { display: inline-flex; align-items: center; gap: var(--space-1); font: var(--text-ui); color: var(--ok-text); }

@@ -233,7 +233,7 @@ def register(api, ui, *, json_body, send_file, inline_types: dict, file_headers:
         except MC.CardError as e:
             raise ApiError(409, "refused", redact(str(e))) from e
         pics, at_step = pictures(run, folder, lora["scored_step"])
-        scores = MC.matching_scores(folder, lora["scored_step"], row_keep(run))
+        scores = MC.matching_scores(folder, lora["scored_step"], row_keep(run), lora["name"])
         try:
             sc = MC._Scanner(folder)
             warn = any(level == "warn" for level, _ in sc.hits("\n".join([opts.title, opts.repo_file,

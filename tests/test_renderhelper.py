@@ -108,7 +108,7 @@ def world(tmp_path, monkeypatch):
     (folder / ".webui_job.json").write_text(json.dumps({"pid": os.getpid(), "job_dir": str(job)}))
     (base / "run.json").write_text(json.dumps({"protocol": 1, "run_token": TOKEN, "job": "job", "family": "zimage"}))
     w = SimpleNamespace(folder=folder, job=job, base=base, tmp=tmp_path, renderer=FakeRenderer(), loads=[], freed=[],
-                        downloads=[], conns=[], embed_root=tmp_path / "helper_cache", cached={})
+                        downloads=[], conns=[], cached={})
     w.prep = {"protocol": 1, "run_token": TOKEN, "recipe_hash": "rec", "render_hash": "h-zimage", "family": "zimage",
               "cfg": {"models_dir": "models", "transformer_file": "/workspace/x/model.safetensors", "device": "cuda:0",
                       "sample_model_path": ""},
@@ -127,7 +127,7 @@ def world(tmp_path, monkeypatch):
         PROTOCOL=1, render_hash=lambda family: "h-" + family,
         job_from_dict=lambda d, b: SimpleNamespace(label=d["label"], out_path=Path(b) / d["out_path"],
                                                    frames=d.get("frames", 1))))
-    monkeypatch.setattr(rh, "local_embed_path", lambda cfg, prompt: w.embed_root / Path(cfg["cache_dir"]).name /
+    monkeypatch.setattr(rh, "local_embed_path", lambda cfg, prompt: Path(cfg["cache_dir"]) / "text" /
                         (prompt.replace(" ", "_") + ".safetensors"))
 
     def load_renderer(cfg, device):
@@ -229,9 +229,9 @@ def test_prepare_writes_ready_json_and_loads_with_local_paths(world):
     assert cfg["transformer_file"] == str(w.models / "model.safetensors")  # the PC's file, not the instance's path
     cache = Path(cfg["cache_dir"])
     assert w.tmp / "work" in cache.parents  # the helper's own folder, never the real text cache
-    embeds = sorted(p.name for p in (w.embed_root / cache.name).iterdir())
+    embeds = sorted(p.name for p in (cache / "text").iterdir())
     assert embeds == ["a_portrait.safetensors", "bad.safetensors"]
-    assert (w.embed_root / cache.name / "a_portrait.safetensors").read_bytes() == b"emb embeds/aaa.safetensors"
+    assert (cache / "text" / "a_portrait.safetensors").read_bytes() == b"emb embeds/aaa.safetensors"
     assert h.status.data["state"] == "ready"
 
 

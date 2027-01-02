@@ -485,15 +485,18 @@ class RaceSchedule:
         if best is not None:
             self.best[idx], self.best_step[idx] = best, best_step
         why = None
+        trained_all = not self.drop_lowest and self.total_steps and step is not None and step >= self.total_steps
         prev, self.last[idx] = self.last.get(idx), score
         if self.follow:
             pass  # a relay keeps everyone until the last round
         elif self.patience and since_improve is not None and since_improve >= self.patience:
-            if self.rising and score is not None and prev is not None and score > prev:
-                self.spared[idx] = since_improve
-            else:
+            if not (self.rising and score is not None and prev is not None and score > prev):
                 why = "patience"
-        elif not self.drop_lowest and self.total_steps and step is not None and step >= self.total_steps:
+            elif trained_all:  # still rising, but its steps are used up: nobody trains past them
+                why = "finished"
+            else:
+                self.spared[idx] = since_improve
+        elif trained_all:
             why = "finished"
         if why and len(self.alive) > 1:
             self.alive.remove(idx)
