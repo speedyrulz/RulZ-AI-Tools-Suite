@@ -1201,16 +1201,11 @@ a LoRA, LoKr or DoRA run goes on from its last checkpoint like this.
 
 ## Recent versions
 
-- **0.33.13:** **A rented machine that vast.ai leaves out of its list is no longer taken for gone.** Two lists without the
-  machine were enough before; a stop that was still to be made was then dropped, and the machine could bill on. Now
-  vast.ai is also asked for the machine itself. If it still runs, its stop is made, sent again and followed as usual. An
-  answer that cannot be read proves nothing: the app goes on looking, asks for the stop again after ten minutes and says
-  that it could not be confirmed. Tested with imitated answers, not on a rented
-  machine.
 - **0.33.12:** **Fixes for rented machines that could stay billed.** The **safety stop** on the instance now works when its
   disk is full: an idle machine stops, where before it ran on. Turning the safety stop off works on a full disk too. A
   machine counts as stopped or destroyed only when vast.ai's whole list of instances does not have it any more; one
-  empty answer about the machine was enough before. Sending a folder with many small files from Windows no longer builds
+  empty answer about the machine was enough before. A send also asks for the machine's own page before it calls the
+  machine gone, and keeps asking for the stop while that page says it runs. Sending a folder with many small files from Windows no longer builds
   a command that is too long for ssh. On Windows, the note about an ended race is no longer lost when the Fleet saves at
   that moment. Tested with imitated answers and disks, not on a rented machine.
 - **0.33.11:** On the Dataset page the names of songs have more room: names up to 28 characters are shown whole. A longer
