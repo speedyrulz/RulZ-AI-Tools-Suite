@@ -925,18 +925,13 @@ A fourth after-run choice, only for these sends: the machine stays up for the wo
 
 vast.ai can answer about one machine with nothing although it runs, and one list can come back without it. So a workflow's
 machine is **gone** only when the account's list was read twice, at least 20 seconds apart, without it (one that no list
-ever showed: not before 10 minutes after the rent), and its own page, asked after that, has no such machine either. An
-answer that cannot be read is no proof. Only then the rental is `deleted`, `rentals.json` says `destroyed` and
+ever showed: not before 10 minutes after the rent). Only then the rental is `deleted`, `rentals.json` says `destroyed` and
 the send can be dismissed. An accepted delete is a request: while the machine is listed it is asked again, 5 times in all,
 then the machine is stopped. A `delete` is asked again only with a proof that still holds. A machine that runs is looked at,
 and proven, as before the first time. For one that rests by then the first proof does only when no list showed it running
 since the delete, that delete is at most 2 minutes old, and the files of this PC are as the proof read them (after a restart
 nobody knows); else it stays stopped, `files-missing`. When the machine's own page is empty, `Market` takes its row from the
 list and still sends the stop or the delete.
-
-An ending whose machine the list has left out for 10 minutes, without that proof, stops it and does not delete it
-(`not-deleted` when a delete was asked for). It leaves it alone when another run uses it, and an ending nobody asked for
-waits while something goes on there.
 
 A machine that is listed again after it was taken for gone is not gone: `destroyed` is taken back, a held one goes on being
 held, and an ending that had said "deleted" **begins again** with the same `then`, but a `delete-anyway` as `delete` when the
