@@ -221,6 +221,140 @@ describe('files for a job', () => {
     expect(w.svc.files(w.id, [up])).toEqual({ state: 'ready' })
   })
 
+  describe('that cannot come', () => {
+    const up = { folder: 'upscale_models', file: FILES.upscaler.name }
+    const gated = { folder: 'diffusion_models', file: FILES.gated.name }
+    const ask = (f = up): ReturnType<typeof w.svc.files> => w.svc.files(w.id, [f])
+
+    it('the job waits for 30 minutes, then is told why, and it goes on once the file is there', async () => {
+      await w.ready()
+      w.pc.downloads = () => 'The server answered 503.'
+      ask()
+      await w.run(27 * MINUTE)
+      expect(ask()).toMatchObject({ state: 'wait' })
+      await w.run(6 * MINUTE)
+      expect(ask()).toMatchObject({ state: 'refuse', reason: expect.stringMatching(/^up\.safetensors could not be downloaded to the rental for 30 minutes: The server answered 503\./) })
+      // Jobs with other models are not meant.
+      expect(ask(model)).toEqual({ state: 'ready' })
+      w.pc.downloads = () => 'done'
+      await w.run(7 * MINUTE)
+      expect(ask()).toEqual({ state: 'ready' })
+    })
+
+    it('the same for a download that hangs, also when the connection drops now and then', async () => {
+      await w.ready()
+      w.pc.downloads = () => 'running'
+      ask()
+      for (let i = 0; i < 5; i++) {
+        await w.run(7 * MINUTE)
+        w.pc.sshError = new SshError('unreachable', 'The connection was lost.')
+        await w.run(10 * SECOND)
+        w.pc.sshError = null
+      }
+      await w.run(4 * MINUTE)
+      expect(ask()).toMatchObject({ state: 'refuse', reason: expect.stringContaining('nothing arrived') })
+    })
+
+    it('a model that waits for another download to end is not blamed for it', async () => {
+      await w.ready()
+      w.pc.downloads = () => 'running'
+      ask()
+      await w.run(MINUTE)
+      ask(gated)
+      await w.run(40 * MINUTE)
+      expect(ask()).toMatchObject({ state: 'refuse' })
+      expect(ask(gated)).toMatchObject({ state: 'wait' })
+      w.pc.finish(FILES.upscaler, 'The download timed out.')
+      await w.run(25 * MINUTE)
+      expect([...w.pc.links.at(-1)!.keys()]).toContain(idOf(FILES.gated))
+      expect(ask(gated)).toMatchObject({ state: 'wait' })
+      await w.run(10 * MINUTE)
+      expect(ask(gated)).toMatchObject({ state: 'refuse' })
+      // Studio starts again while that download still hangs: 30 minutes more, no longer.
+      await w.restart()
+      await w.run(MINUTE)
+      expect(ask(gated)).toMatchObject({ state: 'wait' })
+      await w.run(35 * MINUTE)
+      expect(ask(gated)).toMatchObject({ state: 'refuse' })
+    })
+
+    it('a download that gets on is waited for, and time in which nobody looked does not count', async () => {
+      await w.ready()
+      w.pc.downloads = () => 'running'
+      ask()
+      for (let i = 1; i <= 50; i++) {
+        await w.run(MINUTE)
+        w.pc.files.set(idOf(FILES.upscaler), { state: 'running', bytes: FILES.upscaler.size * i * 0.015 })
+      }
+      expect(ask()).toMatchObject({ state: 'wait' })
+      // The PC sleeps.
+      w.tick(40 * MINUTE)
+      await w.settle()
+      await w.run(MINUTE)
+      expect(ask()).toMatchObject({ state: 'wait' })
+    })
+
+    it('a model without access does not hold up the others', async () => {
+      await w.ready()
+      w.hfAnswer = () => ({ status: 403, location: null })
+      w.pc.downloads = () => 'running'
+      ask(gated)
+      ask()
+      await w.run(MINUTE)
+      expect([...w.pc.links.at(-1)!.keys()]).toEqual([idOf(FILES.upscaler)])
+      expect(ask(gated)).toMatchObject({ state: 'wait', reason: expect.stringContaining('accept the licence') })
+      expect(ask()).toMatchObject({ state: 'wait', reason: expect.stringContaining('Downloading up.safetensors') })
+      w.pc.finish(FILES.upscaler)
+      await w.run(MINUTE)
+      expect(ask()).toEqual({ state: 'ready' })
+      await w.run(32 * MINUTE)
+      expect(ask(gated)).toMatchObject({ state: 'refuse', reason: expect.stringContaining('accept the licence') })
+      w.hfAnswer = () => ({ status: 302, location: 'https://cdn-lfs.hf.co/x' })
+      w.pc.downloads = () => 'done'
+      await w.run(7 * MINUTE)
+      expect(ask(gated)).toEqual({ state: 'ready' })
+    })
+  })
+
+  it('a model that is fetched again moves the end forward, for the dollars it costs', async () => {
+    await w.ready({ limits: { hours: 24, dollars: 8 } })
+    w.vast.only().downloadPerGb = 0.05
+    await w.run(MINUTE)
+    w.pc.downloads = () => 'running'
+    await w.svc.addChoices([GATED])
+    await w.run(MINUTE)
+    const at = (bytes: number): void => void w.pc.files.set(idOf(FILES.gated), { state: 'running', bytes })
+    at(FILES.gated.size * 0.9)
+    await w.run(MINUTE)
+    const before = (await w.rental()).stopsAt!
+    // Nothing moves before more of it comes.
+    at(0)
+    await w.run(MINUTE)
+    expect((await w.rental()).stopsAt).toBe(before)
+    at(FILES.gated.size * 0.1)
+    await w.run(MINUTE)
+    const after = (await w.rental()).stopsAt!
+    // 7.2 GB at $0.05 are $0.36, at the price of this rental by the hour.
+    const perHour = w.vast.only().dollarsPerHour
+    expect((before - after) / (60 * MINUTE)).toBeCloseTo(0.36 / perHour, 1)
+    expect(w.onDisk().rental?.held).toMatchObject({ stopsAt: after })
+  })
+
+  it('a look at the moment a model is put in its place does not count it twice', async () => {
+    await w.ready()
+    w.pc.downloads = () => 'running'
+    await w.svc.addChoices([GATED])
+    await w.run(MINUTE)
+    const start = w.onDisk().rental!.downBytes as number
+    w.pc.files.set(idOf(FILES.gated), { state: 'running', bytes: FILES.gated.size })
+    await w.run(MINUTE)
+    w.pc.files.set(idOf(FILES.gated), { state: 'running', bytes: 0 })
+    await w.run(10 * SECOND)
+    w.pc.finish(FILES.gated)
+    await w.run(3 * MINUTE)
+    expect((w.onDisk().rental!.downBytes as number) - start).toBe(FILES.gated.size)
+  })
+
   it('more models can be added while it is ready', async () => {
     await w.ready()
     const r = (await w.svc.addChoices([GATED, PLAIN])).rental
