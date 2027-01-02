@@ -283,10 +283,22 @@ class FakeMarket:
         self.start_error = None
         self.stop_errors: list = []
         self.next_id = 500
+        self.unlisted: set[int] = set()  # machines that are there (rows), but vast.ai's list leaves them out
+        self.pages_fail = False  # an instance's own page cannot be read
 
     def instances(self):
         bound("market.instances", rulz_market.Market.instances, self)
-        return [dict(r) for r in self.rows.values()]
+        return [dict(r) for r in self.rows.values() if r["id"] not in self.unlisted]
+
+    def stop_state(self, *args, **kwargs):
+        iid = bound("market.stop_state", rulz_market.Market.stop_state, self, *args, **kwargs)["instance_id"]
+        self.calls.append(("stop_state", iid))
+        if self.pages_fail:
+            return {"stopped": False, "status": "unknown", "known": False}
+        row = self.rows.get(iid)
+        if row is None:
+            return {"stopped": True, "status": "gone", "known": True}
+        return {"stopped": not row["billing"] and row["status"] != "running", "status": row["status"], "known": True}
 
     def rentals(self):
         bound("market.rentals", rulz_market.Market.rentals, self)
